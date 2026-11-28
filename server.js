@@ -11670,11 +11670,34 @@ try {
 } catch (error) {
   console.warn(`Storage backend fail: ${String(error.message || error)}`);
 }
+// App band ho gaya tha aur render adhoora reh gaya — job ko wapas render-queue me daalo.
+async function watchdogStuckRenders() {
+  const now = Date.now();
+  for (const job of mediaJobs) {
+    if (job.status !== 'rendering') continue;
+    if (mediaRunning.has(job.id)) continue;
+    const touched = Number(job.updatedAt || job.createdAt || 0);
+    if (now - touched < 3 * 60_000) continue;
+    // Server FFmpeg render chal raha hai to chhedna nahi.
+    if (job.renderMode === 'server' && ffmpegChildren.has(job.id)) continue;
+    await updateMediaJob(job, {
+      status: 'awaiting-render',
+      stage: 'render',
+      progress: 75,
+      step: 'Render ruk gaya tha (app band tha) — dobara render hoga…',
+    }).catch(() => {});
+  }
+}
+
 await resumeMediaJobs();
 startImageWorker();
 setInterval(() => {
   scheduleTick().catch(() => {});
 }, 30_000);
+setInterval(() => {
+  watchdogStuckRenders().catch(() => {});
+}, 45_000);
+watchdogStuckRenders().catch(() => {});
 
 server.listen(PORT, () => {
   console.log(`\n  Nova is running  ->  http://localhost:${PORT}`);

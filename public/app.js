@@ -5204,7 +5204,8 @@ function applyJobUpdate(job) {
     }
   }
 
-  if (job.status === 'awaiting-render' && job.scenes?.length) queueMediaRender(job);
+  // Server FFmpeg render kar raha hai to browser render queue mat karo (double render nahi).
+  if (job.status === 'awaiting-render' && job.scenes?.length && job.renderMode !== 'server') queueMediaRender(job);
 }
 
 function syncMediaJobs(list) {
