@@ -75,6 +75,8 @@ const els = {
   folderBtnText: $('folderBtnText'),
   studioBtn: $('studioBtn'),
   topStudioBtn: $('topStudioBtn'),
+  googleLoginBtn: $('googleLoginBtn'),
+  googleLoginLabel: $('googleLoginLabel'),
   studio: $('studio'),
   studioClose: $('studioClose'),
   studioSteps: $('studioSteps'),
@@ -484,7 +486,10 @@ function rememberDeletedChat(chatId) {
   writeJson(DELETED_CHATS_KEY, [...deletedChatIds].slice(-500));
 }
 
-const saveChats = () => writeJson(CHATS_KEY, chats);
+const saveChats = () => {
+  writeJson(CHATS_KEY, chats);
+  scheduleCloudPush();
+};
 const saveSettings = () => writeJson(SETTINGS_KEY, settings);
 function syncActiveKey() {
   settings.apiKey = settings.apiKeys?.[settings.provider] || '';
@@ -1583,6 +1588,190 @@ function renderAll() {
   syncComposer();
 }
 
+// Page reload ke baad bhi chal rahe image job wapas pickup karo.
+async function resumeImagineJobs() {
+  for (const chat of chats) {
+    for (const message of chat.messages || []) {
+      if (message.kind !== 'image' || message.status !== 'loading' || !message.imagineJobId) continue;
+      pollImagineJob(message.imagineJobId, message, chat)
+        .then((images) => {
+          message.images = images;
+          message.url = images[0];
+          message.status = 'done';
+          message.imagineJobId = null;
+          touch(chat);
+          renderMessages();
+        })
+        .catch((error) => {
+          message.status = 'error';
+          message.error = error.message || 'Image generation fail hui.';
+          touch(chat);
+          renderMessages();
+        });
+    }
+  }
+}
+
+/* -------------------- Google login + MongoDB cloud sync -------------------- */
+// Chat history, images aur videos MongoDB me save hote hain — Google login ke baad
+// har device par wahi history milti hai.
+const authState = { signedIn: false, user: null, googleConfigured: false, store: null };
+let cloudSyncTimer = null;
+let cloudPulled = false;
+
+function renderAuthState() {
+  const button = els.googleLoginBtn;
+  if (!button) return;
+  const label = els.googleLoginLabel;
+  if (authState.signedIn) {
+    button.classList.add('on');
+    if (label) label.textContent = authState.user?.name || authState.user?.email || 'Signed in';
+    button.title = `Signed in as ${authState.user?.email || 'Google'} — MongoDB sync on. Click to sign out.`;
+  } else {
+    button.classList.remove('on');
+    if (label) label.textContent = authState.googleConfigured ? 'Sign in' : 'Sign in';
+    button.title = authState.googleConfigured
+      ? 'Google se sign in karein — chats aur media MongoDB me save honge'
+      : 'Google login ke liye GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET chahiye (Render env).';
+  }
+}
+
+async function loadAuthSession() {
+  try {
+    const response = await fetch('/api/auth/session');
+    const data = await response.json().catch(() => ({}));
+    authState.signedIn = Boolean(data.signedIn);
+    authState.user = data.user || null;
+    authState.googleConfigured = Boolean(data.googleConfigured);
+    authState.store = data.store || null;
+    renderAuthState();
+    if (authState.signedIn && !cloudPulled) {
+      cloudPulled = true;
+      await pullFromCloud();
+      scheduleCloudPush(1200);
+    }
+  } catch {
+    /* offline — local storage hi chalega */
+  }
+  return authState;
+}
+
+function googleLogin() {
+  if (authState.signedIn) {
+    fetch('/api/auth/logout', { method: 'POST' })
+      .catch(() => {})
+      .finally(() => location.reload());
+    return;
+  }
+  window.location.href = '/api/auth/google';
+}
+
+function scheduleCloudPush(delay = 4000) {
+  if (!authState.signedIn) return;
+  clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => { pushToCloud().catch(() => {}); }, delay);
+}
+
+async function pushToCloud() {
+  if (!authState.signedIn) return;
+  const chatPayload = chats.map((chat) => ({
+    id: chat.id,
+    title: chat.title || '',
+    createdAt: chat.createdAt || Date.now(),
+    updatedAt: chat.updatedAt || Date.now(),
+    deleted: Boolean(chat.deleted),
+    messages: (chat.messages || []).map((message) => ({
+      role: message.role,
+      text: message.text || '',
+      ts: message.ts || Date.now(),
+      jobId: message.jobId || null,
+      job: message.job ? { id: message.job.id, url: message.job.url, kind: message.job.kind } : null,
+    })),
+  }));
+  await fetch('/api/sync/chats', {
+    method: 'POST',
+    headers: apiHeaders(),
+    body: JSON.stringify({ chats: chatPayload }),
+  }).catch(() => {});
+  const mediaPayload = mediaJobs.map((job) => ({
+    id: job.id,
+    prompt: job.prompt || '',
+    type: job.type || 'story',
+    provider: job.imageProvider || '',
+    imageProvider: job.imageProvider || '',
+    videoProvider: job.videoProvider || '',
+    status: job.status || '',
+    step: job.step || '',
+    output: job.output || null,
+    outputUrl: job.outputUrl || null,
+    duration: Number(job.durationSeconds || 0),
+    createdAt: job.createdAt || Date.now(),
+    updatedAt: job.updatedAt || Date.now(),
+    scenes: (job.scenes || []).map((scene) => ({
+      index: scene.index,
+      image: scene.image || null,
+      video: scene.video || null,
+      caption: scene.caption || '',
+      status: scene.status || '',
+    })),
+  }));
+  await fetch('/api/sync/media', {
+    method: 'POST',
+    headers: apiHeaders(),
+    body: JSON.stringify({ media: mediaPayload }),
+  }).catch(() => {});
+}
+
+async function pullFromCloud() {
+  try {
+    const chatResponse = await fetch('/api/sync/chats');
+    if (chatResponse.ok) {
+      const data = await chatResponse.json().catch(() => ({}));
+      const remote = Array.isArray(data.chats) ? data.chats : [];
+      const localIds = new Set(chats.map((chat) => chat.id));
+      let changed = false;
+      for (const item of remote) {
+        if (!item?.id || localIds.has(item.id)) continue;
+        chats.push({
+          id: item.id,
+          title: item.title || '',
+          createdAt: item.createdAt || Date.now(),
+          updatedAt: item.updatedAt || Date.now(),
+          messages: Array.isArray(item.messages) ? item.messages : [],
+        });
+        changed = true;
+      }
+      if (changed) {
+        chats.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+        saveChats();
+        renderSidebar();
+      }
+    }
+  } catch {
+    /* cloud unavailable */
+  }
+  try {
+    const mediaResponse = await fetch('/api/sync/media');
+    if (mediaResponse.ok) {
+      const data = await mediaResponse.json().catch(() => ({}));
+      const remote = Array.isArray(data.media) ? data.media : [];
+      const localIds = new Set(mediaJobs.map((job) => job.id));
+      let changed = false;
+      for (const item of remote) {
+        if (!item?.id || localIds.has(item.id)) continue;
+        mediaJobs.push({ ...item, cloud: true, step: item.step || 'Cloud me saved', scenes: Array.isArray(item.scenes) ? item.scenes : [] });
+        changed = true;
+      }
+      if (changed) {
+        renderAll();
+        scheduleCloudPush(1500);
+      }
+    }
+  } catch {
+    /* cloud unavailable */
+  }
+}
+
 /* -------------------------------- chat flow -------------------------------- */
 
 function ensureChat() {
@@ -2321,9 +2510,47 @@ async function generateHuggingFaceImageBrowser(prompt, ratio = '16:9') {
   throw new Error(`Hugging Face Flux abhi image nahi bana pa raha. ${lastError?.message || ''}`.trim());
 }
 
+async function pollImagineJob(jobId, assistant, chat) {
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    let state = null;
+    try {
+      const response = await fetch(`/api/imagine/job/${encodeURIComponent(jobId)}`);
+      state = await response.json().catch(() => null);
+    } catch {
+      continue;
+    }
+    if (!state) continue;
+    if (state.status === 'done' && state.images?.length) return state.images;
+    if (state.status === 'error') throw new Error(state.error || 'Image generation fail hui.');
+    if (state.step && assistant.step !== state.step) {
+      assistant.step = state.step;
+      renderMessages();
+    }
+  }
+  throw new Error('Image generation time out ho gaya — dobara try karein.');
+}
+
 async function loadServerImages(chat, assistant, provider, imagineUrl) {
   const response = await fetch(`${imagineUrl(provider)}&multi=1`);
   const data = await response.json().catch(() => null);
+  // 202 = slow provider (Arena / ChatGPT) → job id mila, polling karo.
+  if (response.status === 202 && data?.jobId) {
+    assistant.imagineJobId = data.jobId;
+    assistant.status = 'loading';
+    touch(chat);
+    renderMessages();
+    const images = await pollImagineJob(data.jobId, assistant, chat);
+    assistant.images = images;
+    assistant.url = images[0];
+    assistant.provider = data.provider || provider;
+    assistant.status = 'done';
+    assistant.imagineJobId = null;
+    touch(chat);
+    renderMessages();
+    return;
+  }
   if (!response.ok || !data?.images?.length) {
     throw new Error(data?.error || `Image generation failed (${response.status}).`);
   }
@@ -4941,6 +5168,7 @@ function applyJobUpdate(job) {
   const index = mediaJobs.findIndex((item) => item.id === job.id);
   if (index === -1) mediaJobs.unshift(job);
   else mediaJobs[index] = job;
+  scheduleCloudPush(2500);
 
   const found = findJobMessage(job.id);
   if (found) upsertJobMessage(found.chat, job);
@@ -6811,6 +7039,7 @@ els.folderBtn.addEventListener('click', chooseCodingFolder);
 els.chooseFolderBtn.addEventListener('click', chooseCodingFolder);
 els.studioBtn.addEventListener('click', openStudio);
 els.topStudioBtn.addEventListener('click', openStudio);
+els.googleLoginBtn?.addEventListener('click', googleLogin);
 els.studioClose.addEventListener('click', closeStudio);
 els.studioUpload.addEventListener('click', () => els.studioFiles.click());
 els.studioDrop?.addEventListener('click', () => els.studioFiles.click());
@@ -7191,6 +7420,8 @@ function boot() {
   updateFolderButton();
   syncFfmpegOperationFields();
   loadFolders();
+  loadAuthSession().catch(() => {});
+  resumeImagineJobs();
   loadConfig().then(() => {
     syncMediaCredentials();
     loadMediaModels();

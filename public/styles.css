@@ -384,6 +384,24 @@ svg {
   margin-left: auto;
 }
 
+.login-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px 5px 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: .18s ease;
+}
+
+.login-btn svg { width: 15px; height: 15px; flex: none; }
+.login-btn:hover { border-color: #555a62; color: var(--text); }
+.login-btn.on { border-color: #2f5b41; color: #9fe7bd; }
+
 .key-state {
   display: inline-flex;
   align-items: center;
@@ -1045,10 +1063,13 @@ svg {
 
 .image-card img {
   display: block;
-  width: 100%;
-  aspect-ratio: 1 / 1;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
   background: #101113;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .image-grid {
@@ -1192,7 +1213,8 @@ svg {
 .image-card video {
   display: block;
   width: 100%;
-  max-height: 420px;
+  height: auto;
+  max-height: 70vh;
   background: #000;
   object-fit: contain;
 }

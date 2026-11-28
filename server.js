@@ -2,12 +2,55 @@ import http from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import tls from 'node:tls';
-import { openSync, closeSync } from 'node:fs';
+import { openSync, closeSync, readFileSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat, rm, copyFile, rename, access } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createStore } from './lib/store.js';
+import {
+  buildGoogleAuthUrl,
+  clearSessionCookie,
+  clearStateCookie,
+  createState,
+  defaultRedirectUri,
+  exchangeCode,
+  fetchGoogleUser,
+  googleConfigured,
+  parseCookies as parseRequestCookies,
+  sessionCookie,
+  sessionFromRequest,
+  signSession,
+  stateCookie,
+  verifyState,
+} from './lib/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// ---------------------- .env loader (no npm needed) ----------------------
+// Installed app me `.env` launcher ke through inject hota hai, par ye loader
+// backup hai — `.env` edit karne par sirf service restart kaafi ho.
+// BOM (PowerShell se aata hai) safe se hataya jaata hai.
+function loadEnvFile() {
+  const envPath = path.join(__dirname, '.env');
+  try {
+    const raw = readFileSync(envPath, 'utf8').replace(/^\uFEFF/, '');
+    for (const line of raw.split(/\r?\n/)) {
+      const text = line.trim();
+      if (!text || text.startsWith('#')) continue;
+      const index = text.indexOf('=');
+      if (index < 1) continue;
+      const key = text.slice(0, index).trim().replace(/^\uFEFF/, '');
+      let value = text.slice(index + 1).trim();
+      if (value.length >= 2 && /^["'].*["']$/s.test(value)) value = value.slice(1, -1);
+      if (!key) continue;
+      if (!process.env[key]) process.env[key] = value;
+    }
+  } catch {
+    /* .env nahi hai — env vars se kaam chalega */
+  }
+}
+loadEnvFile();
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const WORKSPACE = path.join(__dirname, 'workspace');
 const SCHEDULES_FILE = path.join(WORKSPACE, 'schedules.json');
@@ -227,6 +270,21 @@ function sendJson(res, status, payload) {
     'cache-control': 'no-store',
   });
   res.end(body);
+}
+
+// Request HTTPS hai? (secure cookie flag ke liye)
+function isSecureRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  if (proto) return proto === 'https';
+  return Boolean(req.socket?.encrypted);
+}
+
+// Origin (Render domain ya localhost) — OAuth redirect_uri me use hota hai.
+function requestOrigin(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
+    || (req.socket?.encrypted ? 'https' : 'http');
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return host ? `${proto}://${host}` : '';
 }
 
 function readBody(req, limit = 12 * 1024 * 1024) {
@@ -697,12 +755,26 @@ async function handleImagine(req, res, url) {
     : '16:9';
   const finalPrompt = `${prompt}${style}`;
   const multi = url.searchParams.get('multi') === '1';
+  const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count') || 1)));
+
+  // Arena.ai / ChatGPT slow hain — job bana ke app ko polling karwao
+  // (lamba HTTP request app ke fetch ko tod deta tha).
+  if (SLOW_IMAGE_PROVIDERS.has(provider)) {
+    const job = startImagineJob({ prompt: finalPrompt, provider, model, ratio, count });
+    return sendJson(res, 202, {
+      jobId: job.id,
+      status: job.status,
+      provider,
+      pollUrl: `/api/imagine/job/${job.id}`,
+    });
+  }
 
   try {
     const { bytes, images = [bytes], provider: usedProvider } = await generateImageSmart(finalPrompt, {
       provider,
       model,
       ratio,
+      count,
     });
     if (multi) {
       return sendJson(res, 200, {
@@ -726,6 +798,114 @@ function imageContentType(bytes) {
   if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
   if (bytes.length > 4 && bytes[0] === 0x52 && bytes[1] === 0x49) return 'image/webp';
   return 'image/jpeg';
+}
+
+/* ------------------- async imagine jobs (slow providers) ------------------- *
+ * Arena.ai / ChatGPT image generation me 1–8 minute lagte hain. Ek hi HTTP
+ * request ko minutes tak open rakhne se app ka fetch gir jata tha ("Failed to
+ * fetch"). Ab server ek job banata hai, image disk par save hota hai aur app
+ * polling karke result uthata hai — request kabhi hang nahi hoti.
+ * ------------------------------------------------------------------------- */
+const IMAGINE_JOBS_FILE = path.join(WORKSPACE, 'imagine-jobs.json');
+const imagineJobs = new Map();
+const SLOW_IMAGE_PROVIDERS = new Set(['arena', 'chatgpt']);
+
+function imagineJobView(job) {
+  return {
+    id: job.id,
+    status: job.status || 'queued',
+    step: job.step || '',
+    provider: job.provider || '',
+    prompt: job.prompt || '',
+    images: Array.isArray(job.images) ? job.images : [],
+    error: job.error || '',
+    createdAt: job.createdAt || Date.now(),
+    updatedAt: job.updatedAt || Date.now(),
+  };
+}
+
+async function loadImagineJobs() {
+  try {
+    const raw = await readFile(IMAGINE_JOBS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    for (const item of Array.isArray(parsed) ? parsed : []) {
+      if (!item?.id) continue;
+      const done = item.status === 'done';
+      imagineJobs.set(item.id, {
+        ...item,
+        status: done ? 'done' : 'error',
+        step: done ? (item.step || 'Image ready') : 'Server restart ho gaya',
+        error: done ? '' : (item.error || 'Server restart ho gaya — dobara Generate karein.'),
+      });
+    }
+  } catch {
+    /* file nahi hai */
+  }
+}
+
+async function saveImagineJobs() {
+  const list = [...imagineJobs.values()].slice(-80);
+  await writeFile(IMAGINE_JOBS_FILE, JSON.stringify(list, null, 2), 'utf8').catch(() => {});
+}
+
+async function updateImagineJob(id, patch) {
+  const job = imagineJobs.get(id);
+  if (!job) return null;
+  Object.assign(job, patch, { updatedAt: Date.now() });
+  await saveImagineJobs();
+  return job;
+}
+
+async function runImagineJob(job) {
+  try {
+    await updateImagineJob(job.id, { status: 'assets', step: 'Processing your images…', error: '' });
+    const { images = [] } = await generateImageSmart(job.prompt, {
+      provider: job.provider,
+      model: job.model,
+      ratio: job.ratio,
+      count: job.count || 1,
+    });
+    const directory = path.join(WORKSPACE, 'media-jobs', 'imagine', job.id);
+    await mkdir(directory, { recursive: true });
+    const urls = [];
+    for (let index = 0; index < images.length; index += 1) {
+      const bytes = images[index];
+      const type = imageContentType(bytes);
+      const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
+      const name = `image-${String(index + 1).padStart(2, '0')}.${ext}`;
+      await writeFile(path.join(directory, name), bytes);
+      urls.push(`/workspace/media-jobs/imagine/${job.id}/${name}`);
+    }
+    await updateImagineJob(job.id, { status: 'done', step: 'Image ready', images: urls });
+  } catch (error) {
+    await updateImagineJob(job.id, {
+      status: 'error',
+      step: 'Error',
+      error: String(error?.message || error),
+    });
+  }
+}
+
+function startImagineJob({ prompt, provider, model, ratio, count }) {
+  const id = `im_${Date.now()}_${randomBytes(3).toString('hex')}`;
+  const job = {
+    id,
+    status: 'queued',
+    step: 'Queue me hai…',
+    provider,
+    model,
+    ratio,
+    count: Math.max(1, Math.min(12, Number(count) || 1)),
+    prompt,
+    images: [],
+    error: '',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  imagineJobs.set(id, job);
+  saveImagineJobs().catch(() => {});
+  runImagineJob(job).catch(() => {});
+  return job;
 }
 
 async function handleVideo(req, res, url) {
@@ -1605,6 +1785,11 @@ function validImageBytes(bytes) {
     } else if (chunk === 'VP8 ') {
       width = bytes.readUInt16LE(26) & 0x3fff;
       height = bytes.readUInt16LE(28) & 0x3fff;
+    } else if (chunk === 'VP8L') {
+      // Lossless WebP: signature byte (0x2F) + 14-bit width-1 + 14-bit height-1.
+      const bits = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16);
+      width = (bits & 0x3fff) + 1;
+      height = ((bits >> 14) & 0x3fff) + 1;
     }
   } else {
     // JPEG ka EOI marker (FFD9) last bytes me hona chahiye — warna file adhoori hai.
@@ -5677,8 +5862,9 @@ async function ensureArenaBrowser(openUrl = ARENA_IMAGE_URL) {
   const existing = pages.find((item) => item.url.includes('arena.ai'));
   if (existing) {
     arenaActiveTarget = existing;
-    if (openUrl && !String(existing.url || '').includes(String(openUrl).replace(/^https:\/\/arena\.ai/, ''))) {
-      // Same page par chalo — naya tab nahi.
+    // Chat page ko navigate mat karo — resume ka chat wahin se chahiye.
+    // Sirf tabhi navigate karo jab page arena.ai par hi nahi hai.
+    if (!String(existing.url || '').includes('arena.ai')) {
       await cdpCommand(existing.webSocketDebuggerUrl, 'Page.navigate', { url: openUrl }).catch(() => {});
     }
     return existing;
@@ -6053,6 +6239,18 @@ const ARENA_CHAT_SCAN_SCRIPT = `(() => {
   return JSON.stringify({ beats, chatUrl: location.pathname, title: document.title });
 })()`;
 
+// Generation chal rahi hai? (Stop button / spinner)
+const ARENA_BUSY_SCRIPT = `(() => {
+  const busyButton = [...document.querySelectorAll('button')].find((b) => /stop generation/i.test(b.getAttribute('aria-label') || ''));
+  if (busyButton) return JSON.stringify({ busy: true, reason: 'button' });
+  const spinners = [...document.querySelectorAll('[class*="animate-spin"], [class*="spinner"], [role="progressbar"]')]
+    .filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    });
+  return JSON.stringify({ busy: spinners.length > 0, reason: spinners.length ? 'spinner' : '' });
+})()`;
+
 const ARENA_VIDEOS_SCRIPT = `(() => {
   const out = [];
   const seen = new Set();
@@ -6139,7 +6337,7 @@ async function arenaWaitCaptchaSolve(timeoutMs = 240_000) {
 }
 
 // Composer dhundho — CAPTCHA aaye to user ko solve karne ka mauka do.
-async function arenaFindComposer(timeoutMs = 180_000) {
+async function arenaFindComposer(timeoutMs = 240_000) {
   const started = Date.now();
   let captchaSeen = false;
   while (Date.now() - started < timeoutMs) {
@@ -6267,6 +6465,35 @@ async function arenaScanBeats() {
   }
 }
 
+// Abhi generation chal rahi hai?
+async function arenaIsBusy() {
+  const raw = await arenaEvaluate(ARENA_BUSY_SCRIPT).catch(() => '');
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return { busy: Boolean(parsed.busy), reason: parsed.reason || '' };
+  } catch {
+    return { busy: false, reason: '' };
+  }
+}
+
+// Generation busy ho to wait karo (CAPTCHA aaye to user ko bhi wait karwao).
+async function arenaWaitIdle(timeoutMs = 480_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(4000);
+    const captcha = await arenaDetectCaptcha();
+    if (captcha.captcha) {
+      await arenaBringToFront();
+      const solved = await arenaWaitCaptchaSolve(240_000);
+      if (!solved) throw arenaCaptchaError(captcha);
+      continue;
+    }
+    const state = await arenaIsBusy();
+    if (!state.busy) return true;
+  }
+  return false;
+}
+
 async function arenaCurrentChatPath() {
   const raw = await arenaEvaluate('location.pathname').catch(() => '');
   const value = String(raw || '');
@@ -6305,8 +6532,13 @@ async function arenaStartNewChat() {
     link.click();
     return true;
   })()`).catch(() => false);
-  if (!clicked) return false;
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+  if (!clicked) {
+    // Link nahi mila — hard navigate (hydration slow hai, composer wait karega).
+    await arenaCdp('Page.navigate', { url: ARENA_IMAGE_URL }).catch(() => {});
+    await sleep(3000);
+    return !(await arenaCurrentChatPath());
+  }
+  for (let attempt = 0; attempt < 20; attempt += 1) {
     await sleep(1200);
     if (!(await arenaCurrentChatPath())) return true;
   }
@@ -6380,6 +6612,10 @@ function arenaPromptVariants(prompt) {
 
 const ARENA_BEAT_MARK = 'NOVA-BEAT';
 
+function validTotal(beatIndex) {
+  return Number.isInteger(Number(beatIndex)) ? Number(beatIndex) + 1 : 0;
+}
+
 // Arena image generation — har video ka apna chat, ek ke baad ek image,
 // resume ke liye chat me pehle bani image uthai jaati hai.
 async function generateArenaImages(prompt, count = 1, options = {}) {
@@ -6400,6 +6636,9 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
     const opened = await arenaOpenChat(chatPath);
     if (!opened) throw new Error('Arena.ai chat nahi khul paaya — Chrome me page refresh karke dobara try karein.');
   } else {
+    // Naya story = naya chat. Pehle purana generation khatam hone do.
+    const busy = await arenaIsBusy();
+    if (busy.busy) await arenaWaitIdle(480_000);
     await arenaStartNewChat();
   }
   // Resume: is beat ki image pehle se chat me bani hai? Uthao — dobara mat banao.
@@ -6417,6 +6656,28 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
         return reused.slice(0, 1);
       }
     }
+    // Pichli attempt ka generation abhi chal raha hai — naya prompt mat bhejo,
+    // pehle usi ka result aane do (free credits bache rehte hain).
+    const busy = await arenaIsBusy();
+    if (busy.busy) {
+      await updateMediaJob(job, {
+        step: `Scene ${beatIndex + 1}: Arena abhi image bana raha hai — wait kar rahe hain…`,
+      }).catch(() => {});
+      await arenaWaitIdle(480_000);
+      const after = await arenaScanBeats();
+      const ready = after.beats.find((item) => Number(item.beat) === beatIndex + 1 && item.src);
+      if (ready) {
+        const reused = await arenaDownloadImages([ready.src]);
+        if (reused.length) {
+          await updateMediaJob(job, {
+            arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex + 1),
+            arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || beatIndex + 1),
+            step: `Scene ${beatIndex + 1} ki image Arena chat me ban gayi — wahi use ho rahi hai…`,
+          });
+          return reused.slice(0, 1);
+        }
+      }
+    }
   }
   const composer = await arenaFindComposer(180_000);
   if (!composer) throw new Error('Arena.ai prompt box nahi mila — login dobara check karein.');
@@ -6427,7 +6688,23 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   if (!typed.ok) throw new Error('Arena.ai ne prompt accept nahi kiya.');
   const before = await arenaScanImages();
   await arenaSubmitPrompt();
-  const deadline = Date.now() + 240_000;
+  // Naya chat id turant pakdo — retry/resume wahin wapas jaye, naya chat na bane.
+  if (job) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const path = await arenaCurrentChatPath();
+      if (path) {
+        await updateMediaJob(job, {
+          arenaChatPath: path,
+          arenaChatId: path.replace('/c/', ''),
+          arenaChatUrl: `https://arena.ai${path}`,
+          arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || validTotal(beatIndex)),
+        });
+        break;
+      }
+      await sleep(1500);
+    }
+  }
+  const deadline = Date.now() + 480_000;
   let fresh = [];
   while (Date.now() < deadline) {
     await sleep(3000);
@@ -10072,6 +10349,133 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, upstream: UPSTREAM_BASE, model: DEFAULT_MODEL, agent: true });
     }
 
+    /* ---------------------------- Google login ---------------------------- */
+    if (req.method === 'GET' && url.pathname === '/api/auth/session') {
+      const session = sessionFromRequest(req);
+      const storeStatus = novaStore ? await novaStore.status().catch(() => ({ kind: 'unknown', ok: false, error: 'store error' })) : { kind: 'none', ok: false, error: 'store missing' };
+      return sendJson(res, 200, {
+        signedIn: Boolean(session),
+        user: session ? { id: session.uid, email: session.email, name: session.name, picture: session.picture } : null,
+        googleConfigured: googleConfigured(),
+        store: storeStatus,
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/auth/google') {
+      if (!googleConfigured()) {
+        return sendJson(res, 503, { error: 'Google login configure nahi hai (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET chahiye).' });
+      }
+      const secure = isSecureRequest(req);
+      const origin = requestOrigin(req);
+      const state = createState();
+      const target = buildGoogleAuthUrl({
+        state: state.value,
+        redirectUri: defaultRedirectUri(origin || LIVE_URL),
+        origin: origin || LIVE_URL,
+      });
+      res.writeHead(302, {
+        location: target,
+        'set-cookie': stateCookie(state.value, { secure }),
+        'cache-control': 'no-store',
+      });
+      return res.end();
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/auth/google/callback') {
+      const secure = isSecureRequest(req);
+      const origin = requestOrigin(req);
+      const code = String(url.searchParams.get('code') || '');
+      const state = String(url.searchParams.get('state') || '');
+      const cookies = parseRequestCookies(req);
+      const savedState = String(cookies.nova_oauth_state || '');
+      if (!code) {
+        return sendJson(res, 400, { error: 'Google ne code nahi diya.' });
+      }
+      if (!verifyState(state) || (savedState && savedState !== state)) {
+        return sendJson(res, 400, { error: 'Login state mismatch — dobara sign in karein.' });
+      }
+      try {
+        const tokens = await exchangeCode(code, defaultRedirectUri(origin || LIVE_URL), origin || LIVE_URL);
+        const profile = await fetchGoogleUser(tokens.access_token);
+        let stored = profile;
+        if (novaStore) {
+          stored = await novaStore.upsertUser(profile).catch((error) => {
+            console.warn(`MongoDB user save fail: ${error.message}`);
+            return profile;
+          });
+        }
+        const token = signSession(stored);
+        res.writeHead(302, {
+          location: '/',
+          'set-cookie': [
+            sessionCookie(token, { secure }),
+            clearStateCookie({ secure }),
+          ],
+          'cache-control': 'no-store',
+        });
+        return res.end();
+      } catch (error) {
+        return sendJson(res, 502, { error: `Google login fail: ${error.message}` });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
+      const secure = isSecureRequest(req);
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'set-cookie': clearSessionCookie({ secure }),
+      });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+
+    /* ---------------------- Chat + media sync (MongoDB) ---------------------- */
+    if (url.pathname.startsWith('/api/sync/')) {
+      const session = sessionFromRequest(req);
+      if (!session) {
+        return sendJson(res, 401, { error: 'Pehle Google login karein.' });
+      }
+      if (!novaStore) {
+        return sendJson(res, 503, { error: 'Storage backend ready nahi hai.' });
+      }
+      try {
+        if (req.method === 'GET' && url.pathname === '/api/sync/chats') {
+          const list = await novaStore.listChats(session.uid);
+          return sendJson(res, 200, { chats: list });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/sync/chats') {
+          const payload = JSON.parse((await readBody(req)) || '{}');
+          const list = Array.isArray(payload.chats) ? payload.chats : [];
+          let saved = 0;
+          for (const chat of list.slice(0, 300)) {
+            if (!chat?.id) continue;
+            if (chat.deleted) await novaStore.deleteChat(session.uid, chat.id);
+            else await novaStore.saveChat(session.uid, chat);
+            saved += 1;
+          }
+          return sendJson(res, 200, { ok: true, saved });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/sync/media') {
+          const list = await novaStore.listMedia(session.uid);
+          return sendJson(res, 200, { media: list });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/sync/media') {
+          const payload = JSON.parse((await readBody(req)) || '{}');
+          const list = Array.isArray(payload.media) ? payload.media : [];
+          let saved = 0;
+          for (const item of list.slice(0, 300)) {
+            if (!item?.id) continue;
+            if (item.deleted) await novaStore.deleteMedia(session.uid, item.id);
+            else await novaStore.saveMedia(session.uid, item);
+            saved += 1;
+          }
+          return sendJson(res, 200, { ok: true, saved });
+        }
+      } catch (error) {
+        return sendJson(res, 502, { error: `Sync fail: ${error.message}` });
+      }
+      return sendJson(res, 404, { error: 'Unknown sync route.' });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/memory') {
       return sendJson(res, 200, { ok: true, content: await readWorkingMemory() });
     }
@@ -10092,6 +10496,13 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/imagine') {
       return await handleImagine(req, res, url);
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/api/imagine/job/')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/imagine/job/'.length)).trim();
+      const job = imagineJobs.get(id);
+      if (!job) return sendJson(res, 404, { error: 'Image job nahi mila.' });
+      return sendJson(res, 200, imagineJobView(job));
     }
 
     if (req.method === 'GET' && url.pathname === '/api/video') {
@@ -11114,6 +11525,14 @@ await loadChatGptState().then((state) => {
   };
 }).catch(() => {});
 await loadArenaState().catch(() => {});
+await loadImagineJobs().catch(() => {});
+// Storage backend — MongoDB (Render env me MONGODB_URI) ya local JSON file fallback.
+let novaStore = null;
+try {
+  novaStore = await createStore({ workspace: WORKSPACE });
+} catch (error) {
+  console.warn(`Storage backend fail: ${String(error.message || error)}`);
+}
 await resumeMediaJobs();
 startImageWorker();
 setInterval(() => {
