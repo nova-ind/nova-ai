@@ -1745,7 +1745,7 @@ async function generateImageSmart(prompt, options = {}) {
         provider,
         options.ratio || '16:9',
         options.count || 1,
-        options,
+        { ...options, ratio: options.ratio || '16:9' },
       );
       return {
         bytes: result.images[0],
@@ -1757,6 +1757,80 @@ async function generateImageSmart(prompt, options = {}) {
     }
   }
   throw lastError || new Error('Koi image provider available nahi hai.');
+}
+
+function imageDimensions(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 32) return null;
+  const isPng = bytes[0] === 0x89 && bytes.toString('ascii', 1, 4) === 'PNG';
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  const isWebp = bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+  if (isPng) {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  if (isWebp) {
+    const chunk = bytes.toString('ascii', 12, 16);
+    if (chunk === 'VP8X') return { width: 1 + bytes.readUIntLE(24, 3), height: 1 + bytes.readUIntLE(27, 3) };
+    if (chunk === 'VP8 ') return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+    if (chunk === 'VP8L') {
+      const bits = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    return null;
+  }
+  if (isJpeg) {
+    for (let offset = 2; offset + 9 < bytes.length;) {
+      if (bytes[offset] !== 0xff) { offset += 1; continue; }
+      const marker = bytes[offset + 1];
+      if (marker === 0xd8 || marker === 0xd9) { offset += 2; continue; }
+      const size = bytes.readUInt16BE(offset + 2);
+      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+        return { width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
+      }
+      offset += 2 + size;
+    }
+  }
+  return null;
+}
+
+// Image ko target ratio (16:9 / 9:16) me center-crop karo — video aur chat dono me sahi dikhe.
+async function cropImageToRatio(bytes, ratio = '16:9') {
+  try {
+    const size = imageDimensions(bytes);
+    if (!size || !size.width || !size.height) return bytes;
+    const target = ratio === '9:16' ? 9 / 16 : 16 / 9;
+    const current = size.width / size.height;
+    if (Math.abs(current - target) / target < 0.02) return bytes;
+    const bin = FFMPEG_BIN;
+    if (!bin) return bytes;
+    const directory = path.join(WORKSPACE, 'tmp');
+    await mkdir(directory, { recursive: true });
+    const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const source = path.join(directory, `crop-in-${stamp}.img`);
+    const targetFile = path.join(directory, `crop-out-${stamp}.webp`);
+    await writeFile(source, bytes);
+    let cropWidth = size.width;
+    let cropHeight = Math.round(size.width / target);
+    if (cropHeight > size.height) {
+      cropHeight = size.height;
+      cropWidth = Math.round(size.height * target);
+    }
+    const offsetX = Math.max(0, Math.floor((size.width - cropWidth) / 2));
+    const offsetY = Math.max(0, Math.floor((size.height - cropHeight) / 2));
+    await runFfmpegCommand(
+      bin,
+      ['-y', '-i', source, '-vf', `crop=${cropWidth}:${cropHeight}:${offsetX}:${offsetY}`, '-c:v', 'libwebp', '-quality', '88', targetFile],
+      1,
+      null,
+      null,
+    );
+    const cropped = await readFile(targetFile);
+    await rm(source, { force: true }).catch(() => {});
+    await rm(targetFile, { force: true }).catch(() => {});
+    if (cropped.length > 5000 && validImageBytes(cropped)) return cropped;
+  } catch {
+    /* crop fail — original image chalti rahe */
+  }
+  return bytes;
 }
 
 function validImageBytes(bytes) {
@@ -1925,6 +1999,13 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     }
     const relative = file ? `media-jobs/${job.id}/${path.basename(file)}` : null;
     pool.push(chosen);
+    // Google login wale user ki images MongoDB me bhi save ho jayein.
+    if (job.userId && novaStore) {
+      const mime = chosen.toString('ascii', 0, 4) === 'RIFF' && chosen.toString('ascii', 8, 12) === 'WEBP'
+        ? 'image/webp'
+        : chosen[0] === 0x89 && chosen.toString('ascii', 1, 4) === 'PNG' ? 'image/png' : 'image/jpeg';
+      novaStore.saveMediaFile(job.userId, job.id, 'image', index + 1, chosen, mime).catch(() => {});
+    }
     const providerLabel = provider === 'stock' ? 'Stock'
       : provider === 'chatgpt' ? 'ChatGPT'
         : provider === 'arena' ? 'Arena.ai'
@@ -2069,6 +2150,8 @@ async function createMediaJob(payload = {}) {
     prompt,
     ratio,
     style,
+    userId: String(payload.userId || ''),
+    cloudSaved: Boolean(payload.userId),
     fx: fx.length ? fx : inferMediaFx(prompt),
     transitions: transitions.length ? transitions : inferTransitions(prompt),
     visualizers,
@@ -2163,6 +2246,8 @@ async function createStudioImageJob(payload = {}) {
     prompt: text.slice(0, 20_000),
     ratio: payload.ratio === '9:16' ? '9:16' : '16:9',
     style: String(payload.style || 'cinematic').slice(0, 60),
+    userId: String(payload.userId || ''),
+    cloudSaved: Boolean(payload.userId),
     fx: [],
     transitions: ['fade'],
     visualizers: [],
@@ -6619,9 +6704,15 @@ function validTotal(beatIndex) {
 // Arena image generation — har video ka apna chat, ek ke baad ek image,
 // resume ke liye chat me pehle bani image uthai jaati hai.
 async function generateArenaImages(prompt, count = 1, options = {}) {
-  const text = String(prompt || '').trim();
+  let text = String(prompt || '').trim();
   if (!text) throw new Error('Arena image prompt khaali hai.');
   const wanted = Math.max(1, Math.min(12, Math.round(Number(count) || 1)));
+  const ratio = options.ratio === '9:16' ? '9:16' : '16:9';
+  // Chat me prompt seedha jaata hai — quality + ratio clause yahin lagta hai.
+  if (!/ultra high quality/i.test(text)) text = arenaQualityPrompt(text);
+  text = `${text} ${ratio === '9:16'
+    ? 'Vertical 9:16 portrait composition, full-body framing, subject centered.'
+    : 'Wide horizontal 16:9 widescreen composition, subject in frame, no letterboxing.'}`;
   const status = await arenaLoginStatus();
   if (!status.loggedIn) {
     throw new Error('Arena.ai login nahi hai — pehle “Login with Arena.ai” dabayein.');
@@ -6653,7 +6744,7 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
           arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || beatIndex + 1),
           step: `Scene ${beatIndex + 1} ki image isi Arena chat se wapas mili — dobara nahi banayi…`,
         });
-        return reused.slice(0, 1);
+        return [await cropImageToRatio(reused[0], ratio)];
       }
     }
     // Pichli attempt ka generation abhi chal raha hai — naya prompt mat bhejo,
@@ -6674,7 +6765,7 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
             arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || beatIndex + 1),
             step: `Scene ${beatIndex + 1} ki image Arena chat me ban gayi — wahi use ho rahi hai…`,
           });
-          return reused.slice(0, 1);
+          return [await cropImageToRatio(reused[0], ratio)];
         }
       }
     }
@@ -6730,6 +6821,9 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   const bytes = await arenaDownloadImages(fresh.map((item) => item.src));
   const valid = bytes.filter((item) => validImageBytes(item));
   if (!valid.length) throw new Error('Arena.ai image bytes download nahi hue — dobara try karein.');
+  // Target ratio me crop (16:9 / 9:16) — chat aur timeline dono me sahi dikhe.
+  const cropped = [];
+  for (const item of valid) cropped.push(await cropImageToRatio(item, ratio));
   // Naya chat id save — resume ke liye wahin wapas jayenge.
   const current = await arenaCurrentChatPath();
   if (job && current) {
@@ -6741,7 +6835,7 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
       arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || valid.length),
     });
   }
-  return valid.slice(0, wanted);
+  return cropped.slice(0, wanted);
 }
 
 // Arena video generation — free video arena (2 clips/day, generation slow).
@@ -10090,6 +10184,12 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const info = await stat(output);
   if (!info.size) throw new Error('Final video ban nahi paya.');
   for (const scene of job.scenes || []) scene.status = 'done';
+  // Final video bhi MongoDB me (chunked) — doosre device par bhi mile.
+  if (job.userId && novaStore) {
+    readFile(output)
+      .then((bytes) => novaStore.saveMediaFile(job.userId, job.id, 'video', 0, bytes, 'video/mp4'))
+      .catch(() => {});
+  }
   await updateMediaJob(job, {
     status: 'done',
     stage: 'done',
@@ -10429,6 +10529,37 @@ const server = http.createServer(async (req, res) => {
     }
 
     /* ---------------------- Chat + media sync (MongoDB) ---------------------- */
+    if (req.method === 'GET' && url.pathname.startsWith('/api/sync/file/')) {
+      const session = sessionFromRequest(req);
+      if (!session) {
+        return sendJson(res, 401, { error: 'Pehle Google login karein.' });
+      }
+      if (!novaStore) {
+        return sendJson(res, 503, { error: 'Storage backend ready nahi hai.' });
+      }
+      const parts = decodeURIComponent(url.pathname.slice('/api/sync/file/'.length))
+        .split('/')
+        .filter(Boolean);
+      const [mediaId, kind, indexText] = parts;
+      if (!mediaId || !kind) {
+        return sendJson(res, 400, { error: 'File path invalid.' });
+      }
+      try {
+        const file = await novaStore.getMediaFile(session.uid, mediaId, kind, Number(indexText || 0));
+        if (!file?.bytes?.length) {
+          return sendJson(res, 404, { error: 'File nahi mili.' });
+        }
+        res.writeHead(200, {
+          'content-type': file.mime || 'application/octet-stream',
+          'content-length': file.bytes.length,
+          'cache-control': 'private, max-age=86400',
+        });
+        return res.end(file.bytes);
+      } catch (error) {
+        return sendJson(res, 502, { error: `File fetch fail: ${error.message}` });
+      }
+    }
+
     if (url.pathname.startsWith('/api/sync/')) {
       const session = sessionFromRequest(req);
       if (!session) {
@@ -10781,6 +10912,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Invalid JSON body.' });
       }
       try {
+        // Google login hai to job ka userId save karo — images MongoDB me ja sakein.
+        const session = sessionFromRequest(req);
+        if (session?.uid) payload.userId = session.uid;
         const job = await createStudioImageJob(payload);
         mediaTtsCredentials.set(job.id, {
           key: apiKeyFrom(req),
@@ -11007,6 +11141,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Invalid JSON body.' });
       }
       try {
+        // Google login hai to job ka userId save karo — images/videos MongoDB me ja sakein.
+        const session = sessionFromRequest(req);
+        if (session?.uid) payload.userId = session.uid;
         const job = await createMediaJob(payload);
         mediaTtsCredentials.set(job.id, {
           key: apiKeyFrom(req),

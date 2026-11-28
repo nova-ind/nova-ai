@@ -1759,7 +1759,19 @@ async function pullFromCloud() {
       let changed = false;
       for (const item of remote) {
         if (!item?.id || localIds.has(item.id)) continue;
-        mediaJobs.push({ ...item, cloud: true, step: item.step || 'Cloud me saved', scenes: Array.isArray(item.scenes) ? item.scenes : [] });
+        const cloudFile = (kind, index) => `/api/sync/file/${encodeURIComponent(item.id)}/${kind}/${Number(index) || 0}`;
+        mediaJobs.push({
+          ...item,
+          cloud: true,
+          step: item.step || 'Cloud me saved',
+          scenes: (item.scenes || []).map((scene) => ({
+            ...scene,
+            // Cloud me bani image/video seedha MongoDB se serve hoti hai.
+            image: scene.image ? cloudFile('image', scene.index) : null,
+            video: scene.video ? cloudFile('video', scene.index) : null,
+          })),
+          outputUrl: item.output ? cloudFile('video', 0) : item.outputUrl || null,
+        });
         changed = true;
       }
       if (changed) {

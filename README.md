@@ -63,6 +63,39 @@ https://nova-ai-9gbh.onrender.com/api/health
 
 > Render par Chrome/CDP browser profile nahi hota. Isliye `browser_open`, Bing Image Creator UI, Gmail/YouTube login jaise tools wahan kaam nahi karenge. Chat, web search, browser-side Hugging Face Flux images aur LTX video chalenge; Cloudflare Flux tab token ho to chalega. Pollinations intentionally disabled hai. In sab tools ke saath poori app chahiye to PC par `npm start` + Cloudflare Tunnel/ngrok use karein.
 
+### Google login + MongoDB (chat history, images, videos)
+
+Nova ab **Google sign-in** + **MongoDB storage** support karta hai — login ke baad chat history aur
+bani hui images/videos cloud me save rehti hain (kisi bhi device par same history milegi).
+
+**1. Google Cloud Console** → project → **APIs & Services → Credentials → Create Credentials → OAuth client ID**
+- Application type: **Web application** (Desktop type ka client secret khaali hota hai)
+- Authorized redirect URIs:
+
+```text
+http://127.0.0.1:4173/api/auth/google/callback
+http://localhost:4173/api/auth/google/callback
+https://nova-ai-9gbh.onrender.com/api/auth/google/callback
+https://nova-ai.infinityfree.io/api/auth/google/callback
+```
+
+**2. Desktop app ke liye** — `C:\Users\<you>\AppData\Local\Nova AI\.env` me daalein:
+
+```text
+GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=xxxx
+MONGODB_URI=mongodb+srv://user:pass@cluster.mongodb.net/nova
+SESSION_SECRET=koi-lamba-random-string
+```
+
+Phir tray menu → **Restart service**. App me top bar me **Sign in** button aa jayega.
+
+**3. Render ke liye** — Service → Environment me wahi keys (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+`MONGODB_URI`, `SESSION_SECRET`). Poori list: [`.env.example`](.env.example).
+
+MongoDB nahi hai to app khud local JSON file (`workspace/store/`) use kar leti hai — kuch nahi toot-ta.
+MongoDB me bade video 16MB document limit se bachane ke liye 4MB ke chunks me store hote hain.
+
 ### Apna domain: `nova-ai.infinityfree.io`
 
 Live app Render par hai: `https://nova-ai-9gbh.onrender.com`. Apne domain ko uspar lane ke do tarike:
