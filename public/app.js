@@ -114,12 +114,16 @@ const els = {
   studioChatGptLoginBtn: $('studioChatGptLoginBtn'),
   studioArenaLoginBtn: $('studioArenaLoginBtn'),
   studioArenaLoginBtnVideo: $('studioArenaLoginBtnVideo'),
+  studioArenaOpenBtn: $('studioArenaOpenBtn'),
+  studioArenaOpenBtnVideo: $('studioArenaOpenBtnVideo'),
   studioArenaLabel: $('studioArenaLabel'),
   studioArenaLabelVideo: $('studioArenaLabelVideo'),
   studioArenaNote: $('studioArenaNote'),
   studioArenaNoteVideo: $('studioArenaNoteVideo'),
   studioImageProvider: $('studioImageProvider'),
   studioVideoProvider: $('studioVideoProvider'),
+  studioVideoMode: $('studioVideoMode'),
+  studioVideoModeProvider: $('studioVideoModeProvider'),
   studioChatGptLabel: $('studioChatGptLabel'),
   studioChatGptNote: $('studioChatGptNote'),
   studioChatGptBadge: $('studioChatGptBadge'),
@@ -347,6 +351,7 @@ const DEFAULT_SETTINGS = {
   mediaModels: { image: 'flux', video: 'kwaivgi/kling-v4.0-flash' },
   mediaCredentials: { cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '' },
   imageProvider: 'auto',
+  imageProviderManual: false,
   imageRatio: '16:9',
   videoProvider: 'auto',
   provider: 'nvidia',
@@ -1061,6 +1066,21 @@ function jobCard(message) {
   status.className = 'job-status';
   status.textContent = job.error || job.step || 'Waiting…';
   card.append(status);
+
+  // Arena CAPTCHA ("I am not a robot") — user ko seedha window kholne ka button do.
+  if (/not a robot|captcha/i.test(String(job.error || job.step || ''))) {
+    const captcha = document.createElement('div');
+    captcha.className = 'job-status';
+    const label = document.createElement('span');
+    label.textContent = 'Arena.ai ka "I am not a robot" check solve karna hai — Chrome window me verify karke wapas aao.';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'ghost-btn';
+    open.textContent = 'Open Arena window';
+    open.addEventListener('click', () => arenaOpenWindow());
+    captcha.append(label, open);
+    card.append(captcha);
+  }
 
   if (['queued', 'assets', 'awaiting-render', 'rendering'].includes(job.status)) {
     const cancel = document.createElement('button');
@@ -3931,8 +3951,10 @@ async function loadChatGptStatus() {
         : 'ChatGPT Go account se images — Nova ke apne Chrome profile me ek baar sign-in karein. Uske baad har story apne alag ChatGPT chat me images banati hai.';
     }
     // ChatGPT connected hai to images usi account se banein — default provider bhi wahi.
-    // Arena.ai user ne khud chuna hai to usse force mat karo.
-    if (connected && settings.imageProvider !== 'chatgpt' && settings.imageProvider !== 'arena') {
+    // Arena.ai connected hai to wahi priority (free hai) — user ne khud chuna ho to chhed mat.
+    if (connected && !settings.imageProviderManual
+      && settings.imageProvider !== 'chatgpt' && settings.imageProvider !== 'arena'
+      && !arenaState?.loggedIn) {
       settings.imageProvider = 'chatgpt';
       saveSettings();
       if (els.imageProviderSelect) els.imageProviderSelect.value = 'chatgpt';
@@ -3984,13 +4006,20 @@ async function chatGptLogin() {
 }
 
 // Arena.ai — free image + video arena. Login ek baar, phir daily free credits.
+const arenaState = { loggedIn: false, email: '', name: '', checkedAt: 0, stale: true };
+
 async function loadArenaStatus(refresh = false) {
   try {
     const response = await fetch(`/api/arena-status${refresh ? '?refresh=1' : ''}`);
     const data = await response.json().catch(() => ({}));
-    const connected = Boolean(data.loggedIn || data.configured);
+    arenaState.loggedIn = Boolean(data.loggedIn || data.configured);
+    arenaState.email = data.email || '';
+    arenaState.name = data.name || '';
+    arenaState.checkedAt = Number(data.checkedAt || 0);
+    arenaState.stale = Boolean(data.stale);
+    const connected = arenaState.loggedIn;
     const labelText = connected
-      ? `Arena.ai: ${data.email || data.name || 'connected'}`
+      ? `Arena.ai: ${arenaState.email || arenaState.name || 'connected'}`
       : 'Login with Arena.ai';
     for (const button of [els.studioArenaLoginBtn, els.studioArenaLoginBtnVideo]) {
       button?.classList.toggle('on', connected);
@@ -3999,13 +4028,22 @@ async function loadArenaStatus(refresh = false) {
     if (els.studioArenaLabelVideo) els.studioArenaLabelVideo.textContent = labelText;
     if (els.studioArenaNote) {
       els.studioArenaNote.textContent = connected
-        ? 'Arena.ai connected — image + video arena free daily credits se chalega (GPT ki zarurat nahi).'
+        ? 'Arena.ai connected — har video ka apna chat, images ek ke baad ek. Restart ke baad wahin se resume.'
         : 'Arena.ai free hai — login ke baad image + video arena bina GPT ke chalega (daily free credits).';
     }
     if (els.studioArenaNoteVideo) {
       els.studioArenaNoteVideo.textContent = connected
         ? 'Arena.ai connected — video arena se free clip banegi (roz ~2 clips, generation slow).'
         : 'Arena.ai video arena free hai — roz ~2 clips, generation slow (10 min tak).';
+    }
+    // Arena connected hai aur user ne manually provider nahi chuna → default Arena.ai.
+    if (connected && !settings.imageProviderManual && settings.imageProvider !== 'arena') {
+      settings.imageProvider = 'arena';
+      saveSettings();
+      if (els.imageProviderSelect) els.imageProviderSelect.value = 'arena';
+      if (els.studioImageProvider?.value === '') {
+        els.studioImageProvider.value = '';
+      }
     }
     return data;
   } catch {
@@ -4020,12 +4058,32 @@ async function arenaLogin() {
     const response = await fetch('/api/arena-login', { method: 'POST' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Arena.ai login nahi hua');
-    await loadArenaStatus(true);
-    toast('Arena.ai connected — ab images + clips bina GPT ke ban sakte hain');
+    toast('Chrome me Arena.ai sign-in karein — Nova wait kar raha hai…');
+    for (let attempt = 0; attempt < 45; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      const status = await loadArenaStatus(true);
+      if (status?.loggedIn || status?.configured) {
+        toast('Arena.ai connected — ab images + clips bina GPT ke ban sakte hain');
+        return;
+      }
+    }
+    toast('Login complete karke button dobara dabao');
   } catch (error) {
     toast(error?.message || 'Arena.ai login nahi hua');
   } finally {
     if (button) button.disabled = false;
+  }
+}
+
+// CAPTCHA / manual check ke liye Arena Chrome window aage lao.
+async function arenaOpenWindow() {
+  try {
+    const response = await fetch('/api/arena-open', { method: 'POST' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Arena window nahi khul paaya');
+    toast('Arena Chrome window aage la diya — wahan check complete karke wapas aao');
+  } catch (error) {
+    toast(error?.message || 'Arena window nahi khul paaya');
   }
 }
 
@@ -4039,7 +4097,10 @@ function studioImageProvider() {
 function studioVideoProvider() {
   const picked = String(els.studioVideoProvider?.value || '').trim();
   if (picked) return picked;
-  return settings.videoProvider || 'ltx';
+  const global = String(settings.videoProvider || '').trim();
+  if (global && global !== 'auto') return global;
+  // Arena connected hai to free Arena video, warna LTX.
+  return arenaState.loggedIn ? 'arena' : 'ltx';
 }
 
 // Text to image: scene text se images banao — har image banate hi timeline me aa jayegi.
@@ -4148,6 +4209,11 @@ function studioPayload() {
     narration: els.studioNarration.checked,
     voice: voiceText,
     useAiVideo: false,
+    // 'images' = images se video | 'ai' = har scene ka apna AI clip.
+    videoMode: els.studioVideoMode?.value === 'ai' ? 'ai' : 'images',
+    videoProvider: els.studioVideoMode?.value === 'ai'
+      ? (els.studioVideoModeProvider?.value || studioVideoProvider())
+      : studioVideoProvider(),
     imageProvider: studioImageProvider(),
     imageModel: settings.mediaModels.image,
   };
@@ -6784,6 +6850,8 @@ els.chatGptLoginBtn?.addEventListener('click', chatGptLogin);
 els.studioChatGptOpenBtn?.addEventListener('click', openStudioChatGptChat);
 els.studioArenaLoginBtn?.addEventListener('click', arenaLogin);
 els.studioArenaLoginBtnVideo?.addEventListener('click', arenaLogin);
+els.studioArenaOpenBtn?.addEventListener('click', arenaOpenWindow);
+els.studioArenaOpenBtnVideo?.addEventListener('click', arenaOpenWindow);
 els.studioMusicImport?.addEventListener('click', () => els.studioMusicFiles?.click());
 els.studioMusicFiles?.addEventListener('change', () => {
   importStudioMusic(els.studioMusicFiles.files);
@@ -6864,6 +6932,8 @@ els.apiKeyInput.addEventListener('input', () => {
 
 els.imageProviderSelect.addEventListener('change', () => {
   settings.imageProvider = els.imageProviderSelect.value;
+  // User ne khud provider chuna — ab auto-switch usse nahi badlega.
+  settings.imageProviderManual = true;
   saveSettings();
   toast(`Image provider: ${els.imageProviderSelect.selectedOptions[0]?.textContent || settings.imageProvider}`);
 });

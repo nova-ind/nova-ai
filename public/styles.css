@@ -2242,6 +2242,8 @@ video:-webkit-full-screen {
 .studio-login .dot { width: 7px; height: 7px; border-radius: 50%; background: #55595f; }
 .studio-login.on { border-color: #2f5b41; color: #9fe7bd; }
 .studio-login.on .dot { background: #4ade80; box-shadow: 0 0 8px rgba(74, 222, 128, .6); }
+.studio-login-ghost { margin-top: 7px; background: transparent; color: #9aa1ab; font-size: 10.5px; }
+.studio-login-ghost:hover { color: #d8dade; }
 .studio-stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; background: #08090b; }
 .studio-resizer { position: relative; z-index: 5; background: #141619; touch-action: none; }
 .studio-resizer i { position: absolute; inset: 0; }

@@ -370,6 +370,7 @@
             <button class="studio-login" id="studioChatGptLoginBtn" type="button"><span class="dot"></span><span id="studioChatGptLabel">Login with ChatGPT</span></button>
             <p class="help" id="studioChatGptNote">ChatGPT account se images — Nova-AI chat me har image, character same.</p>
             <button class="studio-login" id="studioArenaLoginBtn" type="button"><span class="dot"></span><span id="studioArenaLabel">Login with Arena.ai</span></button>
+            <button class="studio-login studio-login-ghost" id="studioArenaOpenBtn" type="button">Open Arena window</button>
             <p class="help" id="studioArenaNote">Arena.ai free hai — login ke baad image + video arena bina GPT ke chalega (daily free credits).</p>
           </section>
 
@@ -394,6 +395,16 @@
                 <option value="male">Male</option>
                 <option value="female">Female</option>
                 <option value="child">Child</option>
+              </select></label>
+            </div>
+            <div class="field-row">
+              <label>Video source<select id="studioVideoMode">
+                <option value="images" selected>Images (zoom + pan)</option>
+                <option value="ai">AI video per scene</option>
+              </select></label>
+              <label>AI clip provider<select id="studioVideoModeProvider">
+                <option value="arena" selected>Arena.ai · free</option>
+                <option value="ltx">LTX-Video · free</option>
               </select></label>
             </div>
             <label class="studio-check"><input type="checkbox" id="studioNarration" checked /> Narration</label>
@@ -455,6 +466,7 @@
             <div class="studio-media-list" id="studioVideoList"></div>
             <p class="help" id="studioVideoNote">Banayi clip turant timeline me clip ke roop me jud jaati hai.</p>
             <button class="studio-login" id="studioArenaLoginBtnVideo" type="button"><span class="dot"></span><span id="studioArenaLabelVideo">Login with Arena.ai</span></button>
+            <button class="studio-login studio-login-ghost" id="studioArenaOpenBtnVideo" type="button">Open Arena window</button>
             <p class="help" id="studioArenaNoteVideo">Arena.ai video arena free hai — roz ~2 clips, generation slow (10 min tak).</p>
           </section>
 

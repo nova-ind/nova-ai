@@ -1665,11 +1665,14 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
   for (let index = 0; index < list.length; index += 1) {
     const scenePrompt = list[index];
     const firstSentence = scenePrompt.split(/(?<=[.!?।])\s+/)[0] || scenePrompt;
-    const variants = [
-      `${scenePrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`,
-      `${firstSentence.slice(0, 220)}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`,
-      `${scenePrompt.slice(0, 260)}. ${movieLook}cinematic composition, one coherent scene, ${frameWord}, no collage, no panels, no text.`,
-    ];
+    const variants = provider === 'arena'
+      // Arena ke liye high-quality + prompt-fidelity variants (fail ho to badalta hua prompt).
+      ? arenaPromptVariants(`${scenePrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`)
+      : [
+        `${scenePrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`,
+        `${firstSentence.slice(0, 220)}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`,
+        `${scenePrompt.slice(0, 260)}. ${movieLook}cinematic composition, one coherent scene, ${frameWord}, no collage, no panels, no text.`,
+      ];
     const baseName = `scene-${String(index + 1).padStart(2, '0')}`;
     let file = null;
     let chosen = null;
@@ -1701,7 +1704,8 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           : ['stock', 'auto'];
     let activeProvider = provider;
     // ChatGPT/Arena me retry limited — daily free credits waste nahi hone chahiye.
-    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 3 : 8;
+    // Arena me 5 try (har baar badalta prompt) — jab tak image na bane.
+    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : 8;
     let lastProviderError = null;
     for (let attempt = 0; attempt < maxAttempts && !chosen; attempt += 1) {
       const text = variants[Math.min(attempt, variants.length - 1)];
@@ -1712,10 +1716,16 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         lastProviderError = err;
         // Login chahiye to retry bekaar hai — seedha batao.
         if (/login|sign ?in|logged/i.test(String(err?.message || ''))) break;
+        // CAPTCHA aaya to user solve kare — retry tabhi sahi hai.
+        if (/not a robot|captcha/i.test(String(err?.message || ''))) {
+          await updateMediaJob(job, {
+            step: `Scene ${index + 1}: Arena.ai ka "I am not a robot" check aaya hai — Arena Chrome window me solve karein, main wait kar raha hoon…`,
+          }).catch(() => {});
+        }
       }
       if (chosen) break;
       if (attempt >= 1) activeProvider = fallbacks[(attempt - 1) % fallbacks.length];
-      if (!chosen) await sleep(800);
+      if (!chosen) await sleep(1200);
     }
     if (!chosen) {
       const reason = String(lastProviderError?.message || '').trim();
@@ -1906,6 +1916,8 @@ async function createMediaJob(payload = {}) {
     videoModel: String(payload.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120),
     imageProvider: String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40),
     videoProvider: String(payload.videoProvider || DEFAULT_VIDEO_PROVIDER).slice(0, 40),
+    // 'images' = images se video (zoom/pan) | 'ai' = har scene ka apna AI video clip.
+    videoMode: String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images',
     chatId: payload.chatId ? String(payload.chatId).slice(0, 80) : null,
     // Har story ka apna ChatGPT chat — id ke saath save hota hai taaki resume same chat me ho.
     chatGptChatId: null,
@@ -1915,6 +1927,12 @@ async function createMediaJob(payload = {}) {
     chatGptImagesDone: 0,
     chatGptImagesTotal: 0,
     chatGptPendingBeats: [],
+    // Har video ka apna Arena.ai chat — resume wahin se (pehle bani images uthai jaati hain).
+    arenaChatPath: null,
+    arenaChatId: null,
+    arenaChatUrl: null,
+    arenaImagesDone: 0,
+    arenaImagesTotal: 0,
     status: 'queued',
     progress: 0,
     step: 'Job queue me hai…',
@@ -1992,6 +2010,7 @@ async function createStudioImageJob(payload = {}) {
     videoModel: String(payload.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120),
     imageProvider: String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40),
     videoProvider: String(payload.videoProvider || DEFAULT_VIDEO_PROVIDER).slice(0, 40),
+    videoMode: String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images',
     chatId: payload.chatId ? String(payload.chatId).slice(0, 80) : null,
     // Studio image job ka bhi apna ChatGPT chat — resume par wahin se continue.
     chatGptChatId: null,
@@ -2001,6 +2020,12 @@ async function createStudioImageJob(payload = {}) {
     chatGptImagesDone: 0,
     chatGptImagesTotal: 0,
     chatGptPendingBeats: [],
+    // Studio image job ka apna Arena chat — resume par wahin se continue.
+    arenaChatPath: null,
+    arenaChatId: null,
+    arenaChatUrl: null,
+    arenaImagesDone: 0,
+    arenaImagesTotal: 0,
     status: 'queued',
     progress: 0,
     step: 'Image job queue me hai…',
@@ -2585,7 +2610,11 @@ async function runMediaJob(job) {
     }
 
     // Visual beats already get FFmpeg zoom/pan — extra LTX clips slow aur inconsistent hote hain.
-    const useMotion = job.useAiVideo && job.sceneCount <= 8 && !job.analysis && !job.visualBeats?.length;
+    // 'videoMode = ai' → har scene ka apna AI clip (Arena.ai / LTX) — user ne choose kiya ho.
+    const aiVideoMode = String(job.videoMode || '').toLowerCase() === 'ai';
+    const useMotion = aiVideoMode
+      ? true
+      : (job.useAiVideo && job.sceneCount <= 8 && !job.analysis && !job.visualBeats?.length);
     for (let index = 0; index < job.sceneCount; index += 1) {
       if (cancelledJobs.has(job.id)) throw new Error('Video cancelled.');
       const beat = job.visualBeats?.[index] || { lineIndex: index, prompt: job.imagePrompts?.[index] };
@@ -2618,18 +2647,42 @@ async function runMediaJob(job) {
         });
         try {
           const motionPrompt = `${scene.caption}. ${job.style} style, ${(job.fx || []).join(', ')} motion.`;
-          const bytes = await fetchMediaBytesWithRetry(
-            job,
-            'video',
-            motionPrompt,
-            job.videoModel,
-            job.clipSeconds,
-            job.videoProvider,
-            job.ratio,
-          );
+          let bytes = null;
+          let usedProvider = job.videoProvider;
+          try {
+            bytes = await fetchMediaBytesWithRetry(
+              job,
+              'video',
+              motionPrompt,
+              job.videoModel,
+              job.clipSeconds,
+              job.videoProvider,
+              job.ratio,
+            );
+          } catch (firstError) {
+            // Arena daily limit / failure ho to LTX se bana do — pipeline na ruke.
+            if (job.videoProvider === 'arena') {
+              usedProvider = 'ltx';
+              bytes = await fetchMediaBytesWithRetry(
+                job,
+                'video',
+                motionPrompt,
+                job.videoModel,
+                job.clipSeconds,
+                'ltx',
+                job.ratio,
+              );
+              await updateMediaJob(job, {
+                step: `Scene ${index + 1}: Arena.ai clip nahi bani (${String(firstError?.message || firstError).slice(0, 70)}) — LTX se bana rahe hain…`,
+              });
+            } else {
+              throw firstError;
+            }
+          }
           const file = `scene-${String(index + 1).padStart(2, '0')}.mp4`;
           await writeFile(path.join(directory, file), bytes);
           scene.video = `media-jobs/${job.id}/${file}`;
+          scene.videoProvider = usedProvider;
           scene.status = 'ready';
         } catch (err) {
           scene.videoError = String(err.message || err).slice(0, 300);
@@ -5535,6 +5588,41 @@ const ARENA_LOGIN_URL = 'https://arena.ai/image';
 let arenaActiveTarget = null;
 // Login state cache — server start par browser na khule, sirf user action pe check hota hai.
 let arenaState = { loggedIn: false, email: '', name: '', checkedAt: 0 };
+// Login state disk par bhi — app restart ke baad bhi Arena connected dikhe (ChatGPT jaisa).
+const ARENA_STATE_FILE = path.join(WORKSPACE, 'arena-state.json');
+
+async function loadArenaState() {
+  try {
+    const raw = await readFile(ARENA_STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      arenaState = {
+        loggedIn: Boolean(parsed.loggedIn),
+        email: String(parsed.email || ''),
+        name: String(parsed.name || ''),
+        checkedAt: Number(parsed.checkedAt || 0),
+      };
+    }
+  } catch {
+    /* file nahi hai — default state */
+  }
+  return arenaState;
+}
+
+async function saveArenaState(state = arenaState) {
+  arenaState = {
+    loggedIn: Boolean(state?.loggedIn),
+    email: String(state?.email || ''),
+    name: String(state?.name || ''),
+    checkedAt: Number(state?.checkedAt || Date.now()),
+  };
+  try {
+    await writeFile(ARENA_STATE_FILE, JSON.stringify(arenaState, null, 2), 'utf8');
+  } catch {
+    /* disk full / permission — cache hi chalega */
+  }
+  return arenaState;
+}
 
 async function arenaCdpAvailable() {
   try {
@@ -5596,12 +5684,18 @@ async function ensureArenaBrowser(openUrl = ARENA_IMAGE_URL) {
     return existing;
   }
   try {
-    const created = await fetch(`http://127.0.0.1:${ARENA_CDP_PORT}/json/new?${encodeURIComponent(openUrl)}`, {
+    // Chrome /json/new me URL raw chahiye (encode karne se about:blank khulta hai).
+    const created = await fetch(`http://127.0.0.1:${ARENA_CDP_PORT}/json/new?${openUrl}`, {
       method: 'PUT',
       signal: AbortSignal.timeout(8000),
     });
     if (created.ok) {
-      arenaActiveTarget = await created.json();
+      const target = await created.json();
+      arenaActiveTarget = target;
+      // Kabhi kabhi naya tab khulta hi nahi — phir navigate karo.
+      if (!String(target?.url || '').includes('arena.ai')) {
+        await cdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: openUrl }).catch(() => {});
+      }
       return arenaActiveTarget;
     }
   } catch {
@@ -5653,45 +5747,71 @@ async function arenaEvaluate(expression) {
 // Arena login check — same-origin /api/me (cookies ke saath).
 async function arenaLoginStatus() {
   await ensureArenaBrowser(ARENA_IMAGE_URL);
-  const raw = await arenaEvaluate(`(async () => {
-    try {
-      const res = await fetch('/api/me', { credentials: 'include', headers: { accept: 'application/json' } });
-      if (!res.ok) return JSON.stringify({ loggedIn: false, status: res.status });
-      const data = await res.json().catch(() => ({}));
-      const user = data?.user || data;
-      return JSON.stringify({
-        loggedIn: Boolean(user && (user.id || user.email)),
-        email: user?.email || '',
-        name: user?.name || user?.displayName || '',
-      });
-    } catch (e) {
-      return JSON.stringify({ loggedIn: false, error: String(e) });
+  // Page abhi load ho raha ho to evaluate fail hota hai — kuch baar retry karo.
+  let definitive = false;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const raw = await arenaEvaluate(`(async () => {
+      try {
+        if (document.readyState === 'loading') return JSON.stringify({ pending: true });
+        const res = await fetch('/api/me', { credentials: 'include', headers: { accept: 'application/json' } });
+        if (!res.ok) return JSON.stringify({ loggedIn: false, status: res.status });
+        const data = await res.json().catch(() => ({}));
+        const user = data?.user || data;
+        return JSON.stringify({
+          loggedIn: Boolean(user && (user.id || user.email)),
+          email: user?.email || '',
+          name: user?.name || user?.displayName || '',
+        });
+      } catch (e) {
+        return JSON.stringify({ loggedIn: false, error: String(e) });
+      }
+    })()`).catch(() => '');
+    if (raw && typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed.pending) {
+          // Network error (page abhi load ho raha) = definitive nahi — retry karo.
+          if (parsed.error && parsed.status === undefined) {
+            await sleep(2000);
+            continue;
+          }
+          definitive = true;
+          arenaState = {
+            loggedIn: Boolean(parsed.loggedIn),
+            email: String(parsed.email || ''),
+            name: String(parsed.name || ''),
+            status: parsed.status || 0,
+            checkedAt: Date.now(),
+          };
+          await saveArenaState(arenaState);
+          return arenaState;
+        }
+      } catch {
+        /* retry */
+      }
     }
-  })()`).catch(() => '');
-  if (!raw || typeof raw !== 'string') return { loggedIn: false, email: '', name: '' };
-  try {
-    const parsed = JSON.parse(raw);
-    const state = {
-      loggedIn: Boolean(parsed.loggedIn),
-      email: String(parsed.email || ''),
-      name: String(parsed.name || ''),
-      status: parsed.status || 0,
-      checkedAt: Date.now(),
-    };
-    arenaState = state;
-    return state;
-  } catch {
-    return { loggedIn: false, email: '', name: '' };
+    await sleep(2000);
   }
+  // Page tak nahi pohanche (network/CAPTCHA) — purana login state mat mako.
+  if (definitive) {
+    arenaState = { loggedIn: false, email: '', name: '', checkedAt: Date.now() };
+    await saveArenaState(arenaState);
+    return arenaState;
+  }
+  arenaState = { ...arenaState, checkedAt: Date.now() };
+  return arenaState;
 }
 
 // Cached login state (browser launch nahi karta).
 function arenaCachedStatus() {
+  const checkedAt = Number(arenaState.checkedAt || 0);
   return {
     loggedIn: Boolean(arenaState.loggedIn),
     email: String(arenaState.email || ''),
     name: String(arenaState.name || ''),
-    checkedAt: Number(arenaState.checkedAt || 0),
+    checkedAt,
+    // 30 min se purana check — tab refresh karna zaroori (login expire ho sakta hai).
+    stale: checkedAt > 0 ? Date.now() - checkedAt > 30 * 60_000 : true,
   };
 }
 
@@ -5757,22 +5877,37 @@ async function arenaWaitReady(timeoutMs = 60_000) {
   return { ready: false, needsLogin: false, url: '' };
 }
 
+/* -------------------- Arena CDP helpers (real input) -------------------- */
+// Arena ka TipTap composer sirf synthetic DOM event se nahi chalta — asli
+// keyboard input (CDP Input domain) use karna padta hai.
+async function arenaWsUrl() {
+  const target = arenaActiveTarget || (await arenaGenTarget());
+  return target.webSocketDebuggerUrl;
+}
+
+async function arenaCdp(method, params = {}) {
+  return cdpCommand(await arenaWsUrl(), method, params);
+}
+
+// Arena tab aage lao — CAPTCHA solve karne ke liye user ko window dikhna chahiye.
+async function arenaBringToFront() {
+  await arenaCdp('Page.bringToFront').catch(() => {});
+}
+
 // Composer (prompt box) dhoondho — arena ka UI change hota rehta hai, isliye
 // generic selectors try karte hain.
 const ARENA_COMPOSER_SCRIPT = `(() => {
   const visible = (el) => {
     const r = el.getBoundingClientRect();
-    if (r.width < 120 || r.height < 22) return false;
-    if (el.disabled || el.readOnly) return false;
+    if (r.width < 100 || r.height < 8) return false;
     const style = getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
-    return true;
+    return style.display !== 'none' && style.visibility !== 'hidden';
   };
   const all = [
+    ...document.querySelectorAll('.tiptap.ProseMirror'),
     ...document.querySelectorAll('textarea'),
     ...document.querySelectorAll('[contenteditable="true"]'),
     ...document.querySelectorAll('[role="textbox"]'),
-    ...document.querySelectorAll('input[type="text"]'),
   ].filter(visible);
   if (!all.length) return JSON.stringify({ found: false });
   // Sabse bada box = composer (suggestion list chhoti hoti hai).
@@ -5782,115 +5917,140 @@ const ARENA_COMPOSER_SCRIPT = `(() => {
     return (rb.width * rb.height) - (ra.width * ra.height);
   });
   const el = all[0];
-  const r = el.getBoundingClientRect();
   el.setAttribute('data-nova-arena-box', '1');
+  const r = el.getBoundingClientRect();
   return JSON.stringify({
     found: true,
     tag: el.tagName.toLowerCase(),
-    editable: el.isContentEditable,
-    y: Math.round(r.y),
-    visible: true,
+    editable: Boolean(el.isContentEditable),
+    x: Math.round(r.x + r.width / 2),
+    y: Math.round(r.y + r.height / 2),
+    w: Math.round(r.width),
+    h: Math.round(r.height),
   });
 })()`;
 
-// Prompt type karo (React-compatible) aur submit button dhoondho.
-const ARENA_TYPE_SCRIPT = (prompt) => `(() => {
-  const el = document.querySelector('[data-nova-arena-box]')
-    || document.querySelector('textarea, [contenteditable="true"], [role="textbox"], input[type="text"]');
-  if (!el) return JSON.stringify({ ok: false, error: 'Prompt box nahi mila' });
-  const text = ${JSON.stringify(prompt)};
-  el.focus();
-  try {
-    if (el.isContentEditable) {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.execCommand('insertText', false, text);
-    } else {
-      const proto = el.tagName === 'TEXTAREA'
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-      setter.call(el, text);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  } catch (e) {
-    return JSON.stringify({ ok: false, error: String(e) });
-  }
-  const value = el.isContentEditable ? (el.innerText || '') : (el.value || '');
-  return JSON.stringify({ ok: String(value || '').includes(text.slice(0, 40)), length: String(value || '').length });
-})()`;
-
-const ARENA_SUBMIT_SCRIPT = `(() => {
+// Send button dhoondho (aria "Send message" / submit type).
+const ARENA_SEND_SCRIPT = `(() => {
   const box = document.querySelector('[data-nova-arena-box]');
-  const send = [...document.querySelectorAll('button')].find((b) => {
-    const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-    const title = (b.getAttribute('title') || '').toLowerCase();
-    const testid = (b.getAttribute('data-testid') || '').toLowerCase();
-    const text = (b.innerText || '').trim().toLowerCase();
-    if (/send|submit|generate|run/.test(aria + ' ' + title + ' ' + testid)) return true;
-    if (b.type === 'submit' && box && b.closest('form') === box.closest('form')) return true;
-    if (/^(send|generate|submit)$/.test(text)) return true;
-    return false;
+  const form = box?.closest('form');
+  const scope = form || document;
+  const buttons = [...scope.querySelectorAll('button')].filter((b) => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && !b.disabled;
   });
-  // Pehle Enter key (chat UI me Enter se submit hota hai).
-  if (box) {
-    for (const type of ['keydown', 'keypress', 'keyup']) {
-      box.dispatchEvent(new KeyboardEvent(type, {
-        key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-        bubbles: true, cancelable: true,
-      }));
-    }
-  }
-  return JSON.stringify({ sendFound: Boolean(send), pressedEnter: Boolean(box) });
+  const send = buttons.find((b) => /send|submit|generate|run/i.test(
+    (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.getAttribute('title') || ''),
+  )) || buttons.filter((b) => b.type === 'submit').pop()
+    || buttons.sort((a, b) => b.getBoundingClientRect().x - a.getBoundingClientRect().x)[0];
+  if (!send) return JSON.stringify({ found: false, count: buttons.length });
+  const r = send.getBoundingClientRect();
+  return JSON.stringify({
+    found: true,
+    aria: send.getAttribute('aria-label') || '',
+    type: send.type || '',
+    x: Math.round(r.x + r.width / 2),
+    y: Math.round(r.y + r.height / 2),
+  });
 })()`;
 
-// Result images dhoondho (battle mode me 2 image aati hain).
+// "I am not a robot" / Cloudflare challenge detect karo.
+const ARENA_CAPTCHA_SCRIPT = `(() => {
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 60 || r.height < 60) return false;
+    const style = getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  };
+  let frame = null;
+  for (const f of document.querySelectorAll('iframe')) {
+    const src = f.src || '';
+    if (!/recaptcha|hcaptcha|funcaptcha|challenges\\.cloudflare/i.test(src)) continue;
+    if (!visible(f)) continue;
+    frame = { src: src.slice(0, 100), title: f.title || '' };
+    break;
+  }
+  let text = '';
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node = null;
+  while ((node = walker.nextNode())) {
+    const value = (node.textContent || '').trim();
+    if (!value || value.length > 140) continue;
+    if (/i'?m not a robot|not a robot|verify (that )?you are human|are you a robot|checking your browser|just a moment/i.test(value)) {
+      text = value.slice(0, 90);
+      break;
+    }
+  }
+  return JSON.stringify({ captcha: Boolean(frame || text), frame, text });
+})()`;
+
+// Result images dhoondho — sirf fully loaded asli pixels (naturalWidth),
+// CSS preview size (323px) nahi lena.
 const ARENA_IMAGES_SCRIPT = `(() => {
   const skip = /avatar|logo|icon|placeholder|sprite|favicon|emoji|spinner|loading/i;
   const out = [];
   const seen = new Set();
   const push = (src, w, h, kind) => {
-    if (!src || seen.has(src)) return;
-    if (skip.test(src)) return;
+    if (!src || seen.has(src) || skip.test(src)) return;
+    if (/^data:/.test(src)) return;
     seen.add(src);
     out.push({ src, w, h, kind });
   };
   for (const img of document.querySelectorAll('img')) {
-    const src = img.currentSrc || img.src || '';
-    const w = img.naturalWidth || Math.round(img.getBoundingClientRect().width);
-    const h = img.naturalHeight || Math.round(img.getBoundingClientRect().height);
-    if (w < 240 && h < 240) continue;
-    push(src, w, h, 'img');
-    // Next.js image optimization srcset me bhi asli bytes hote hain.
+    if (!img.complete) continue;
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    if (w < 400 || h < 300) continue;
+    push(img.currentSrc || img.src || '', w, h, 'img');
     const set = img.getAttribute('srcset') || '';
     if (set) {
       for (const part of set.split(',')) {
-        const url = (part.trim().split(/\s+/)[0] || '');
+        const url = (part.trim().split(/\\s+/)[0] || '');
         if (url) push(url, w, h, 'srcset');
       }
     }
   }
   for (const node of document.querySelectorAll('[data-testid*="image" i], [class*="generated" i], [class*="result" i], [class*="output" i]')) {
     const img = node.querySelector('img');
-    if (img) push(img.currentSrc || img.src || '', img.naturalWidth || 0, img.naturalHeight || 0, 'testid');
+    if (img && img.complete && (img.naturalWidth || 0) >= 400) {
+      push(img.currentSrc || img.src || '', img.naturalWidth, img.naturalHeight, 'testid');
+    }
   }
-  // Kabhi-kabhi result CSS background-image me aata hai.
-  for (const node of document.querySelectorAll('div, section, figure, span')) {
-    const bg = getComputedStyle(node).backgroundImage;
-    if (!bg || bg === 'none') continue;
-    const match = /url\\(["']?([^"')]+)["']?\\)/.exec(bg);
+  return JSON.stringify({ images: out, chatUrl: location.pathname, title: document.title });
+})()`;
+
+// Chat scan — har [NOVA-BEAT x/y] marker ke baad ka image uss beat se jodo
+// (resume ke liye: pehle se bani image dobara banana nahi).
+const ARENA_CHAT_SCAN_SCRIPT = `(() => {
+  const markerRe = /NOVA-BEAT\\s+(\\d+)\\s*\\/\\s*(\\d+)/i;
+  const markers = [];
+  for (const el of document.querySelectorAll('p, span, div, li')) {
+    if (el.children.length) continue;
+    const text = (el.textContent || '').trim();
+    const match = markerRe.exec(text);
     if (!match) continue;
-    const url = match[1];
-    if (/^data:/.test(url)) continue;
-    const rect = node.getBoundingClientRect();
-    if (rect.width < 200 || rect.height < 200) continue;
-    push(url, rect.width, rect.height, 'background');
+    markers.push({ beat: Number(match[1]), total: Number(match[2]), node: el });
   }
-  return JSON.stringify(out);
+  const images = [...document.querySelectorAll('img')].map((img) => ({
+    src: img.currentSrc || img.src || '',
+    w: img.naturalWidth || 0,
+    h: img.naturalHeight || 0,
+    complete: img.complete,
+    node: img,
+  })).filter((item) => item.src && item.complete && item.w >= 400);
+  const beats = [];
+  for (const marker of markers) {
+    const after = images.filter((img) => (marker.node.compareDocumentPosition(img.node) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const first = after[0];
+    beats.push({
+      beat: marker.beat,
+      total: marker.total,
+      src: first ? first.src : '',
+      w: first ? first.w : 0,
+      h: first ? first.h : 0,
+    });
+  }
+  return JSON.stringify({ beats, chatUrl: location.pathname, title: document.title });
 })()`;
 
 const ARENA_VIDEOS_SCRIPT = `(() => {
@@ -5903,9 +6063,16 @@ const ARENA_VIDEOS_SCRIPT = `(() => {
     const candidate = src || sources[0] || '';
     if (!candidate || seen.has(candidate)) continue;
     seen.add(candidate);
-    out.push({ src: candidate, poster, duration: Number(video.duration) || 0, w: video.videoWidth || 0, h: video.videoHeight || 0 });
+    out.push({
+      src: candidate,
+      poster,
+      duration: Number(video.duration) || 0,
+      w: video.videoWidth || 0,
+      h: video.videoHeight || 0,
+      ready: video.readyState >= 2,
+    });
   }
-  return JSON.stringify(out);
+  return JSON.stringify({ videos: out, chatUrl: location.pathname });
 })()`;
 
 // Bytes page se chunk me lo (blob:/data:/same-origin http sab supported).
@@ -5940,9 +6107,214 @@ const ARENA_CHUNK_SCRIPT = (index, offset, size) => `(() => {
   return btoa(bin);
 })()`;
 
+// --- Arena state helpers -----------------------------------------------------
+function arenaCaptchaError(detail = {}) {
+  const hint = detail.text ? ` (${String(detail.text).slice(0, 60)})` : '';
+  return new Error(
+    `Arena.ai ne "I am not a robot" verification (CAPTCHA) dikha diya hai${hint}. `
+    + 'Arena Chrome window aage la diya gaya hai — wahan verification complete karke phir "Generate" dobara dabao.',
+  );
+}
+
+async function arenaDetectCaptcha() {
+  const raw = await arenaEvaluate(ARENA_CAPTCHA_SCRIPT).catch(() => '');
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return { captcha: Boolean(parsed.captcha), frame: parsed.frame || null, text: parsed.text || '' };
+  } catch {
+    return { captcha: false, frame: null, text: '' };
+  }
+}
+
+// User solve kare tab tak wait — window aage la kar.
+async function arenaWaitCaptchaSolve(timeoutMs = 240_000) {
+  await arenaBringToFront();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(3000);
+    const state = await arenaDetectCaptcha();
+    if (!state.captcha) return true;
+  }
+  return false;
+}
+
+// Composer dhundho — CAPTCHA aaye to user ko solve karne ka mauka do.
+async function arenaFindComposer(timeoutMs = 180_000) {
+  const started = Date.now();
+  let captchaSeen = false;
+  while (Date.now() - started < timeoutMs) {
+    const raw = await arenaEvaluate(ARENA_COMPOSER_SCRIPT).catch(() => '');
+    try {
+      const parsed = JSON.parse(raw || '{}');
+      if (parsed.found) return parsed;
+    } catch { /* retry */ }
+    const captcha = await arenaDetectCaptcha();
+    if (captcha.captcha) {
+      captchaSeen = true;
+      await arenaBringToFront();
+      const solved = await arenaWaitCaptchaSolve(Math.min(180_000, Math.max(30_000, timeoutMs - (Date.now() - started))));
+      if (solved) {
+        const again = await arenaEvaluate(ARENA_COMPOSER_SCRIPT).catch(() => '');
+        try {
+          const parsed = JSON.parse(again || '{}');
+          if (parsed.found) return parsed;
+        } catch { /* keep waiting */ }
+      } else {
+        throw arenaCaptchaError(captcha);
+      }
+    }
+    await sleep(1500);
+  }
+  if (captchaSeen) throw arenaCaptchaError({ captcha: true });
+  return null;
+}
+
+// Asli typing (CDP Input.insertText) — TipTap synthetic event ignore karta hai.
+async function arenaTypePrompt(text) {
+  const prompt = String(text || '');
+  if (!prompt.trim()) return { ok: false, length: 0 };
+  await arenaEvaluate(`(() => {
+    const el = document.querySelector('[data-nova-arena-box]');
+    if (!el) return false;
+    el.focus();
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  })()`);
+  let inserted = false;
+  try {
+    await arenaCdp('Input.insertText', { text: prompt });
+    inserted = true;
+  } catch {
+    inserted = false;
+  }
+  if (!inserted) {
+    await arenaEvaluate(`(() => {
+      const el = document.querySelector('[data-nova-arena-box]');
+      if (!el) return false;
+      const value = ${JSON.stringify(prompt)};
+      if (el.isContentEditable) {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.execCommand('insertText', false, value);
+      } else {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return true;
+    })()`);
+  }
+  await sleep(700);
+  const state = JSON.parse(await arenaEvaluate(`(() => {
+    const el = document.querySelector('[data-nova-arena-box]');
+    const value = el ? (el.innerText || el.value || '') : '';
+    return JSON.stringify({ length: value.length, head: value.slice(0, 60) });
+  })()`).catch(() => '{}'));
+  return { ok: Number(state.length || 0) > 8, length: Number(state.length || 0), head: state.head || '' };
+}
+
+async function arenaSubmitPrompt() {
+  const raw = await arenaEvaluate(ARENA_SEND_SCRIPT).catch(() => '');
+  let button = {};
+  try { button = JSON.parse(raw || '{}'); } catch { /* ignore */ }
+  if (button.found && Number.isFinite(Number(button.x))) {
+    const point = { x: Number(button.x), y: Number(button.y) };
+    await arenaCdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await arenaCdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+    return { via: 'click', aria: button.aria || '' };
+  }
+  await arenaCdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  await arenaCdp('Input.dispatchKeyEvent', { type: 'char', text: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await arenaCdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  return { via: 'enter', aria: '' };
+}
+
+async function arenaScanImages() {
+  const raw = await arenaEvaluate(ARENA_IMAGES_SCRIPT).catch(() => '');
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return Array.isArray(parsed.images) ? parsed.images : [];
+  } catch {
+    return [];
+  }
+}
+
+async function arenaScanVideos() {
+  const raw = await arenaEvaluate(ARENA_VIDEOS_SCRIPT).catch(() => '');
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return Array.isArray(parsed.videos) ? parsed.videos : [];
+  } catch {
+    return [];
+  }
+}
+
+async function arenaScanBeats() {
+  const raw = await arenaEvaluate(ARENA_CHAT_SCAN_SCRIPT).catch(() => '');
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return { beats: Array.isArray(parsed.beats) ? parsed.beats : [], chatUrl: parsed.chatUrl || '' };
+  } catch {
+    return { beats: [], chatUrl: '' };
+  }
+}
+
+async function arenaCurrentChatPath() {
+  const raw = await arenaEvaluate('location.pathname').catch(() => '');
+  const value = String(raw || '');
+  return value.startsWith('/c/') ? value : '';
+}
+
+// Chat kholo — sidebar link se soft navigation (fast), warna hard navigate.
+async function arenaOpenChat(chatPath) {
+  const target = String(chatPath || '').trim();
+  if (!target) return false;
+  if ((await arenaCurrentChatPath()) === target) return true;
+  const clicked = await arenaEvaluate(`(() => {
+    const link = document.querySelector('a[href="${target}"]');
+    if (!link) return false;
+    link.click();
+    return true;
+  })()`).catch(() => false);
+  if (clicked) {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await sleep(1200);
+      if ((await arenaCurrentChatPath()) === target) return true;
+    }
+  }
+  await arenaCdp('Page.navigate', { url: `https://arena.ai${target}` }).catch(() => {});
+  await sleep(4000);
+  return (await arenaCurrentChatPath()) === target;
+}
+
+// Naya chat shuru (soft nav) — har video ka apna chat.
+async function arenaStartNewChat() {
+  const current = await arenaCurrentChatPath();
+  if (!current) return true;
+  const clicked = await arenaEvaluate(`(() => {
+    const link = document.querySelector('a[href="/image"]');
+    if (!link) return false;
+    link.click();
+    return true;
+  })()`).catch(() => false);
+  if (!clicked) return false;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    await sleep(1200);
+    if (!(await arenaCurrentChatPath())) return true;
+  }
+  return !(await arenaCurrentChatPath());
+}
+
 async function arenaFetchBytes(urls) {
   const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
-  if (!list.length) return [];
   const meta = await arenaEvaluate(ARENA_CAPTURE_SCRIPT(list)).catch(() => '');
   if (!meta || typeof meta !== 'string' || meta.startsWith('ERROR:')) return [];
   let parsed = [];
@@ -5968,7 +6340,48 @@ async function arenaFetchBytes(urls) {
   return out;
 }
 
-// Arena image generation — ek prompt, ek image (battle me 2 milte hain, pehli chalti hai).
+// Signed R2 URL se seedha download (full-res pixels) — page fetch se behtar.
+async function arenaDownloadImages(urls) {
+  const list = [...new Set((Array.isArray(urls) ? urls : [urls]).filter(Boolean))];
+  const out = [];
+  for (const url of list) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+      if (!response.ok) continue;
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (validImageBytes(buffer)) out.push(buffer);
+    } catch { /* next candidate */ }
+  }
+  if (out.length) return out;
+  return arenaFetchBytes(list);
+}
+
+// High quality + prompt fidelity ke liye quality clause.
+const ARENA_QUALITY_SUFFIX = 'Ultra high quality, highly detailed, sharp focus, professional cinematic photography, natural lighting, accurate anatomy and proportions, rich contrast, 8k, single coherent scene, no text, no watermark, no extra people, no collage, no panels.';
+
+function arenaQualityPrompt(prompt) {
+  const base = String(prompt || '').trim().replace(/\s+/g, ' ');
+  if (!base) return '';
+  return `${base}. ${ARENA_QUALITY_SUFFIX}`;
+}
+
+// Prompt fail ho to thoda modify karke dobara try — har variant alag angle se.
+function arenaPromptVariants(prompt) {
+  const base = String(prompt || '').trim().replace(/\s+/g, ' ');
+  const subject = (base.split(/[.!?]/)[0] || base).trim();
+  return [
+    arenaQualityPrompt(base),
+    arenaQualityPrompt(`${subject}. Exactly as described, clear single subject, centered composition, uncluttered background`),
+    arenaQualityPrompt(`${base}. Simple clear composition, one main subject in focus, plain background, faithful to the description`),
+    arenaQualityPrompt(`${subject}, realistic lighting, sharp details, faithful to the description, natural colors`),
+    arenaQualityPrompt(`${base}. High detail, correct proportions, natural skin tones, 16:9 cinematic frame`),
+  ];
+}
+
+const ARENA_BEAT_MARK = 'NOVA-BEAT';
+
+// Arena image generation — har video ka apna chat, ek ke baad ek image,
+// resume ke liye chat me pehle bani image uthai jaati hai.
 async function generateArenaImages(prompt, count = 1, options = {}) {
   const text = String(prompt || '').trim();
   if (!text) throw new Error('Arena image prompt khaali hai.');
@@ -5977,43 +6390,80 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   if (!status.loggedIn) {
     throw new Error('Arena.ai login nahi hai — pehle “Login with Arena.ai” dabayein.');
   }
+  const job = options.job && typeof options.job === 'object' ? options.job : null;
+  const beatIndex = Number.isInteger(Number(options.beatIndex)) ? Number(options.beatIndex) : null;
+  const beatTotal = Math.max(0, Number(options.beatTotal) || 0);
   await ensureArenaBrowser(ARENA_IMAGE_URL);
-  const ready = await arenaWaitReady(60_000);
-  if (!ready.ready) {
-    throw new Error('Arena.ai prompt box nahi mila — login dobara check karein.');
+  // Per-story chat: job ka apna Arena chat — naya story = naya chat.
+  const chatPath = String(job?.arenaChatPath || '').trim();
+  if (chatPath) {
+    const opened = await arenaOpenChat(chatPath);
+    if (!opened) throw new Error('Arena.ai chat nahi khul paaya — Chrome me page refresh karke dobara try karein.');
+  } else {
+    await arenaStartNewChat();
   }
-  // Composer dhundho + type karo.
-  const found = await arenaEvaluate(ARENA_COMPOSER_SCRIPT).catch(() => '');
-  if (!found || !String(found).includes('"found":true')) {
-    throw new Error('Arena.ai prompt box nahi mila — page reload karke dobara try karein.');
+  // Resume: is beat ki image pehle se chat me bani hai? Uthao — dobara mat banao.
+  if (job && chatPath && beatIndex !== null) {
+    const scan = await arenaScanBeats();
+    const existing = scan.beats.find((item) => Number(item.beat) === beatIndex + 1 && item.src);
+    if (existing) {
+      const reused = await arenaDownloadImages([existing.src]);
+      if (reused.length) {
+        await updateMediaJob(job, {
+          arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex + 1),
+          arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || beatIndex + 1),
+          step: `Scene ${beatIndex + 1} ki image isi Arena chat se wapas mili — dobara nahi banayi…`,
+        });
+        return reused.slice(0, 1);
+      }
+    }
   }
-  const typed = await arenaEvaluate(ARENA_TYPE_SCRIPT(text)).catch(() => '');
-  if (!typed || !String(typed).includes('"ok":true')) {
-    throw new Error('Arena.ai ne prompt accept nahi kiya.');
-  }
-  // Purani images note kar lo — nayi hi count karni hain.
-  const before = JSON.parse(await arenaEvaluate(ARENA_IMAGES_SCRIPT).catch(() => '[]') || '[]');
-  const beforeSrcs = new Set(before.map((item) => item.src));
-  await arenaEvaluate(ARENA_SUBMIT_SCRIPT).catch(() => '');
-  const deadline = Date.now() + 180_000;
+  const composer = await arenaFindComposer(180_000);
+  if (!composer) throw new Error('Arena.ai prompt box nahi mila — login dobara check karein.');
+  const message = beatIndex !== null
+    ? `[${ARENA_BEAT_MARK} ${beatIndex + 1}/${beatTotal || beatIndex + 1}] ${text}`
+    : text;
+  const typed = await arenaTypePrompt(message);
+  if (!typed.ok) throw new Error('Arena.ai ne prompt accept nahi kiya.');
+  const before = await arenaScanImages();
+  await arenaSubmitPrompt();
+  const deadline = Date.now() + 240_000;
   let fresh = [];
   while (Date.now() < deadline) {
-    await sleep(2500);
-    const list = JSON.parse(await arenaEvaluate(ARENA_IMAGES_SCRIPT).catch(() => '[]') || '[]');
-    fresh = list.filter((item) => !beforeSrcs.has(item.src));
+    await sleep(3000);
+    const captcha = await arenaDetectCaptcha();
+    if (captcha.captcha) {
+      await arenaBringToFront();
+      const solved = await arenaWaitCaptchaSolve(240_000);
+      if (!solved) throw arenaCaptchaError(captcha);
+      continue;
+    }
+    const images = await arenaScanImages();
+    fresh = images.filter((item) => !before.some((old) => old.src === item.src));
     if (fresh.length) {
-      await sleep(1200);
-      const confirm = JSON.parse(await arenaEvaluate(ARENA_IMAGES_SCRIPT).catch(() => '[]') || '[]');
-      fresh = confirm.filter((item) => !beforeSrcs.has(item.src));
+      await sleep(1500);
+      const confirm = await arenaScanImages();
+      fresh = confirm.filter((item) => !before.some((old) => old.src === item.src));
       if (fresh.length) break;
     }
   }
   if (!fresh.length) {
-    throw new Error('Arena.ai ne image nahi di — daily limit check karein ya prompt badlein.');
+    throw new Error('Arena.ai ne image nahi di — prompt thoda modify karke dobara try kiya jayega.');
   }
-  const bytes = await arenaFetchBytes(fresh.map((item) => item.src));
+  const bytes = await arenaDownloadImages(fresh.map((item) => item.src));
   const valid = bytes.filter((item) => validImageBytes(item));
   if (!valid.length) throw new Error('Arena.ai image bytes download nahi hue — dobara try karein.');
+  // Naya chat id save — resume ke liye wahin wapas jayenge.
+  const current = await arenaCurrentChatPath();
+  if (job && current) {
+    await updateMediaJob(job, {
+      arenaChatPath: current,
+      arenaChatId: current.replace('/c/', ''),
+      arenaChatUrl: `https://arena.ai${current}`,
+      arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex === null ? Number(job.arenaImagesDone || 0) + valid.length : beatIndex + 1),
+      arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || valid.length),
+    });
+  }
   return valid.slice(0, wanted);
 }
 
@@ -6026,30 +6476,30 @@ async function generateArenaVideos(prompt, options = {}) {
     throw new Error('Arena.ai login nahi hai — pehle “Login with Arena.ai” dabayein.');
   }
   await ensureArenaBrowser(ARENA_VIDEO_URL);
-  const ready = await arenaWaitReady(60_000);
-  if (!ready.ready) throw new Error('Arena.ai video prompt box nahi mila — login dobara check karein.');
-  const found = await arenaEvaluate(ARENA_COMPOSER_SCRIPT).catch(() => '');
-  if (!found || !String(found).includes('"found":true')) {
-    throw new Error('Arena.ai video prompt box nahi mila — page reload karke dobara try karein.');
-  }
-  const typed = await arenaEvaluate(ARENA_TYPE_SCRIPT(text)).catch(() => '');
-  if (!typed || !String(typed).includes('"ok":true')) {
-    throw new Error('Arena.ai ne video prompt accept nahi kiya.');
-  }
-  const before = JSON.parse(await arenaEvaluate(ARENA_VIDEOS_SCRIPT).catch(() => '[]') || '[]');
-  const beforeSrcs = new Set(before.map((item) => item.src));
-  await arenaEvaluate(ARENA_SUBMIT_SCRIPT).catch(() => '');
+  const composer = await arenaFindComposer(180_000);
+  if (!composer) throw new Error('Arena.ai video prompt box nahi mila — login dobara check karein.');
+  const typed = await arenaTypePrompt(text);
+  if (!typed.ok) throw new Error('Arena.ai ne video prompt accept nahi kiya.');
+  const before = await arenaScanVideos();
+  await arenaSubmitPrompt();
   // Arena video generation 10 minute tak le sakta hai.
   const deadline = Date.now() + 12 * 60_000;
   let fresh = [];
   while (Date.now() < deadline) {
     await sleep(6000);
-    const list = JSON.parse(await arenaEvaluate(ARENA_VIDEOS_SCRIPT).catch(() => '[]') || '[]');
-    fresh = list.filter((item) => !beforeSrcs.has(item.src) && item.src);
+    const captcha = await arenaDetectCaptcha();
+    if (captcha.captcha) {
+      await arenaBringToFront();
+      const solved = await arenaWaitCaptchaSolve(240_000);
+      if (!solved) throw arenaCaptchaError(captcha);
+      continue;
+    }
+    const videos = await arenaScanVideos();
+    fresh = videos.filter((item) => item.src && !before.some((old) => old.src === item.src));
     if (fresh.length) {
       await sleep(3000);
-      const confirm = JSON.parse(await arenaEvaluate(ARENA_VIDEOS_SCRIPT).catch(() => '[]') || '[]');
-      fresh = confirm.filter((item) => !beforeSrcs.has(item.src) && item.src);
+      const confirm = await arenaScanVideos();
+      fresh = confirm.filter((item) => item.src && !before.some((old) => old.src === item.src));
       if (fresh.length) break;
     }
   }
@@ -6059,7 +6509,6 @@ async function generateArenaVideos(prompt, options = {}) {
   if (!clips.length) throw new Error('Arena.ai video bytes download nahi hue — dobara try karein.');
   return clips;
 }
-
 async function bingCookiesFromBrowser(openTab = false) {
   await ensureBrowser();
   const target = await browserTarget(openTab ? 'https://www.bing.com/images/create' : '');
@@ -9736,11 +10185,39 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Arena.ai login sirf local Windows PC par chalega.' });
       }
       try {
-        // Browser visible khul kar user login kare — background me wait karte hain.
-        const status = await arenaLoginFlow(180_000);
-        return sendJson(res, 200, { ok: true, loggedIn: true, email: status.email || null, name: status.name || null });
+        // Browser visible khul kar user login kare — request turant return,
+        // app poll karke status update karta rahega (ChatGPT login jaisa).
+        await ensureArenaBrowser(ARENA_LOGIN_URL);
+        await sleep(1500);
+        await arenaEvaluate(`(() => {
+          const button = [...document.querySelectorAll('button, a')].find((el) => {
+            const text = (el.innerText || '').trim().toLowerCase();
+            return /^(log ?in|sign ?in)$/.test(text);
+          });
+          if (button) button.click();
+          return Boolean(button);
+        })()`).catch(() => false);
+        await arenaBringToFront();
+        return sendJson(res, 200, {
+          ok: true,
+          opened: true,
+          message: 'Chrome me Arena.ai sign-in karein — app turant connected ho jayega.',
+        });
       } catch (err) {
         return sendJson(res, 502, { error: err.message || 'Arena.ai login nahi hua.' });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/arena-open') {
+      if (!BING_SUPPORTED) {
+        return sendJson(res, 400, { error: 'Arena.ai sirf local Windows PC par khul sakta hai.' });
+      }
+      try {
+        await ensureArenaBrowser(ARENA_IMAGE_URL);
+        await arenaBringToFront();
+        return sendJson(res, 200, { ok: true });
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message || 'Arena window nahi khul paaya.' });
       }
     }
 
@@ -10636,6 +11113,7 @@ await loadChatGptState().then((state) => {
     title: state.title || CHATGPT_CHAT_TITLE,
   };
 }).catch(() => {});
+await loadArenaState().catch(() => {});
 await resumeMediaJobs();
 startImageWorker();
 setInterval(() => {
