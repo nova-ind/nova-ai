@@ -125,6 +125,8 @@ const nvidiaExtraKeys = [
 ].filter(Boolean);
 // Runtime me pata chala ki kaunsa model kis key par khula hai (dropdown ka 🔒/works yahi se aata hai).
 const nvidiaModelStatus = new Map();
+// Jo model abhi jawab nahi de raha (timeout) — 10 minute tak skip karke doosra model use hota hai.
+const nvidiaDownUntil = new Map();
 const AGNES_BASE = 'https://apihub.agnes-ai.com';
 const AGNES_IMAGE_MODELS = ['agnes-image-2.5-flash', 'agnes-image-2.1-flash', 'agnes-image-2.0-flash'];
 const AGNES_VIDEO_MODELS = ['agnes-video-v2.5', 'agnes-video-v2.0'];
@@ -143,11 +145,13 @@ const NVIDIA_NIM_IMAGE_MODELS = [
   {
     id: 'black-forest-labs/flux.1-schnell',
     title: 'FLUX.1 Schnell',
-    note: 'NVIDIA NIM · free · fastest (~4s) · verified',
-    status: 'works',
+    note: 'NVIDIA NIM · free · abhi slow/timeout ho raha hai — auto ise skip karke Klein use karta hai',
+    status: 'slow',
     kind: 'flux-schnell',
     steps: 4,
     cfgScale: null,
+    // Ye model abhi NVIDIA par hang ho raha hai — zyada intezaar mat karo, agla model try karo.
+    timeoutMs: 40_000,
   },
   {
     id: 'black-forest-labs/flux-3-image-klein',
@@ -2202,15 +2206,45 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
   if (!candidates.length) {
     throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo (ya NVIDIA_API_KEY env).');
   }
+  // Ek model kabhi hang ho jaye (jaise aaj flux.1-schnell) to poora video na ruke —
+  // usi kaam ka doosra free model turant try karo.
+  const requested = String(model || '').trim();
+  const chain = [];
+  const push = (id) => {
+    const value = String(id || '').trim();
+    if (!value || chain.includes(value)) return;
+    const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(value);
+    if (!spec) return;
+    if (nvidiaModelStatus.get(value) === 'locked') return;
+    const downUntil = nvidiaDownUntil.get(value) || 0;
+    if (downUntil > Date.now() && value !== requested) return;
+    chain.push(value);
+  };
+  push(requested || 'auto');
+  push('black-forest-labs/flux-3-image-klein');
+  push('black-forest-labs/flux.2-klein-4b');
+  push('black-forest-labs/flux.1-schnell');
+  if (!chain.length) chain.push(requested || 'black-forest-labs/flux-3-image-klein');
+
   let lastError = null;
-  // Pehli key 401/403 de to agli key try karo (galat/demo key se images na rukein).
-  for (const key of candidates) {
-    try {
-      return await generateNvidiaImageWithKey(prompt, model, ratio, key, options);
-    } catch (err) {
-      lastError = err;
-      if (err?.novaAuthFail || err?.novaTryNextKey) continue;
-      throw err;
+  for (const candidate of chain) {
+    // Pehli key 401/403 de to agli key try karo (galat/demo key se images na rukein).
+    for (const key of candidates) {
+      try {
+        const images = await generateNvidiaImageWithKey(prompt, candidate, ratio, key, options);
+        nvidiaDownUntil.delete(candidate);
+        return images;
+      } catch (err) {
+        lastError = err;
+        if (err?.novaTimeout) {
+          // Model ne jawab hi nahi diya — 10 minute ke liye skip.
+          nvidiaDownUntil.set(candidate, Date.now() + 10 * 60_000);
+          nvidiaModelStatus.set(candidate, 'slow');
+          break;
+        }
+        if (err?.novaAuthFail || err?.novaTryNextKey) continue;
+        throw err;
+      }
     }
   }
   throw lastError || new Error('NVIDIA NIM ne image nahi di.');
@@ -2221,7 +2255,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   const modelId = requested.includes('/')
     ? requested
     : requested === 'flux' || requested === 'auto' || !requested
-      ? 'black-forest-labs/flux.1-schnell'
+      ? 'black-forest-labs/flux-3-image-klein'
       : requested;
   if (modelId === 'nvidia/cosmos3-nano') return [await generateCosmosAsset(prompt, 'text2image', ratio, options)];
   const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(modelId);
@@ -2264,7 +2298,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
     body.samples = 1;
     body.seed = 42;
   }
-  const timeout = spec.status === 'slow' ? 9 * 60_000 : 180_000;
+  const timeout = Number(spec.timeoutMs) || (spec.status === 'slow' ? 150_000 : 45_000);
   const response = await nvidiaPost(`/v1/genai/${modelId}`, body, key, timeout);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -2337,9 +2371,14 @@ async function nvidiaPost(pathname, body, key, timeout = 180_000) {
       },
     );
     req.setTimeout(timeout, () => {
-      req.destroy(new Error('NVIDIA NIM request timeout ho gaya.'));
+      const err = new Error('NVIDIA NIM request timeout ho gaya.');
+      err.novaTimeout = true;
+      req.destroy(err);
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (/timeout/i.test(String(err?.message || ''))) err.novaTimeout = true;
+      reject(err);
+    });
     req.write(payload);
     req.end();
   });
@@ -2349,7 +2388,7 @@ async function nvidiaPost(pathname, body, key, timeout = 180_000) {
       return await request();
     } catch (err) {
       lastError = err;
-      if (attempt === 0) {
+      if (attempt === 0 && !err?.novaTimeout) {
         await sleep(1200);
         continue;
       }
@@ -11088,16 +11127,20 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   }
 
   let current = scenes[0].renderLabel;
-  let xfadeOffset = 0;
+  let accumulated = durations[0];
   for (let index = 1; index < count; index += 1) {
     const label = `x${index}`;
     const name = transitionNames[(index - 1) % transitionNames.length];
-    xfadeOffset += durations[index - 1];
+    // xfade ka offset accumulated stream ke ANDAR hona chahiye. Offset ko bilkul
+    // stream ke end par rakhne se (jaise 20s par 20s) FFmpeg sirf pehla input deta hai
+    // aur video 20s par kat jaati thi — isi wajah se har video adhoori banti thi.
+    const offset = Math.max(0, accumulated - transition);
     filters.push(
       `[${current}][${scenes[index].renderLabel}]xfade=transition=${name}:duration=${transition.toFixed(3)}`
-      + `:offset=${xfadeOffset.toFixed(3)}[${label}]`,
+      + `:offset=${offset.toFixed(3)}[${label}]`,
     );
     current = label;
+    accumulated = offset + durations[index];
   }
   // Extra video/image track clips — center overlay (CapCut jaisa layer).
   extraVisualInputs.forEach((clip, position) => {
@@ -11127,7 +11170,12 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     );
     current = mergedLabel;
   });
-  filters.push(`[${current}]fade=t=in:st=0:d=0.5,fade=t=out:st=${(target - 0.6).toFixed(3)}:d=0.6[vout]`);
+  const padToTarget = Math.max(0, target - accumulated + 0.5);
+  filters.push(
+    `[${current}]tpad=stop_mode=clone:stop_duration=${padToTarget.toFixed(3)},`
+    + `trim=duration=${target.toFixed(3)},`
+    + `fade=t=in:st=0:d=0.5,fade=t=out:st=${(target - 0.6).toFixed(3)}:d=0.6[vout]`,
+  );
 
   const audioStreams = [];
   const audioFx = studioAudioFx(job.audioFx || []);

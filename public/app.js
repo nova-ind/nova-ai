@@ -5521,6 +5521,27 @@ function syncMediaJobs(list) {
   }
   chats = chats.filter((chat) => !deletedChatIds.has(String(chat.id)));
   mediaJobs = visibleList;
+  // Server par job maujood nahi (delete/kho gayi) par chat card "rendering" dikha raha hai —
+  // use ruka hua dikhao. Warna user ko lagta hai video abhi bhi ban rahi hai.
+  const liveJobIds = new Set(visibleList.map((job) => job.id));
+  let staleFixed = false;
+  for (const chat of chats) {
+    for (const message of chat.messages) {
+      const id = message.job?.id;
+      if (!id || liveJobIds.has(id) || cancelledJobs.has(id)) continue;
+      if (!['rendering', 'assets', 'queued', 'awaiting-render'].includes(String(message.job.status))) continue;
+      message.job = {
+        ...message.job,
+        status: 'error',
+        error: 'Ye video job server par nahi mili (delete/restart ho gayi) — dobara banao.',
+        step: 'Ruk gaya — dobara try karo',
+        progress: Number(message.job.progress) || 0,
+      };
+      staleFixed = true;
+      if (chat.id === activeId) patchJobCard(message.job);
+    }
+  }
+  if (staleFixed) saveChats();
   for (const job of visibleList) {
     const found = findJobMessage(job.id);
     if (found) {
