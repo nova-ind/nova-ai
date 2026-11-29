@@ -97,6 +97,9 @@ let ffmpegVersionCache = null;
 let ffmpegEncodersCache = null;
 const stockImageCache = new Map();
 const mediaTtsCredentials = new Map();
+// Agnes/NVIDIA keys — browser ke header se aate hain, disk par nahi likhte.
+// Map ka key = media job id, value = { agnesKey, nvidiaKey }.
+const mediaProviderKeys = new Map();
 const agentAppProcesses = new Map();
 
 const PORT = Number(process.env.PORT || 4173);
@@ -109,6 +112,98 @@ let cloudflareAccount = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
 let cloudflareToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
 let hfToken = (process.env.HF_TOKEN || '').trim();
 let geminiToken = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+// Agnes.ai — free image + video models (OpenAI-style gateway).
+let agnesApiKey = (process.env.AGNES_API_KEY || '').trim();
+// NVIDIA NIM — free trial credits wale hosted image (FLUX) + video (Cosmos 3 Nano) endpoints.
+// Chat bhi isi nvapi key se chalta hai — alag key chahiye to NVIDIA_NIM_API_KEY use karo.
+let nvidiaApiKey = (process.env.NVIDIA_NIM_API_KEY || process.env.NVIDIA_API_KEY || '').trim();
+const AGNES_BASE = 'https://apihub.agnes-ai.com';
+const AGNES_IMAGE_MODELS = ['agnes-image-2.5-flash', 'agnes-image-2.1-flash', 'agnes-image-2.0-flash'];
+const AGNES_VIDEO_MODELS = ['agnes-video-v2.5', 'agnes-video-v2.0'];
+// NVIDIA NIM free hosted endpoints — har model ka apna request shape.
+// "status" = live test result (2026-11-29, real nvapi key se verify kiya):
+//   'works'    → image/video actually banti hai
+//   'slow'     → route live hai par 4+ min lagta hai
+//   'locked'   → build.nvidia.com se "Get API Key" dabane par hi khulta hai (abhi 404)
+const NVIDIA_NIM_IMAGE_MODELS = [
+  {
+    id: 'black-forest-labs/flux.1-schnell',
+    title: 'FLUX.1 Schnell',
+    note: 'NVIDIA NIM · free · fastest (~4s) · verified',
+    status: 'works',
+    kind: 'flux-schnell',
+    steps: 4,
+    cfgScale: null,
+  },
+  {
+    id: 'black-forest-labs/flux-3-image-klein',
+    title: 'FLUX 3 Image Klein',
+    note: 'NVIDIA NIM · free · ~5s · verified',
+    status: 'works',
+    kind: 'flux-klein3',
+    steps: 30,
+    cfgScale: 3.5,
+  },
+  {
+    id: 'black-forest-labs/flux.2-klein-4b',
+    title: 'FLUX.2 Klein 4B',
+    note: 'NVIDIA NIM · free · ~4s · verified',
+    status: 'works',
+    kind: 'flux-klein2',
+    steps: 4,
+    cfgScale: 1,
+  },
+  {
+    id: 'black-forest-labs/flux.1-dev',
+    title: 'FLUX.1 Dev',
+    note: 'NVIDIA NIM · free · slow (4+ min) · route live',
+    status: 'slow',
+    kind: 'flux-dev',
+    steps: 5,
+    cfgScale: 3.5,
+  },
+  {
+    id: 'nvidia/cosmos3-nano',
+    title: 'Cosmos 3 Nano',
+    note: 'NVIDIA NIM · image + video · key me enable karo',
+    status: 'locked',
+    kind: 'cosmos',
+  },
+  {
+    id: 'qwen/qwen-image',
+    title: 'Qwen-Image',
+    note: 'NVIDIA NIM · text-in-image · key me enable karo',
+    status: 'locked',
+    kind: 'flux-generic',
+    steps: 30,
+    cfgScale: 4,
+  },
+  {
+    id: 'stabilityai/stable-diffusion-3.5-large',
+    title: 'Stable Diffusion 3.5 Large',
+    note: 'NVIDIA NIM · key me enable karo',
+    status: 'locked',
+    kind: 'flux-generic',
+    steps: 30,
+    cfgScale: 5,
+  },
+];
+const NVIDIA_NIM_VIDEO_MODELS = [
+  {
+    id: 'nvidia/cosmos3-nano',
+    title: 'Cosmos 3 Nano',
+    note: 'NVIDIA NIM · text→video · key me enable karo',
+    status: 'locked',
+    kind: 'cosmos',
+  },
+  {
+    id: 'wan-ai/wan2.2-animate-2-14b',
+    title: 'Wan 2.2 Animate',
+    note: 'NVIDIA NIM · image→video · key me enable karo',
+    status: 'locked',
+    kind: 'wan',
+  },
+];
 const HF_IMAGE_MODELS = [
   'black-forest-labs/FLUX.1-schnell',
 ];
@@ -131,6 +226,8 @@ const CF_IMAGE_MODELS = [
 const IMAGE_PROVIDERS = [
   { id: 'chatgpt', label: 'ChatGPT Go · Nova-AI chat', note: 'Same persistent chat · character lock' },
   { id: 'arena', label: 'Arena.ai · free image arena', note: 'Free daily credits · login once' },
+  { id: 'agnes', label: 'Agnes.ai · free API', note: 'Agnes Image 2.5 Flash · free · API key' },
+  { id: 'nvidia', label: 'NVIDIA NIM · free', note: 'FLUX.1 Schnell / Cosmos 3 Nano · free credits' },
   { id: 'bing', label: 'Bing Image Creator', note: 'Free · best quality · Chrome required' },
   { id: 'cloudflare', label: 'Cloudflare Flux', note: 'Free 10k neurons/day · needs free token' },
   { id: 'huggingface', label: 'Hugging Face Flux', note: 'Free ZeroGPU Space · token optional (5 min/day)' },
@@ -138,6 +235,8 @@ const IMAGE_PROVIDERS = [
 ];
 const VIDEO_PROVIDERS = [
   { id: 'arena', label: 'Arena.ai · free video arena', note: 'Free · 2 clips/day · login once' },
+  { id: 'agnes', label: 'Agnes.ai · free API', note: 'Agnes Video 2.5 · free · API key' },
+  { id: 'nvidia', label: 'NVIDIA Cosmos 3 Nano · free', note: 'Free trial credits · text/image → video' },
   { id: 'ltx', label: 'LTX-Video · GitHub/HF', note: 'Free open-source model · no card' },
 ];
 const CDP_PORT = Number(process.env.CDP_PORT || 9222);
@@ -285,6 +384,13 @@ function requestOrigin(req) {
     || (req.socket?.encrypted ? 'https' : 'http');
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   return host ? `${proto}://${host}` : '';
+}
+
+// Login error par raw JSON page nahi — app me wapas redirect (in-app message dikhega).
+function redirectWithAuthError(res, code) {
+  const location = `/?auth_error=${encodeURIComponent(code)}`;
+  res.writeHead(302, { location, 'cache-control': 'no-store' });
+  return res.end();
 }
 
 function readBody(req, limit = 12 * 1024 * 1024) {
@@ -732,15 +838,66 @@ const IMAGE_STYLES = {
   '3d': ', 3d render, soft studio lighting, octane, high detail',
 };
 
-const MEDIA_MODEL_CATALOG = {
+// App ke andar dikhne wala model list — SIRF free models (paid koi nahi).
+// Har entry me "provider" hai — user model chunte hi provider bhi switch ho jata hai,
+// aur "status" se pata chalta hai model live hai ya key me locked.
+const FREE_MEDIA_MODELS = {
   image: [
-    { id: 'auto', title: 'Provider default', note: 'Bing / Cloudflare / HF best model' },
-    ...CF_IMAGE_MODELS.map((id) => ({ id, title: id.split('/').pop(), note: 'Cloudflare Flux · free' })),
-    ...HF_IMAGE_MODELS.map((id) => ({ id, title: id.split('/').pop(), note: 'Hugging Face · free tier' })),
+    { id: 'auto', title: 'Provider default', note: 'Auto · best free provider', provider: 'auto', status: 'works' },
+    ...AGNES_IMAGE_MODELS.map((id) => ({
+      id,
+      title: id.replace('agnes-', 'Agnes ').replace(/-/g, ' '),
+      note: 'Agnes.ai · free API · 1K–4K',
+      provider: 'agnes',
+      status: 'works',
+    })),
+    ...NVIDIA_NIM_IMAGE_MODELS.map((item) => ({
+      id: item.id,
+      title: item.title,
+      note: item.note,
+      provider: 'nvidia',
+      status: item.status,
+    })),
+    { id: 'arena', title: 'Arena.ai Max (auto)', note: 'Arena.ai · free credits · login once', provider: 'arena', status: 'works' },
+    { id: 'chatgpt', title: 'ChatGPT image (Nova-AI chat)', note: 'ChatGPT Go · same story chat', provider: 'chatgpt', status: 'works' },
+    ...CF_IMAGE_MODELS.map((id) => ({
+      id,
+      title: id.split('/').pop(),
+      note: 'Cloudflare Workers AI · free neurons',
+      provider: 'cloudflare',
+      status: 'works',
+    })),
+    ...HF_IMAGE_MODELS.map((id) => ({
+      id,
+      title: id.split('/').pop(),
+      note: 'Hugging Face · free ZeroGPU',
+      provider: 'huggingface',
+      status: 'works',
+    })),
   ],
   video: [
-    { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF · free · no key' },
+    { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF space · free · no key', provider: 'ltx', status: 'works' },
+    ...AGNES_VIDEO_MODELS.map((id) => ({
+      id,
+      title: id.replace('agnes-', 'Agnes ').replace(/-/g, ' '),
+      note: 'Agnes.ai · free API · async task',
+      provider: 'agnes',
+      status: 'works',
+    })),
+    ...NVIDIA_NIM_VIDEO_MODELS.map((item) => ({
+      id: item.id,
+      title: item.title,
+      note: item.note,
+      provider: 'nvidia',
+      status: item.status,
+    })),
+    { id: 'arena', title: 'Arena.ai video arena', note: 'Free · ~2 clips/day · login once', provider: 'arena', status: 'works' },
   ],
+};
+
+const MEDIA_MODEL_CATALOG = {
+  image: FREE_MEDIA_MODELS.image,
+  video: FREE_MEDIA_MODELS.video,
 };
 
 async function handleImagine(req, res, url) {
@@ -756,11 +913,14 @@ async function handleImagine(req, res, url) {
   const finalPrompt = `${prompt}${style}`;
   const multi = url.searchParams.get('multi') === '1';
   const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count') || 1)));
+  // Settings me diya Agnes/NVIDIA key header se aati hai.
+  const keys = providerKeysFrom(req);
 
   // Arena.ai / ChatGPT slow hain — job bana ke app ko polling karwao
   // (lamba HTTP request app ke fetch ko tod deta tha).
   if (SLOW_IMAGE_PROVIDERS.has(provider)) {
     const job = startImagineJob({ prompt: finalPrompt, provider, model, ratio, count });
+    rememberProviderKeys(job.id, keys);
     return sendJson(res, 202, {
       jobId: job.id,
       status: job.status,
@@ -775,6 +935,7 @@ async function handleImagine(req, res, url) {
       model,
       ratio,
       count,
+      ...keys,
     });
     if (multi) {
       return sendJson(res, 200, {
@@ -916,9 +1077,10 @@ async function handleVideo(req, res, url) {
   const duration = Math.min(15, Math.max(2, Number(url.searchParams.get('duration')) || 5));
   const provider = (url.searchParams.get('provider') || DEFAULT_VIDEO_PROVIDER).trim().slice(0, 40);
   const ratio = url.searchParams.get('ratio') === '9:16' ? '9:16' : '16:9';
+  const keys = providerKeysFrom(req);
 
   try {
-    const { bytes } = await generateVideoSmart(prompt, { provider, model, duration, ratio });
+    const { bytes } = await generateVideoSmart(prompt, { provider, model, duration, ratio, ...keys });
     res.writeHead(200, {
       'content-type': 'video/mp4',
       'content-length': bytes.length,
@@ -1671,6 +1833,330 @@ async function generateStockImages(prompt, count = 1) {
   throw lastError || new Error('Free stock images unavailable.');
 }
 
+/* ------------------------- Agnes.ai + NVIDIA NIM ---------------------------- */
+// Browser Settings me diya key har request header se aata hai (x-agnes-key / x-nvidia-key).
+// Server par global env key bhi hoti hai — dono me se jo mile use.
+function providerKeysFrom(req) {
+  const agnes = String(req?.headers?.['x-agnes-key'] || '').trim().slice(0, 300);
+  const nvidia = String(req?.headers?.['x-nvidia-key'] || '').trim().slice(0, 300);
+  return { agnesKey: agnes, nvidiaKey: nvidia };
+}
+
+function rememberProviderKeys(jobId, keys) {
+  if (!jobId || !keys) return;
+  const clean = {
+    agnesKey: String(keys.agnesKey || '').trim(),
+    nvidiaKey: String(keys.nvidiaKey || '').trim(),
+  };
+  if (!clean.agnesKey && !clean.nvidiaKey) return;
+  const existing = mediaProviderKeys.get(jobId) || {};
+  mediaProviderKeys.set(jobId, { ...existing, ...clean });
+}
+
+function jobProviderKeys(job) {
+  const id = job?.id || job?.jobId;
+  return id ? mediaProviderKeys.get(id) || {} : {};
+}
+
+// Key sources: request options → media job map → Settings/env global.
+function agnesKey(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  const candidates = [options?.agnesKey, fromJob.agnesKey, agnesApiKey];
+  for (const item of candidates) {
+    const key = String(item || '').trim();
+    if (key) return key;
+  }
+  return '';
+}
+
+function nvidiaKey(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  const candidates = [options?.nvidiaKey, fromJob.nvidiaKey, nvidiaApiKey];
+  for (const item of candidates) {
+    const key = String(item || '').trim();
+    if (key) return key;
+  }
+  return '';
+}
+
+function agnesErrorMessage(data, status) {
+  const detail = data?.error?.message
+    || data?.error
+    || data?.detail
+    || data?.message
+    || (typeof data?.error === 'string' ? data.error : '');
+  if (status === 401 || status === 403) return 'Agnes.ai key galat hai — platform.agnes-ai.com/settings/apiKeys se nayi key lein.';
+  if (status === 429) return 'Agnes.ai rate limit / quota khatam — thodi der baad try karein.';
+  return `Agnes.ai error (${status})${detail ? `: ${String(detail).slice(0, 200)}` : ''}`;
+}
+
+// Agnes image: POST /v1/images/generations → data[0].url ya b64_json.
+async function generateAgnesImages(prompt, count = 1, options = {}) {
+  const key = agnesKey(options);
+  if (!key) {
+    throw new Error('Agnes.ai API key set nahi hai — Settings me "Agnes AI API key" daalo (ya Custom provider base URL agnes-ai.com rakho).');
+  }
+  const requested = String(options.model || '').trim();
+  const model = AGNES_IMAGE_MODELS.includes(requested) ? requested : 'agnes-image-2.5-flash';
+  const ratio = options.ratio === '9:16' ? '9:16' : options.ratio === '1:1' ? '1:1' : '16:9';
+  const size = String(options.size || '2K').trim();
+  const wanted = Math.max(1, Math.min(4, Number(count) || 1));
+  const images = [];
+  let lastError = null;
+  for (let attempt = 0; attempt < Math.max(1, wanted); attempt += 1) {
+    const response = await fetch(`${AGNES_BASE}/v1/images/generations`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${key}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        prompt: String(prompt || '').slice(0, 4000),
+        size,
+        ratio,
+        extra_body: { response_format: 'url' },
+      }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      lastError = new Error(agnesErrorMessage(data, response.status));
+      if (response.status === 429 || response.status >= 500) {
+        await sleep(1500);
+        continue;
+      }
+      throw lastError;
+    }
+    const item = Array.isArray(data.data) ? data.data[0] : null;
+    if (!item) {
+      lastError = new Error('Agnes.ai ne koi image nahi di.');
+      continue;
+    }
+    if (item.b64_json) {
+      const bytes = Buffer.from(String(item.b64_json), 'base64');
+      if (validImageBytes(bytes)) images.push(bytes);
+      else lastError = new Error('Agnes.ai image bytes invalid aaye.');
+    } else if (item.url) {
+      const file = await fetch(item.url, { signal: AbortSignal.timeout(120_000) });
+      if (file.ok) {
+        const bytes = Buffer.from(await file.arrayBuffer());
+        if (validImageBytes(bytes)) images.push(bytes);
+        else lastError = new Error('Agnes.ai image download invalid thi.');
+      } else {
+        lastError = new Error(`Agnes.ai image download fail (${file.status}).`);
+      }
+    } else {
+      lastError = new Error('Agnes.ai response me image URL/base64 nahi mila.');
+    }
+    if (images.length >= wanted) break;
+  }
+  if (!images.length) throw lastError || new Error('Agnes.ai ne image nahi di.');
+  return images;
+}
+
+// Agnes video: async task — POST /v1/videos → video_id → GET /agnesapi?video_id=...
+async function generateAgnesVideo(prompt, options = {}) {
+  const key = agnesKey(options);
+  if (!key) {
+    throw new Error('Agnes.ai API key set nahi hai — Settings me "Agnes AI API key" daalo.');
+  }
+  const requested = String(options.model || '').trim();
+  const model = AGNES_VIDEO_MODELS.includes(requested) ? requested : 'agnes-video-v2.5';
+  const seconds = Math.min(10, Math.max(1, Math.round(Number(options.duration) || 5)));
+  const ratio = options.ratio === '9:16' ? '9:16' : '16:9';
+  const response = await fetch(`${AGNES_BASE}/v1/videos`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${key}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      prompt: String(prompt || '').slice(0, 4000),
+      seconds: String(seconds),
+      mode: 'text',
+      size: String(options.size || '720P'),
+      aspect_ratio: ratio,
+    }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(agnesErrorMessage(data, response.status));
+  const videoId = String(data.video_id || data.id || data.videoId || '').trim();
+  if (!videoId) throw new Error('Agnes.ai ne video task id nahi di.');
+  const deadline = Date.now() + 12 * 60_000;
+  let url = '';
+  while (Date.now() < deadline) {
+    if (options.job && cancelledJobs.has(options.job.id)) throw new Error('Video cancelled.');
+    await sleep(4000);
+    const poll = await fetch(`${AGNES_BASE}/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=${encodeURIComponent(model)}`, {
+      headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(60_000),
+    });
+    const state = await poll.json().catch(() => ({}));
+    if (!poll.ok) {
+      if (poll.status === 429) continue;
+      throw new Error(agnesErrorMessage(state, poll.status));
+    }
+    const status = String(state.status || state.state || '').toLowerCase();
+    if (status === 'failed' || status === 'error') {
+      const detail = state.error?.message || state.error || state.message || 'Agnes.ai video fail.';
+      throw new Error(`Agnes.ai video fail: ${String(detail).slice(0, 200)}`);
+    }
+    if (status === 'completed' || status === 'succeeded' || status === 'success' || state.url) {
+      url = String(state.url || state.data?.url || state.output?.url || '').trim();
+      if (url) break;
+    }
+  }
+  if (!url) throw new Error('Agnes.ai video time out ho gaya.');
+  const file = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+  if (!file.ok) throw new Error(`Agnes.ai video download fail (${file.status}).`);
+  return Buffer.from(await file.arrayBuffer());
+}
+
+// NVIDIA NIM image — FLUX.1 Schnell / FLUX 3 Klein / FLUX.2 Klein (live verified),
+// plus FLUX.1 Dev (slow) aur locked models (Cosmos/Qwen/SD3.5 — key me enable karo).
+const NVIDIA_NIM_IMAGE_MODEL_MAP = new Map(NVIDIA_NIM_IMAGE_MODELS.map((item) => [item.id, item]));
+
+async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) {
+  const key = nvidiaKey(options);
+  if (!key) {
+    throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo (ya NVIDIA_API_KEY env).');
+  }
+  const requested = String(model || '').trim();
+  const modelId = requested.includes('/')
+    ? requested
+    : requested === 'flux' || requested === 'auto' || !requested
+      ? 'black-forest-labs/flux.1-schnell'
+      : requested;
+  if (modelId === 'nvidia/cosmos3-nano') return [await generateCosmosAsset(prompt, 'text2image', ratio, options)];
+  const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(modelId);
+  if (!spec) {
+    throw new Error(
+      `NVIDIA NIM image model unknown: ${modelId}. Free models: ${NVIDIA_NIM_IMAGE_MODELS.map((item) => item.id).join(', ')}`,
+    );
+  }
+  if (spec.status === 'locked') {
+    throw new Error(
+      `NVIDIA "${spec.title}" is key me locked hai (404). build.nvidia.com → ${spec.id} kholo → "Get API Key" dabao, `
+      + 'phir wahi key app me daalo — tab ye model khul jayega.',
+    );
+  }
+  const [width, height] = ratio === '9:16' ? [768, 1344] : ratio === '1:1' ? [1024, 1024] : [1344, 768];
+  const body = {
+    prompt: String(prompt || '').slice(0, 4000),
+    width,
+    height,
+    steps: spec.steps || 4,
+  };
+  // Har NIM image model ka apna request shape hai (live se verify kiya).
+  if (spec.kind === 'flux-klein3') {
+    body.cfg_scale = 3.5;
+    body.samples = 1;
+  } else if (spec.kind === 'flux-klein2') {
+    body.cfg_scale = 1;
+    body.samples = 1;
+  } else if (spec.kind === 'flux-dev') {
+    body.cfg_scale = 3.5;
+    body.mode = 'base';
+    body.samples = 1;
+  } else if (spec.kind === 'flux-generic') {
+    body.cfg_scale = spec.cfgScale || 4;
+    body.mode = 'base';
+    body.samples = 1;
+    body.seed = 42;
+  }
+  const timeout = spec.status === 'slow' ? 9 * 60_000 : 180_000;
+  const response = await fetch(`https://ai.api.nvidia.com/v1/genai/${modelId}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${key}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeout),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = Array.isArray(data?.detail)
+      ? data.detail.map((item) => `${item?.loc?.slice(1).join('.') || ''} ${item?.msg || ''}`.trim()).join('; ')
+      : data?.detail || data?.message || data?.error || '';
+    if (response.status === 404) {
+      throw new Error(
+        `NVIDIA "${spec.title}" is key me locked hai (404). build.nvidia.com → ${spec.id} → "Get API Key" dabao.`,
+      );
+    }
+    throw new Error(`NVIDIA NIM image error (${response.status})${detail ? `: ${String(detail).slice(0, 220)}` : ''}`);
+  }
+  const artifact = Array.isArray(data.artifacts) ? data.artifacts[0] : null;
+  const base64 = artifact?.base64 || data.image || data.b64_json;
+  if (!base64) {
+    const finish = artifact?.finishReason ? ` (${artifact.finishReason})` : '';
+    throw new Error(`NVIDIA NIM ne image nahi di${finish}.`);
+  }
+  const bytes = Buffer.from(String(base64), 'base64');
+  if (!validImageBytes(bytes)) throw new Error('NVIDIA NIM image bytes invalid aaye.');
+  return [bytes];
+}
+
+// Cosmos 3 Nano — image (text2image) aur video (text2video) dono hosted endpoint.
+// NOTE: ye model key me locked hai (404) jab tak build.nvidia.com se "Get API Key" nahi dabate.
+async function generateCosmosAsset(prompt, mode, ratio = '16:9', options = {}) {
+  const key = nvidiaKey(options);
+  if (!key) throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo.');
+  const resolution = ratio === '9:16' ? '480_9_16' : ratio === '1:1' ? '480_1_1' : '480_16_9';
+  const body = {
+    model_mode: mode,
+    prompt: String(prompt || '').slice(0, 4000),
+    resolution,
+    num_inference_steps: 35,
+    seed: 42,
+  };
+  if (mode === 'text2video') {
+    body.num_frames = 25;
+    body.fps = 24;
+  }
+  const response = await fetch('https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano', {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${key}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(mode === 'text2video' ? 15 * 60_000 : 6 * 60_000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 404) {
+      throw new Error(
+        'NVIDIA Cosmos 3 Nano is key me locked hai (404). build.nvidia.com → nvidia/cosmos3-nano '
+        + '→ "Get API Key" dabao, phir wahi key app me daalo.',
+      );
+    }
+    const detail = data?.detail || data?.message || data?.error || '';
+    throw new Error(`Cosmos 3 Nano error (${response.status})${detail ? `: ${String(detail).slice(0, 200)}` : ''}`);
+  }
+  const b64 = mode === 'text2image' ? data.b64_image : data.b64_video;
+  if (!b64) throw new Error('Cosmos 3 Nano ne output nahi di.');
+  return Buffer.from(String(b64), 'base64');
+}
+
+async function generateNvidiaVideo(prompt, options = {}) {
+  const requested = String(options.model || '').trim();
+  const known = NVIDIA_NIM_VIDEO_MODELS.some((item) => item.id === requested);
+  if (requested && !known && !requested.includes('cosmos')) {
+    throw new Error(
+      `NVIDIA NIM video model unknown: ${requested}. Free video models: ${NVIDIA_NIM_VIDEO_MODELS.map((item) => item.id).join(', ')}`,
+    );
+  }
+  return generateCosmosAsset(prompt, 'text2video', options.ratio || '16:9', options);
+}
+
 async function fetchImageResult(prompt, model, provider, ratio, count = 1, options = {}) {
   if (provider === 'bing') {
     if (!BING_SUPPORTED) {
@@ -1685,6 +2171,12 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
   }
   if (provider === 'arena') {
     return { images: await generateArenaImages(prompt, count, options), provider: 'arena' };
+  }
+  if (provider === 'agnes') {
+    return { images: await generateAgnesImages(prompt, count, { ...options, ratio, model }), provider: 'agnes' };
+  }
+  if (provider === 'nvidia') {
+    return { images: await generateNvidiaImage(prompt, model, ratio, options), provider: 'nvidia' };
   }
   if (provider === 'cloudflare') {
     return { images: [await generateCloudflareImage(prompt, model)], provider: 'cloudflare' };
@@ -1704,15 +2196,21 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
   throw new Error(`Unknown image provider: ${provider}. Available: bing, cloudflare, huggingface, worker.`);
 }
 
-async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9', job = null) {
+async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9', job = null, options = {}) {
   if (kind === 'image') {
-    const { images } = await fetchImageResult(prompt, model, provider, ratio);
+    const { images } = await fetchImageResult(prompt, model, provider, ratio, 1, options);
     return images[0];
   }
   if (provider === 'ltx') return generateLtxVideo(prompt, { duration, ratio });
   if (provider === 'arena') {
     const clips = await generateArenaVideos(prompt, { duration, ratio, job });
     return clips[0];
+  }
+  if (provider === 'agnes') {
+    return generateAgnesVideo(prompt, { ...options, duration, ratio, model, job: options.job || job });
+  }
+  if (provider === 'nvidia') {
+    return generateNvidiaVideo(prompt, { ...options, duration, ratio, model, job: options.job || job });
   }
   if (provider === 'pollinations') {
     throw new Error('Pollinations video band hai — LTX-Video free provider use karein.');
@@ -1723,6 +2221,8 @@ async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'au
 
 function configuredImageProviders() {
   return [
+    ...(agnesApiKey ? ['agnes'] : []),
+    ...(nvidiaApiKey ? ['nvidia'] : []),
     ...(chatgptSessionState.configured ? ['chatgpt'] : []),
     ...(arenaState.loggedIn ? ['arena'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
@@ -1968,11 +2468,15 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         ? ['chatgpt']
         : provider === 'arena'
           ? ['arena']
-          : ['stock', 'auto'];
+          : provider === 'agnes'
+            ? ['agnes']
+            : provider === 'nvidia'
+              ? ['nvidia']
+              : ['stock', 'auto'];
     let activeProvider = provider;
     // ChatGPT/Arena me retry limited — daily free credits waste nahi hone chahiye.
     // Arena me 5 try (har baar badalta prompt) — jab tak image na bane.
-    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : 8;
+    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : provider === 'agnes' ? 3 : 8;
     let lastProviderError = null;
     for (let attempt = 0; attempt < maxAttempts && !chosen; attempt += 1) {
       if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
@@ -2032,7 +2536,10 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
 
 async function generateVideoSmart(prompt, options = {}) {
   const requested = options.provider || DEFAULT_VIDEO_PROVIDER;
-  const order = requested === 'auto' ? ['ltx'] : [requested];
+  // Auto: pehle direct API providers (free credits), phir LTX (always-free fallback).
+  const order = requested === 'auto'
+    ? [...(agnesApiKey ? ['agnes'] : []), ...(nvidiaApiKey ? ['nvidia'] : []), 'ltx']
+    : [requested];
   let lastError = null;
   for (const provider of order) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -2044,6 +2551,8 @@ async function generateVideoSmart(prompt, options = {}) {
           options.duration || 5,
           provider,
           options.ratio || '16:9',
+          options.job || null,
+          options,
         );
         return { bytes, provider };
       } catch (err) {
@@ -7581,7 +8090,11 @@ async function generateLtxVideo(prompt, options = {}) {
   return Buffer.from(await videoResponse.arrayBuffer());
 }
 
-function mediaProviderState() {
+function mediaProviderState(req = null) {
+  // Settings me abhi type ki key bhi count ho (browser header se aati hai).
+  const reqKeys = providerKeysFrom(req);
+  const hasAgnes = Boolean(agnesApiKey || reqKeys.agnesKey);
+  const hasNvidia = Boolean(nvidiaApiKey || reqKeys.nvidiaKey);
   return {
     defaults: { image: DEFAULT_IMAGE_PROVIDER, video: DEFAULT_VIDEO_PROVIDER },
     image: IMAGE_PROVIDERS.map((item) => ({
@@ -7597,11 +8110,22 @@ function mediaProviderState() {
                 ? Boolean(chatgptSessionState.configured)
                 : item.id === 'arena'
                   ? Boolean(arenaState.loggedIn)
-                  : Boolean(hfToken),
+                  : item.id === 'agnes'
+                    ? hasAgnes
+                    : item.id === 'nvidia'
+                      ? hasNvidia
+                      : Boolean(hfToken),
     })),
     video: VIDEO_PROVIDERS.map((item) => ({
       ...item,
-      configured: item.id === 'arena' ? Boolean(arenaState.loggedIn) : true,
+      configured:
+        item.id === 'arena'
+          ? Boolean(arenaState.loggedIn)
+          : item.id === 'agnes'
+            ? hasAgnes
+            : item.id === 'nvidia'
+              ? hasNvidia
+              : true,
     })),
     credentials: {
       bing: Boolean(BING_SUPPORTED || bingCookie),
@@ -7611,7 +8135,24 @@ function mediaProviderState() {
       stock: true,
       chatgpt: Boolean(chatgptSessionState.configured),
       arena: Boolean(arenaState.loggedIn),
+      agnes: hasAgnes,
+      nvidia: hasNvidia,
       imageWorker: imageWorkerConnected(),
+    },
+    // NVIDIA free hosted endpoints — kaunsa model is key par live hai.
+    nvidiaModels: {
+      image: NVIDIA_NIM_IMAGE_MODELS.map((item) => ({
+        id: item.id,
+        title: item.title,
+        note: item.note,
+        status: item.status,
+      })),
+      video: NVIDIA_NIM_VIDEO_MODELS.map((item) => ({
+        id: item.id,
+        title: item.title,
+        note: item.note,
+        status: item.status,
+      })),
     },
     imageWorker: imageWorkerConnected(),
   };
@@ -7619,7 +8160,7 @@ function mediaProviderState() {
 
 async function handleMediaProviders(req, res) {
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed.' });
-  return sendJson(res, 200, mediaProviderState());
+  return sendJson(res, 200, mediaProviderState(req));
 }
 
 async function testCloudflareCredentials() {
@@ -7678,11 +8219,13 @@ async function handleMediaCredentials(req, res) {
     if (!kind || kind === 'pollinations') mediaKey = '';
     if (!kind || kind === 'huggingface') hfToken = '';
     if (!kind || kind === 'gemini') geminiToken = '';
+    if (!kind || kind === 'agnes') agnesApiKey = '';
+    if (!kind || kind === 'nvidia') nvidiaApiKey = '';
     if (!kind || kind === 'bing') {
       bingCookie = '';
       await rm(BING_COOKIE_FILE, { force: true }).catch(() => {});
     }
-    return sendJson(res, 200, { ok: true, ...mediaProviderState() });
+    return sendJson(res, 200, { ok: true, ...mediaProviderState(req) });
   }
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
 
@@ -7691,8 +8234,10 @@ async function handleMediaCredentials(req, res) {
   if (body.cloudflareToken) cloudflareToken = String(body.cloudflareToken).trim().slice(0, 300);
   if (body.hfToken) hfToken = String(body.hfToken).trim().slice(0, 300);
   if (body.geminiToken) geminiToken = String(body.geminiToken).trim().slice(0, 300);
+  if (body.agnesKey) agnesApiKey = String(body.agnesKey).trim().slice(0, 300);
+  if (body.nvidiaToken) nvidiaApiKey = String(body.nvidiaToken).trim().slice(0, 300);
   if (body.key) mediaKey = String(body.key).trim().slice(0, 300);
-  return sendJson(res, 200, { ok: true, ...mediaProviderState() });
+  return sendJson(res, 200, { ok: true, ...mediaProviderState(req) });
 }
 
 async function runTool(name, args, root = WORKSPACE) {
@@ -10604,7 +11149,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/auth/google') {
       if (!googleConfigured()) {
-        return sendJson(res, 503, { error: 'Google login configure nahi hai (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET chahiye).' });
+        // Raw JSON page mat dikhaayein — app ke andar wapas bhejo (in-app message dikhega).
+        res.writeHead(302, {
+          location: '/?auth_error=google_not_configured',
+          'cache-control': 'no-store',
+        });
+        return res.end();
       }
       const secure = isSecureRequest(req);
       const origin = requestOrigin(req);
@@ -10630,10 +11180,10 @@ const server = http.createServer(async (req, res) => {
       const cookies = parseRequestCookies(req);
       const savedState = String(cookies.nova_oauth_state || '');
       if (!code) {
-        return sendJson(res, 400, { error: 'Google ne code nahi diya.' });
+        return redirectWithAuthError(res, 'google_no_code');
       }
       if (!verifyState(state) || (savedState && savedState !== state)) {
-        return sendJson(res, 400, { error: 'Login state mismatch — dobara sign in karein.' });
+        return redirectWithAuthError(res, 'google_state_mismatch');
       }
       try {
         const tokens = await exchangeCode(code, defaultRedirectUri(origin || LIVE_URL), origin || LIVE_URL);
@@ -10656,7 +11206,8 @@ const server = http.createServer(async (req, res) => {
         });
         return res.end();
       } catch (error) {
-        return sendJson(res, 502, { error: `Google login fail: ${error.message}` });
+        console.warn(`[auth] Google login fail: ${error.message}`);
+        return redirectWithAuthError(res, 'google_failed');
       }
     }
 
@@ -10779,6 +11330,41 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/video') {
       return await handleVideo(req, res, url);
+    }
+
+    // POST /api/video — body + headers (API key header me aati hai), file save karke URL deta hai.
+    if (req.method === 'POST' && url.pathname === '/api/video') {
+      let payload = {};
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        payload = {};
+      }
+      const prompt = String(payload.prompt || '').trim().slice(0, 500);
+      if (!prompt) return sendJson(res, 400, { error: 'Prompt is required.' });
+      const model = String(payload.model || DEFAULT_VIDEO_MODEL).trim().slice(0, 120);
+      const duration = Math.min(15, Math.max(2, Number(payload.duration) || 5));
+      const provider = String(payload.provider || DEFAULT_VIDEO_PROVIDER).trim().slice(0, 40);
+      const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
+      const keys = providerKeysFrom(req);
+      try {
+        const { bytes, provider: usedProvider } = await generateVideoSmart(prompt, {
+          provider, model, duration, ratio, ...keys,
+        });
+        const directory = path.join(WORKSPACE, 'chat-media');
+        await mkdir(directory, { recursive: true });
+        const name = `clip-${Date.now()}-${randomBytes(3).toString('hex')}.mp4`;
+        await writeFile(path.join(directory, name), bytes);
+        return sendJson(res, 200, {
+          ok: true,
+          url: `/workspace/chat-media/${name}`,
+          provider: usedProvider || provider,
+          duration,
+          bytes: bytes.length,
+        });
+      } catch (err) {
+        return sendJson(res, 502, { error: `Video generation failed: ${err.message}` });
+      }
     }
 
     if (url.pathname === '/api/media-key') {
@@ -11061,6 +11647,7 @@ const server = http.createServer(async (req, res) => {
           key: apiKeyFrom(req),
           baseUrl: baseUrlFrom(req),
         });
+        rememberProviderKeys(job.id, providerKeysFrom(req));
         return sendJson(res, 201, {
           id: job.id,
           jobId: job.id,
@@ -11183,7 +11770,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Invalid JSON body.' });
       }
       try {
-        return sendJson(res, 201, await createStudioVideoClip(payload));
+        const result = await createStudioVideoClip(payload);
+        rememberProviderKeys(result?.jobId || result?.id, providerKeysFrom(req));
+        return sendJson(res, 201, result);
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Clip nahi bani.' });
       }
@@ -11206,6 +11795,7 @@ const server = http.createServer(async (req, res) => {
               key: apiKeyFrom(req),
               baseUrl: baseUrlFrom(req),
             });
+            rememberProviderKeys(existing.id, providerKeysFrom(req));
             return sendJson(res, 200, await renderExistingStudioJob(existing));
           }
         }
@@ -11214,6 +11804,7 @@ const server = http.createServer(async (req, res) => {
           key: apiKeyFrom(req),
           baseUrl: baseUrlFrom(req),
         });
+        rememberProviderKeys(job.id, providerKeysFrom(req));
         return sendJson(res, 201, job);
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Studio render shuru nahi hua.' });
@@ -11290,6 +11881,7 @@ const server = http.createServer(async (req, res) => {
           key: apiKeyFrom(req),
           baseUrl: baseUrlFrom(req),
         });
+        rememberProviderKeys(job.id, providerKeysFrom(req));
         return sendJson(res, 201, job);
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Could not create media job.' });
@@ -11345,7 +11937,9 @@ const server = http.createServer(async (req, res) => {
         let payload = {};
         try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
         const provider = String(payload.imageProvider || '').trim();
-        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena'];
+        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena', 'agnes', 'nvidia'];
+        // Retry ke waqt bhi nayi key aayi ho to use karo.
+        rememberProviderKeys(job.id, providerKeysFrom(req));
         cancelledJobs.delete(job.id);
         await updateMediaJob(job, {
           status: 'assets',

@@ -343,6 +343,8 @@
             <textarea id="studioImageText" class="studio-textarea" rows="3" placeholder="Scene description — har line ka apna image banega…"></textarea>
             <label class="mini-field studio-provider-field"><span>Image provider</span><select id="studioImageProvider">
                 <option value="" selected>Studio default</option>
+                <option value="agnes">Agnes.ai · free API</option>
+                <option value="nvidia">NVIDIA NIM · free</option>
                 <option value="chatgpt">ChatGPT · Nova-AI chat</option>
                 <option value="arena">Arena.ai · free</option>
                 <option value="bing">Bing Image Creator</option>
@@ -408,6 +410,8 @@
               </select></label>
               <label>AI clip provider<select id="studioVideoModeProvider">
                 <option value="arena" selected>Arena.ai · free</option>
+                <option value="agnes">Agnes.ai · free API</option>
+                <option value="nvidia">NVIDIA NIM · free</option>
                 <option value="ltx">LTX-Video · free</option>
               </select></label>
             </div>
@@ -456,6 +460,8 @@
             <textarea id="studioVideoText" class="studio-textarea" rows="3" placeholder="Clip ka description — jaise 'car slow motion road pe drive karti hai'…"></textarea>
             <label class="mini-field studio-provider-field"><span>Video provider</span><select id="studioVideoProvider">
                 <option value="" selected>Studio default</option>
+                <option value="agnes">Agnes.ai · free API</option>
+                <option value="nvidia">NVIDIA NIM · free</option>
                 <option value="arena">Arena.ai · free video</option>
                 <option value="ltx">LTX-Video · free</option>
               </select></label>
@@ -872,6 +878,8 @@
             <label for="imageProviderSelect">Image provider</label>
             <select id="imageProviderSelect">
               <option value="auto">Auto · best free first</option>
+              <option value="agnes">Agnes.ai · free API (key chahiye)</option>
+              <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
               <option value="chatgpt">ChatGPT Go · Nova-AI chat (login)</option>
               <option value="arena">Arena.ai · free image arena (login)</option>
               <option value="bing">Bing Image Creator · free</option>
@@ -885,6 +893,8 @@
             <label for="videoProviderSelect">Video provider</label>
             <select id="videoProviderSelect">
               <option value="auto">Auto · LTX</option>
+              <option value="agnes">Agnes.ai · free API (key chahiye)</option>
+              <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
               <option value="arena">Arena.ai · free video arena (login)</option>
               <option value="ltx">LTX-Video · GitHub/HF · free</option>
             </select>
@@ -937,6 +947,20 @@
           <p class="help">Optional: Google Gemini TTS (sabse natural) tabhi chalega jab yahan free Google AI Studio key doge. Bina key ke bhi story video Microsoft Edge neural Hindi voice (male/female/child) ke saath banegi. Key sirf is PC ke browser me rehti hai aur chat me kabhi nahi dikhti. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Free key</a></p>
         </div>
 
+        <div class="field-row">
+          <div class="field">
+            <label for="agnesKeyInput">Agnes.ai API key <span class="value">Free · image + video</span></label>
+            <input id="agnesKeyInput" type="password" placeholder="Agnes API key" spellcheck="false" />
+            <p class="help">Free tier: <code>agnes-image-2.5-flash</code> (1K–4K) + <code>agnes-video-v2.5</code>. <a href="https://platform.agnes-ai.com/settings/apiKeys" target="_blank" rel="noreferrer">Key yahan se lo</a></p>
+          </div>
+          <div class="field">
+            <label for="nvidiaTokenInput">NVIDIA NIM API key <span class="value">Free credits · no card</span></label>
+            <input id="nvidiaTokenInput" type="password" placeholder="nvapi-..." spellcheck="false" />
+            <p class="help">Live free image models: FLUX.1 Schnell · FLUX 3 Image Klein · FLUX.2 Klein 4B (FLUX.1 Dev slow). <a href="https://build.nvidia.com" target="_blank" rel="noreferrer">build.nvidia.com</a> → model kholo → “Get API Key”.</p>
+          </div>
+        </div>
+        <p class="help">Dono keys sirf is PC ke browser me rehti hain aur har request ke header me jaati hain — chat me kabhi nahi dikhti. Model dropdown me <strong>sirf FREE</strong> models dikhte hain (paid koi nahi).</p>
+
         <div class="field">
           <label for="modelFilter">Available models <span class="value" id="modelCount">Loading…</span></label>
           <input id="modelFilter" type="search" placeholder="Filter models by name…" autocomplete="off" />
@@ -953,13 +977,13 @@
         <div class="field">
           <label for="imageModelSelect">Free image model</label>
           <select id="imageModelSelect"></select>
-          <p class="help">Advanced override. Bing, Cloudflare aur Hugging Face apne best free models khud use karte hain.</p>
+          <p class="help">Advanced override. Bing, Cloudflare aur Hugging Face apne best free models khud use karte hain. Sirf <strong>FREE</strong> models dikhte hain (paid koi nahi). 🔒 wale models unlock karne ke liye un model ka build.nvidia.com page kholo → <strong>Get API Key</strong> → wahi key yahan paste karo: <a href="https://build.nvidia.com/qwen/qwen-image" target="_blank" rel="noreferrer">Qwen-Image</a> · <a href="https://build.nvidia.com/stabilityai/stable-diffusion-3.5-large" target="_blank" rel="noreferrer">SD 3.5 Large</a> · <a href="https://build.nvidia.com/nvidia/cosmos3-nano" target="_blank" rel="noreferrer">Cosmos 3 Nano</a>.</p>
         </div>
 
         <div class="field">
           <label for="videoModelSelect">Free video model</label>
           <select id="videoModelSelect"></select>
-          <p class="help">Advanced override. LTX-Video apna free model khud use karta hai.</p>
+          <p class="help">Advanced override. LTX-Video apna free model khud use karta hai. Video ke locked models unlock karne ke liye: <a href="https://build.nvidia.com/nvidia/cosmos3-nano" target="_blank" rel="noreferrer">Cosmos 3 Nano</a> (text→video) aur <a href="https://build.nvidia.com/wan-ai/wan2.2-animate-2-14b" target="_blank" rel="noreferrer">Wan 2.2 Animate</a> (image→video) — dono ka page kholo → <strong>Get API Key</strong> dabao → wahi key NVIDIA NIM API key me daalo.</p>
         </div>
 
         <div class="field-row">

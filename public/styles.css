@@ -576,6 +576,46 @@ svg {
   animation: rise 0.2s ease both;
 }
 
+/* Google login setup/error banner — app ke andar, raw JSON page ke bajaye */
+.auth-banner {
+  margin: 0 0 6px;
+  padding: 14px 16px;
+  border: 1px solid #2d3138;
+  border-radius: 12px;
+  background: #14171b;
+  color: #c9cbd0;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.auth-banner--error { border-color: #5a2d2d; background: #1d1414; }
+.auth-banner-title { color: #f2f2f3; font-size: 13px; font-weight: 650; margin-bottom: 6px; }
+.auth-banner-text { color: #9b9ea4; }
+.auth-banner .muted { color: #7e8288; }
+.auth-banner a { color: #8ab4f8; }
+.auth-banner code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #22262b;
+  color: #d8dade;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+.auth-banner pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid #2b2f35;
+  border-radius: 8px;
+  background: #0e1013;
+  color: #b9f5c4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.auth-setup { margin-top: 10px; padding-top: 10px; border-top: 1px solid #262a2f; }
+.auth-setup p { margin: 6px 0; }
+.auth-setup strong { color: #e9eaec; }
+
 @keyframes rise {
   from {
     opacity: 0;

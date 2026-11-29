@@ -271,6 +271,8 @@ const els = {
   cloudflareTestResult: $('cloudflareTestResult'),
   hfTokenInput: $('hfTokenInput'),
   geminiTokenInput: $('geminiTokenInput'),
+  agnesKeyInput: $('agnesKeyInput'),
+  nvidiaTokenInput: $('nvidiaTokenInput'),
   imageModelSelect: $('imageModelSelect'),
   videoModelSelect: $('videoModelSelect'),
   videoRatioSelect: $('videoRatioSelect'),
@@ -333,27 +335,37 @@ const PROVIDERS = {
   custom: { base: 'http://localhost:11434/v1', model: '' },
 };
 
+// Sirf FREE model ids — paid wale (Kling/Seedance/Veo) catalog me nahi hain.
 const MEDIA_FALLBACK = {
   image: [
-    { id: 'flux', title: 'FLUX (classic · keyless)' },
-    { id: 'black-forest-labs/flux.1-schnell', title: 'FLUX 1.1 Schnell' },
-    { id: 'tongyi-mai/z-image-turbo', title: 'Z-Image Turbo' },
-    { id: 'microsoft/mai-image-2.7-flash', title: 'MAI Image 2.7 Flash' },
+    { id: 'auto', title: 'Provider default', note: 'Auto · best free provider', provider: 'auto', status: 'works' },
+    { id: 'agnes-image-2.5-flash', title: 'Agnes image 2.5 flash', note: 'Agnes.ai · free API · 1K–4K', provider: 'agnes', status: 'works' },
+    { id: 'black-forest-labs/flux.1-schnell', title: 'FLUX.1 Schnell', note: 'NVIDIA NIM · free · fastest (~4s)', provider: 'nvidia', status: 'works' },
+    { id: 'black-forest-labs/flux-3-image-klein', title: 'FLUX 3 Image Klein', note: 'NVIDIA NIM · free · ~5s', provider: 'nvidia', status: 'works' },
+    { id: 'black-forest-labs/flux.2-klein-4b', title: 'FLUX.2 Klein 4B', note: 'NVIDIA NIM · free · ~4s', provider: 'nvidia', status: 'works' },
   ],
   video: [
-    { id: 'kwaivgi/kling-v4.0-flash', title: 'Kling 4.0 Flash' },
-    { id: 'bytedance/seedance-2.5-flash', title: 'Seedance 2.5 Flash' },
-    { id: 'lightricks/ltx-2.5-pro', title: 'LTX 2.5 Pro' },
-    { id: 'google/veo-3.1-fast', title: 'Veo 3.1 Fast' },
+    { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF space · free · no key', provider: 'ltx', status: 'works' },
+    { id: 'agnes-video-v2.5', title: 'Agnes video v2.5', note: 'Agnes.ai · free API · async task', provider: 'agnes', status: 'works' },
+    { id: 'nvidia/cosmos3-nano', title: 'Cosmos 3 Nano', note: 'NVIDIA NIM · text→video · key me enable karo', provider: 'nvidia', status: 'locked' },
   ],
 };
+
+// Purane saved paid model ids (Kling/Seedance/Veo) hatao — sirf FREE.
+const PAID_MEDIA_MODELS = new Set([
+  'kwaivgi/kling-v4.0-flash', 'bytedance/seedance-2.5-flash',
+  'lightricks/ltx-2.5-pro', 'google/veo-3.1-fast',
+]);
 
 const DEFAULT_SETTINGS = {
   apiKey: '',
   apiKeys: {},
   providerModels: {},
-  mediaModels: { image: 'flux', video: 'kwaivgi/kling-v4.0-flash' },
-  mediaCredentials: { cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '' },
+  mediaModels: { image: 'auto', video: 'ltx' },
+  mediaCredentials: {
+    cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '',
+    agnesKey: '', nvidiaToken: '',
+  },
   imageProvider: 'auto',
   imageProviderManual: false,
   imageRatio: '16:9',
@@ -388,6 +400,13 @@ if (legacySceneCount > 0 && legacySceneCount < 20) settings.videoSceneCount = 'a
 settings.apiKeys = { ...DEFAULT_SETTINGS.apiKeys, ...(storedSettings.apiKeys || {}) };
 settings.providerModels = { ...DEFAULT_SETTINGS.providerModels, ...(storedSettings.providerModels || {}) };
 settings.mediaModels = { ...DEFAULT_SETTINGS.mediaModels, ...(storedSettings.mediaModels || {}) };
+// Purane paid model ids (Kling/Seedance/Veo) hatao — sirf FREE models.
+if (PAID_MEDIA_MODELS.has(String(settings.mediaModels.video || ''))) settings.mediaModels.video = 'ltx';
+if (PAID_MEDIA_MODELS.has(String(settings.mediaModels.image || ''))) settings.mediaModels.image = 'auto';
+// Purana generic 'flux' id ab catalog me nahi — 'auto' (provider default) par shift.
+if (String(settings.mediaModels.image || '') === 'flux') settings.mediaModels.image = 'auto';
+if (!String(settings.mediaModels.image || '').trim()) settings.mediaModels.image = 'auto';
+if (!String(settings.mediaModels.video || '').trim()) settings.mediaModels.video = 'ltx';
 settings.mediaCredentials = { ...DEFAULT_SETTINGS.mediaCredentials, ...(storedSettings.mediaCredentials || {}) };
 // Purana default SAPI voice tha — naya default natural AI narration hai.
 if (!settings.voice || settings.voice === 'Microsoft Hazel Desktop') settings.voice = 'auto';
@@ -435,6 +454,7 @@ let modelLoadError = '';
 let allowedFolders = [];
 let serverConfig = { tiers: TIER_FALLBACK, hasServerKey: false, features: {} };
 let mediaCatalog = { image: MEDIA_FALLBACK.image, video: MEDIA_FALLBACK.video };
+let mediaModelListenersReady = false;
 let mediaJobs = [];
 let ffmpegJobs = [];
 let ffmpegAvailable = false;
@@ -1631,11 +1651,66 @@ function renderAuthState() {
     button.title = `Signed in as ${authState.user?.email || 'Google'} — MongoDB sync on. Click to sign out.`;
   } else {
     button.classList.remove('on');
-    if (label) label.textContent = authState.googleConfigured ? 'Sign in' : 'Sign in';
+    if (label) label.textContent = authState.googleConfigured ? 'Sign in' : 'Google setup';
     button.title = authState.googleConfigured
       ? 'Google se sign in karein — chats aur media MongoDB me save honge'
-      : 'Google login ke liye GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET chahiye (Render env).';
+      : 'Google login ke liye GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET chahiye — click karke setup guide dekhein.';
   }
+}
+
+// Google configure nahi hai to app page chhod ke raw JSON screen mat dikhaayein.
+// User ko app ke andar hi setup guide dikhao.
+function googleSetupGuide() {
+  const key = authState.googleConfigured ? '' : `
+    <div class="auth-setup">
+      <strong>Google login setup karna hai</strong>
+      <p>Ye app ki <code>.env</code> file me ye 2 lines daalo (phir app restart):</p>
+      <pre>GOOGLE_CLIENT_ID=xxxxxxxx.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=xxxxxxxx</pre>
+      <p class="muted">File: <code>C:\\Users\\MyPc\\AppData\\Local\\Nova AI\\.env</code><br>
+      Google Console → <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Credentials</a> → “Web application” client banao (Desktop type ka secret khaali rehta hai).<br>
+      Redirect URI: <code>http://127.0.0.1:4173/api/auth/google/callback</code></p>
+    </div>`;
+  return `<div class="auth-banner">
+    <div class="auth-banner-title">Google login abhi configure nahi hai</div>
+    <div class="auth-banner-text">Bina GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET ke Google sign in nahi ho sakta. Chats tab bhi local me save hoti hain — bas cloud sync nahi hoga.</div>
+    ${key}
+  </div>`;
+}
+
+function showAuthBanner(message, detail = '') {
+  const host = els.messages || document.getElementById('messages');
+  if (!host) return;
+  const banner = document.createElement('div');
+  banner.className = 'auth-banner auth-banner--error';
+  banner.innerHTML = `<div class="auth-banner-title">${escapeHtml(message)}</div>${detail ? `<div class="auth-banner-text">${escapeHtml(detail)}</div>` : ''}`;
+  host.prepend(banner);
+  toast(message);
+}
+
+// Google click: pehle check karo configured hai ya nahi — warna app page chhod jata tha.
+function googleLogin() {
+  if (authState.signedIn) {
+    fetch('/api/auth/logout', { method: 'POST' })
+      .catch(() => {})
+      .finally(() => location.reload());
+    return;
+  }
+  if (!authState.googleConfigured) {
+    const host = els.messages || document.getElementById('messages');
+    if (host) {
+      const existing = host.querySelector('.auth-banner--setup');
+      if (existing) existing.remove();
+      const banner = document.createElement('div');
+      banner.className = 'auth-banner auth-banner--setup';
+      banner.innerHTML = googleSetupGuide();
+      host.prepend(banner);
+      banner.scrollIntoView({ block: 'center' });
+    }
+    toast('Google login configure nahi hai — setup guide upar dikha diya');
+    return;
+  }
+  window.location.href = '/api/auth/google';
 }
 
 async function loadAuthSession() {
@@ -1656,16 +1731,6 @@ async function loadAuthSession() {
     /* offline — local storage hi chalega */
   }
   return authState;
-}
-
-function googleLogin() {
-  if (authState.signedIn) {
-    fetch('/api/auth/logout', { method: 'POST' })
-      .catch(() => {})
-      .finally(() => location.reload());
-    return;
-  }
-  window.location.href = '/api/auth/google';
 }
 
 function scheduleCloudPush(delay = 4000) {
@@ -1992,9 +2057,10 @@ async function handleUserTurn(chat, text, audio) {
 
   // User prompt/idea/caption maang raha hai to media mode ignore karo — video mat banao.
   const asksForText = /\b(prompt|prompts|idea|ideas|caption|captions|script|likh|likho)\b/i.test(text || '');
+  const wantsImage = wantsImageRequest(text);
   const wantsVideo = wantsVideoRequest(text);
   const wantsCoding = wantsCodingRequest(text) || wantsAgentOpsRequest(text);
-  const wantsAgent = wantsCoding && !wantsVideo;
+  const wantsAgent = wantsCoding && !wantsVideo && !wantsImage;
   if (asksForText && (settings.modes.video || settings.modes.imagine)) {
     settings.modes.video = false;
     settings.modes.imagine = false;
@@ -2004,6 +2070,13 @@ async function handleUserTurn(chat, text, audio) {
 
   // "Is song ki video bno" / "story video banao" — seedha pehle images, phir FFmpeg assembly.
   if (wantsVideo) {
+    // Chhota clip + direct API provider (Agnes/NVIDIA/LTX) → seedha usi API se video.
+    const videoProvider = String(settings.videoProvider || 'auto');
+    const directProvider = ['agnes', 'nvidia', 'ltx'].includes(videoProvider);
+    if (directProvider && wantsDirectClip(text)) {
+      await generateVideo(chat, text);
+      return;
+    }
     await startVideoJob(chat, text || 'A cinematic video', audio);
     return;
   }
@@ -2016,6 +2089,12 @@ async function handleUserTurn(chat, text, audio) {
     saveSettings();
     renderModes();
     await runAgent(chat);
+    return;
+  }
+
+  // Image prompt ("photo banao", "draw a cat") — seedha selected image API se image.
+  if (wantsImage) {
+    await generateImage(chat, text);
     return;
   }
 
@@ -2053,6 +2132,23 @@ function wantsVideoRequest(text) {
   const verb = /\b(ban|bana|bna|bno|bnao|banayein|banaye|banao|create|make|generate|chahiye|do|de)\b/i;
   const reverseVerb = /\b(ban|bana|bna|bno|bnao|banayein|banaye|banao|create|make|generate)\b/i;
   return (noun.test(value) && verb.test(value)) || (reverseVerb.test(value) && noun.test(value));
+}
+
+// "ek photo banao", "draw a cat", "poster banao" — seedha image (no extra button).
+function wantsImageRequest(text) {
+  const value = String(text || '');
+  if (!value.trim()) return false;
+  if (/\b(prompt|prompts|idea|ideas|caption|captions|script|likh|likho)\b/i.test(value)) return false;
+  const noun = /\b(image|images|photo|photos|photograph|picture|pictures|wallpaper|poster|logo|drawing|painting|portrait|thumbnail|banner|avatar|illustration|artwork|art)\b/i;
+  const verb = /\b(bana|bana|bano|bna|bnao|banayein|banaye|banao|create|make|generate|draw|paint|dikhao|de|do|chahiye|chahta|chahti)\b/i;
+  return noun.test(value) && verb.test(value);
+}
+
+// Chhota direct clip (seconds / clip / animation) — full story pipeline nahi, seedha API.
+function wantsDirectClip(text) {
+  const value = String(text || '').toLowerCase();
+  if (/\b(second|seconds|sec|s)\b/.test(value) && /\d/.test(value)) return true;
+  return /\b(clip|animation|animate|loop|gif|motion)\b/.test(value);
 }
 
 function wantsCodingRequest(text) {
@@ -2547,7 +2643,7 @@ async function pollImagineJob(jobId, assistant, chat) {
 }
 
 async function loadServerImages(chat, assistant, provider, imagineUrl) {
-  const response = await fetch(`${imagineUrl(provider)}&multi=1`);
+  const response = await fetch(`${imagineUrl(provider)}&multi=1`, { headers: apiHeaders() });
   const data = await response.json().catch(() => null);
   // 202 = slow provider (Arena / ChatGPT) → job id mila, polling karo.
   if (response.status === 202 && data?.jobId) {
@@ -2599,7 +2695,7 @@ async function generateImage(chat, prompt) {
   const imagineUrl = (p) =>
     `/api/imagine?prompt=${encodeURIComponent(prompt)}&seed=${seed}` +
     `&ratio=${encodeURIComponent(settings.imageRatio || '16:9')}` +
-    `&model=${encodeURIComponent(settings.mediaModels.image || 'flux')}` +
+    `&model=${encodeURIComponent(settings.mediaModels.image || 'auto')}` +
     `&provider=${encodeURIComponent(p)}`;
 
   if (provider === 'puter') {
@@ -4451,12 +4547,16 @@ function studioPayload() {
     voice: voiceText,
     useAiVideo: false,
     // 'images' = images se video | 'ai' = har scene ka apna AI clip.
-    videoMode: els.studioVideoMode?.value === 'ai' ? 'ai' : 'images',
+    // Agnes/NVIDIA jaise direct API providers hamesha AI clip mode me chalte hain.
+    videoMode: (els.studioVideoMode?.value === 'ai'
+      || ['agnes', 'nvidia'].includes(String(els.studioVideoModeProvider?.value || studioVideoProvider())))
+      ? 'ai' : 'images',
     videoProvider: els.studioVideoMode?.value === 'ai'
       ? (els.studioVideoModeProvider?.value || studioVideoProvider())
       : studioVideoProvider(),
     imageProvider: studioImageProvider(),
     imageModel: settings.mediaModels.image,
+    videoModel: settings.mediaModels.video,
   };
 }
 
@@ -5469,7 +5569,9 @@ async function startVideoJob(chat, prompt, audioAttachment) {
     lyrics: settings.lyrics || '',
     narration: settings.narration !== false,
     voice: settings.voice || 'Microsoft Hazel Desktop',
-    useAiVideo: videoProvider === 'auto' || videoProvider === 'ltx',
+    useAiVideo: videoProvider === 'auto' || videoProvider === 'ltx' || videoProvider === 'agnes' || videoProvider === 'nvidia',
+    // Agnes/NVIDIA jaise direct API providers ke liye har scene ka apna AI clip.
+    videoMode: (videoProvider === 'agnes' || videoProvider === 'nvidia') ? 'ai' : 'images',
     imageProvider: settings.imageProvider || DEFAULT_SETTINGS.imageProvider,
     videoProvider,
     imageModel: settings.mediaModels.image,
@@ -5495,18 +5597,39 @@ async function startVideoJob(chat, prompt, audioAttachment) {
 
 async function generateVideo(chat, prompt) {
   const provider = settings.videoProvider || DEFAULT_SETTINGS.videoProvider;
-  const url =
-    `/api/video?prompt=${encodeURIComponent(prompt)}` +
-    `&model=${encodeURIComponent(settings.mediaModels.video)}` +
-    `&duration=${Number(settings.videoDuration) || 5}` +
-    `&ratio=${encodeURIComponent(settings.videoRatio || '16:9')}` +
-    `&provider=${encodeURIComponent(provider)}`;
-  const message = { role: 'assistant', kind: 'video', prompt, url, status: 'loading', ts: Date.now() };
+  const message = { role: 'assistant', kind: 'video', prompt, url: '', status: 'loading', ts: Date.now() };
   chat.messages.push(message);
   touch(chat);
   renderMessages();
   scrollToBottom();
   syncComposer();
+  try {
+    // POST + headers — API key (Agnes/NVIDIA) header me jaati hai, file server par save hoti hai.
+    const response = await fetch('/api/video', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        prompt,
+        model: settings.mediaModels.video,
+        duration: Number(settings.videoDuration) || 5,
+        ratio: settings.videoRatio || '16:9',
+        provider,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.url) {
+      throw new Error(data.error || `Video generation failed (${response.status}).`);
+    }
+    message.url = data.url;
+    message.provider = data.provider || provider;
+    message.status = 'done';
+  } catch (err) {
+    message.status = 'error';
+    message.error = err.message || 'Video generation failed.';
+  }
+  touch(chat);
+  renderMessages();
+  scrollToBottom();
 }
 
 async function syncMediaCredentials() {
@@ -5514,12 +5637,14 @@ async function syncMediaCredentials() {
   try {
     const response = await fetch('/api/media-credentials', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: apiHeaders(),
       body: JSON.stringify({
         cloudflareAccount: String(creds.cloudflareAccount || ''),
         cloudflareToken: String(creds.cloudflareToken || ''),
         hfToken: String(creds.hfToken || ''),
         geminiToken: String(creds.geminiToken || ''),
+        agnesKey: String(creds.agnesKey || ''),
+        nvidiaToken: String(creds.nvidiaToken || ''),
       }),
     });
     const data = await response.json().catch(() => ({}));
@@ -5541,10 +5666,38 @@ function fillMediaSelect(select, models, selected, fallback) {
     const item = list.find((entry) => String(entry.id) === id) || {};
     const option = document.createElement('option');
     option.value = id;
-    option.textContent = item.title ? `${item.title} · ${id}` : id;
+    const title = item.title ? String(item.title) : id;
+    const note = item.note ? String(item.note) : '';
+    // Sirf FREE models — paid koi nahi. Locked/slow ka status user ko dikhta hai.
+    const status = item.status === 'locked' ? ' · 🔒 key me enable karo'
+      : item.status === 'slow' ? ' · slow (4+ min)' : '';
+    option.textContent = note ? `${title} — ${note}${status}` : `${title}${status}`;
+    option.dataset.provider = String(item.provider || '');
+    option.dataset.status = String(item.status || 'works');
     select.append(option);
   }
   select.value = selected && ids.includes(selected) ? selected : ids[0] || '';
+}
+
+// Catalog me se ek model entry (provider/status samet).
+function mediaModelEntry(kind, id) {
+  const list = kind === 'video' ? mediaCatalog.video : mediaCatalog.image;
+  return (Array.isArray(list) ? list : []).find((item) => String(item.id) === String(id)) || null;
+}
+
+// Model chunte hi uska provider bhi switch ho jata hai (Agnes/NVIDIA/Arena…).
+function applyModelProvider(kind, id) {
+  const entry = mediaModelEntry(kind, id);
+  const provider = String(entry?.provider || '').trim();
+  if (!provider || provider === 'auto') return;
+  if (kind === 'image') {
+    if (els.imageProviderSelect) els.imageProviderSelect.value = provider;
+    settings.imageProvider = provider;
+    settings.imageProviderManual = true;
+  } else {
+    if (els.videoProviderSelect) els.videoProviderSelect.value = provider;
+    settings.videoProvider = provider;
+  }
 }
 
 async function loadMediaModels() {
@@ -5564,8 +5717,22 @@ async function loadMediaModels() {
   const savedVideo = settings.mediaModels.video;
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, savedImage, MEDIA_FALLBACK.image);
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, savedVideo, MEDIA_FALLBACK.video);
-  settings.mediaModels.image = els.imageModelSelect.value || 'flux';
+  settings.mediaModels.image = els.imageModelSelect.value || 'auto';
   settings.mediaModels.video = els.videoModelSelect.value || DEFAULT_SETTINGS.mediaModels.video;
+  // Model chune hi provider switch (sirf ek baar listener).
+  if (!mediaModelListenersReady) {
+    mediaModelListenersReady = true;
+    els.imageModelSelect.addEventListener('change', () => {
+      settings.mediaModels.image = els.imageModelSelect.value;
+      applyModelProvider('image', els.imageModelSelect.value);
+      saveSettings();
+    });
+    els.videoModelSelect.addEventListener('change', () => {
+      settings.mediaModels.video = els.videoModelSelect.value;
+      applyModelProvider('video', els.videoModelSelect.value);
+      saveSettings();
+    });
+  }
   saveSettings();
 }
 
@@ -6241,6 +6408,8 @@ function openSettings() {
   els.cfTokenInput.value = settings.mediaCredentials?.cloudflareToken || '';
   els.hfTokenInput.value = settings.mediaCredentials?.hfToken || '';
   if (els.geminiTokenInput) els.geminiTokenInput.value = settings.mediaCredentials?.geminiToken || '';
+  if (els.agnesKeyInput) els.agnesKeyInput.value = settings.mediaCredentials?.agnesKey || '';
+  if (els.nvidiaTokenInput) els.nvidiaTokenInput.value = settings.mediaCredentials?.nvidiaToken || '';
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, settings.mediaModels.video, MEDIA_FALLBACK.video);
   els.videoRatioSelect.value = settings.videoRatio || '16:9';
@@ -6390,11 +6559,15 @@ async function loadModels() {
 }
 
 function apiHeaders() {
+  const creds = settings.mediaCredentials || {};
   return {
     'content-type': 'application/json',
     'x-api-key': settings.apiKey || '',
     'x-provider': settings.provider || 'nvidia',
     'x-upstream-base': settings.baseUrl || PROVIDERS.nvidia.base,
+    // Agnes / NVIDIA keys browser se server ko har request me jaati hain.
+    'x-agnes-key': String(creds.agnesKey || ''),
+    'x-nvidia-key': String(creds.nvidiaToken || ''),
   };
 }
 
@@ -7299,7 +7472,10 @@ for (const [input, field] of [
   [els.cfTokenInput, 'cloudflareToken'],
   [els.hfTokenInput, 'hfToken'],
   [els.geminiTokenInput, 'geminiToken'],
+  [els.agnesKeyInput, 'agnesKey'],
+  [els.nvidiaTokenInput, 'nvidiaToken'],
 ]) {
+  if (!input) continue;
   input.addEventListener('input', () => {
     settings.mediaCredentials[field] = input.value.trim();
     saveSettings();
@@ -7438,6 +7614,8 @@ els.saveSettings.addEventListener('click', async () => {
     cloudflareToken: els.cfTokenInput.value.trim(),
     hfToken: els.hfTokenInput.value.trim(),
     geminiToken: els.geminiTokenInput?.value.trim() || '',
+    agnesKey: els.agnesKeyInput?.value.trim() || '',
+    nvidiaToken: els.nvidiaTokenInput?.value.trim() || '',
   };
   syncActiveKey();
   settings.mediaModels.image = els.imageModelSelect.value || DEFAULT_SETTINGS.mediaModels.image;
@@ -7532,6 +7710,25 @@ window.addEventListener('resize', () => {
 
 /* ---------------------------------- boot ---------------------------------- */
 
+// Server ne login fail/error bheja to app page ke andar message dikhao
+// (raw JSON screen nahi) aur URL saaf kar do.
+function handleAuthErrorParam() {
+  const params = new URLSearchParams(location.search || '');
+  const error = params.get('auth_error');
+  if (!error) return;
+  const messages = {
+    google_not_configured: 'Google login configure nahi hai (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET chahiye).',
+    google_no_code: 'Google ne login code nahi diya — dobara sign in karein.',
+    google_state_mismatch: 'Login state mismatch — dobara sign in karein.',
+    google_failed: 'Google login fail ho gaya — dobara try karein.',
+  };
+  const message = messages[error] || 'Google login me problem aayi — dobara try karein.';
+  params.delete('auth_error');
+  const query = params.toString();
+  history.replaceState({}, '', `${location.pathname}${query ? `?${query}` : ''}`);
+  showAuthBanner(message, error === 'google_not_configured' ? googleSetupGuide() : '');
+}
+
 function boot() {
   settings = { ...DEFAULT_SETTINGS, ...settings };
   loadPuter().catch(() => {});
@@ -7542,6 +7739,7 @@ function boot() {
   syncFfmpegOperationFields();
   loadFolders();
   loadAuthSession().catch(() => {});
+  handleAuthErrorParam();
   resumeImagineJobs();
   loadConfig().then(() => {
     syncMediaCredentials();
