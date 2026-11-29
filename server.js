@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import tls from 'node:tls';
@@ -116,7 +117,14 @@ let geminiToken = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '
 let agnesApiKey = (process.env.AGNES_API_KEY || '').trim();
 // NVIDIA NIM — free trial credits wale hosted image (FLUX) + video (Cosmos 3 Nano) endpoints.
 // Chat bhi isi nvapi key se chalta hai — alag key chahiye to NVIDIA_NIM_API_KEY use karo.
+// NVIDIA_VIDEO_API_KEY = alag key (video models unlock karne ke liye portal se).
 let nvidiaApiKey = (process.env.NVIDIA_NIM_API_KEY || process.env.NVIDIA_API_KEY || '').trim();
+const nvidiaExtraKeys = [
+  (process.env.NVIDIA_VIDEO_API_KEY || '').trim(),
+  (process.env.NVIDIA_NIM_API_KEY || '').trim(),
+].filter(Boolean);
+// Runtime me pata chala ki kaunsa model kis key par khula hai (dropdown ka 🔒/works yahi se aata hai).
+const nvidiaModelStatus = new Map();
 const AGNES_BASE = 'https://apihub.agnes-ai.com';
 const AGNES_IMAGE_MODELS = ['agnes-image-2.5-flash', 'agnes-image-2.1-flash', 'agnes-image-2.0-flash'];
 const AGNES_VIDEO_MODELS = ['agnes-video-v2.5', 'agnes-video-v2.0'];
@@ -125,6 +133,12 @@ const AGNES_VIDEO_MODELS = ['agnes-video-v2.5', 'agnes-video-v2.0'];
 //   'works'    → image/video actually banti hai
 //   'slow'     → route live hai par 4+ min lagta hai
 //   'locked'   → build.nvidia.com se "Get API Key" dabane par hi khulta hai (abhi 404)
+// Poora NVIDIA NIM image/video catalog (build.nvidia.com ke live list se) —
+// sirf wahi jinke hosted free endpoint hai. Paid/credit-only models list me nahi.
+// "status" = live test result (2026-11-29, real nvapi keys se verify kiya):
+//   'works'    → image/video actually banti hai
+//   'slow'     → route live hai par 4+ min lagta hai
+//   'locked'   → build.nvidia.com se "Get API Key" dabane par hi khulta hai (404)
 const NVIDIA_NIM_IMAGE_MODELS = [
   {
     id: 'black-forest-labs/flux.1-schnell',
@@ -154,6 +168,15 @@ const NVIDIA_NIM_IMAGE_MODELS = [
     cfgScale: 1,
   },
   {
+    id: 'black-forest-labs/flux.1-kontext-dev',
+    title: 'FLUX.1 Kontext Dev',
+    note: 'NVIDIA NIM · free · image edit · last image/attach se kaam karta hai',
+    status: 'works',
+    kind: 'flux-kontext',
+    steps: 30,
+    cfgScale: 3.5,
+  },
+  {
     id: 'black-forest-labs/flux.1-dev',
     title: 'FLUX.1 Dev',
     note: 'NVIDIA NIM · free · slow (4+ min) · route live',
@@ -173,6 +196,24 @@ const NVIDIA_NIM_IMAGE_MODELS = [
     id: 'qwen/qwen-image',
     title: 'Qwen-Image',
     note: 'NVIDIA NIM · text-in-image · key me enable karo',
+    status: 'locked',
+    kind: 'flux-generic',
+    steps: 30,
+    cfgScale: 4,
+  },
+  {
+    id: 'qwen/qwen-image-edit',
+    title: 'Qwen-Image-Edit',
+    note: 'NVIDIA NIM · image edit · key me enable karo',
+    status: 'locked',
+    kind: 'flux-generic',
+    steps: 30,
+    cfgScale: 4,
+  },
+  {
+    id: 'nvidia/qwen-image-edit-nvpcb-ovsl2sl',
+    title: 'Qwen-Image-Edit (PCB style)',
+    note: 'NVIDIA NIM · PCB inspection style · key me enable karo',
     status: 'locked',
     kind: 'flux-generic',
     steps: 30,
@@ -913,6 +954,8 @@ async function handleImagine(req, res, url) {
   const finalPrompt = `${prompt}${style}`;
   const multi = url.searchParams.get('multi') === '1';
   const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count') || 1)));
+  // Image-edit models (FLUX.1 Kontext) ke liye source image (workspace URL).
+  const sourceUrl = (url.searchParams.get('source') || '').trim().slice(0, 300);
   // Settings me diya Agnes/NVIDIA key header se aati hai.
   const keys = providerKeysFrom(req);
 
@@ -935,11 +978,22 @@ async function handleImagine(req, res, url) {
       model,
       ratio,
       count,
+      sourceUrl,
       ...keys,
     });
     if (multi) {
+      // Images disk par bhi save hote hain → frontend chhota URL store kare (localStorage bachega).
+      const urls = [];
+      for (const item of images) {
+        try {
+          urls.push(await saveChatMedia(item, 'image'));
+        } catch {
+          urls.push('');
+        }
+      }
       return sendJson(res, 200, {
         images: images.map((item) => `data:${imageContentType(item)};base64,${item.toString('base64')}`),
+        urls,
         provider: usedProvider,
         count: images.length,
       });
@@ -1113,10 +1167,63 @@ async function handleMediaKey(req, res) {
 }
 
 async function handleMediaModels(req, res) {
+  // Status runtime me update hota hai — jo model kisi key par khul gaya, wo 'works' dikhe.
+  const withStatus = (list) => list.map((item) => (
+    item.provider === 'nvidia' && nvidiaModelStatus.has(item.id)
+      ? { ...item, status: nvidiaModelStatus.get(item.id) }
+      : item
+  ));
   return sendJson(res, 200, {
-    ...MEDIA_MODEL_CATALOG,
+    image: withStatus(MEDIA_MODEL_CATALOG.image),
+    video: withStatus(MEDIA_MODEL_CATALOG.video),
     source: 'local',
   });
+}
+
+/* ------------------- chat media (browser storage bachane ke liye) ------------- */
+// Generated image ko disk par save karke chhota URL deta hai — chat localStorage me
+// base64 (data:) se bhari nahi hoti, isliye "Storage is full" error nahi aata.
+async function saveChatMedia(bytes, kind = 'image') {
+  const ext = kind === 'video' ? 'mp4' : imageContentType(bytes) === 'image/png' ? 'png'
+    : imageContentType(bytes) === 'image/webp' ? 'webp' : 'jpg';
+  const directory = path.join(WORKSPACE, 'chat-media');
+  await mkdir(directory, { recursive: true });
+  const name = `${kind}-${Date.now()}-${randomBytes(3).toString('hex')}.${ext}`;
+  await writeFile(path.join(directory, name), bytes);
+  return `/workspace/chat-media/${name}`;
+}
+
+// POST /api/media-save — browser bheje (base64 ya raw bytes) → server file → URL.
+async function handleMediaSave(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
+  try {
+    const raw = await readBody(req, 24 * 1024 * 1024);
+    const type = String(req.headers['content-type'] || '');
+    let bytes = null;
+    let kind = 'image';
+    if (type.includes('application/json')) {
+      let payload = {};
+      try { payload = JSON.parse(raw || '{}'); } catch { payload = {}; }
+      kind = payload.kind === 'video' ? 'video' : 'image';
+      const dataUrl = String(payload.dataUrl || '');
+      const match = /^data:([^;]+);base64,(.+)$/s.exec(dataUrl);
+      if (match) {
+        bytes = Buffer.from(match[2], 'base64');
+      } else if (payload.url && String(payload.url).startsWith('/workspace/')) {
+        return sendJson(res, 200, { ok: true, url: payload.url });
+      }
+    } else {
+      bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+    }
+    if (!bytes || bytes.length < 32) return sendJson(res, 400, { error: 'Image bytes missing.' });
+    if (kind === 'image' && !validImageBytes(bytes)) {
+      return sendJson(res, 400, { error: 'Invalid image bytes.' });
+    }
+    const url = await saveChatMedia(bytes, kind);
+    return sendJson(res, 200, { ok: true, url, bytes: bytes.length });
+  } catch (err) {
+    return sendJson(res, 500, { error: err.message || 'Media save failed.' });
+  }
 }
 
 /* ------------------------------- media jobs -------------------------------- */
@@ -1303,54 +1410,70 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions) {
   const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
   const secondsPerScene = Math.max(5, Math.round(duration / count));
   const targetWords = Math.max(35, Math.min(120, Math.round(secondsPerScene * 2.4)));
-  const system = [
-    'You are a master short-film screenwriter and narrator.',
-    `Write an original cinematic story for a ${duration}-second video, split into exactly ${count} scenes.`,
-    'Return ONLY a JSON array of exactly N strings, one spoken narration line per scene.',
-    `Each line must be about ${targetWords} words so natural speech fills its ${secondsPerScene}-second scene without speeding up or slowing down. Vivid, natural to speak, emotionally engaging, with hook, buildup, turn and payoff.`,
-    'If the user named main characters, describe them with exactly the same appearance words in every line where they appear.',
-    'Write in the same language/style as the user idea. Never copy the prompt word-for-word and never add headings, numbers or stage directions.',
-  ].join('\n');
-  const response = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      temperature: 0.9,
-      max_tokens: Math.min(8000, Math.max(1200, count * 160)),
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: `User idea: ${prompt}\n\nGenerate the ${count} narration lines now.` },
-      ],
-    }),
-    signal: AbortSignal.timeout(180_000),
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`Story model failed (${response.status}): ${detail.slice(0, 180)}`);
+
+  // Lambi video (1–20 min) me ek bada JSON array model se nahi aata —
+  // script 20-20 scenes ke chunks me banti hai, continuity ke saath.
+  const chunkSize = 20;
+  const lines = [];
+  for (let start = 0; start < count; start += chunkSize) {
+    const size = Math.min(chunkSize, count - start);
+    const system = [
+      'You are a master short-film screenwriter and narrator.',
+      `Write an original cinematic story for a ${duration}-second video, split into exactly ${count} scenes.`,
+      `You are writing scenes ${start + 1} to ${start + size} of ${count}. Return ONLY a JSON array of exactly ${size} strings, one spoken narration line per scene.`,
+      `Each line must be about ${targetWords} words so natural speech fills its ${secondsPerScene}-second scene without speeding up or slowing down. Vivid, natural to speak, emotionally engaging, with hook, buildup, turn and payoff.`,
+      'If the user named main characters, describe them with exactly the same appearance words in every line where they appear.',
+      'Write in the same language/style as the user idea. Never copy the prompt word-for-word and never add headings, numbers or stage directions.',
+      lines.length ? 'Continue the same characters and plot from the previous scenes. Do not repeat them.' : 'This is the opening of the story.',
+    ].join('\n');
+    const user = [
+      `User idea: ${prompt}`,
+      lines.length ? `So far (do not repeat):\n${lines.slice(-4).join('\n')}` : '',
+      `Generate the ${size} narration lines for scenes ${start + 1} to ${start + size} now.`,
+    ].filter(Boolean).join('\n\n');
+    const response = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        temperature: 0.9,
+        max_tokens: Math.min(8000, Math.max(1200, size * 160)),
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+      }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`Story model failed (${response.status}): ${detail.slice(0, 180)}`);
+    }
+    const payload = await response.json();
+    const content = payload?.choices?.[0]?.message?.content;
+    const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
+    let chunkLines = [];
+    const arrayStart = raw.indexOf('[');
+    const arrayEnd = raw.lastIndexOf(']');
+    if (arrayStart !== -1 && arrayEnd > arrayStart) {
+      try {
+        const parsed = JSON.parse(raw.slice(arrayStart, arrayEnd + 1));
+        if (Array.isArray(parsed)) {
+          chunkLines = parsed.map((item) => String(typeof item === 'string' ? item : item?.text || item?.line || '').trim()).filter(Boolean);
+        }
+      } catch { /* try plain lines below */ }
+    }
+    if (!chunkLines.length) {
+      chunkLines = raw.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+    }
+    lines.push(...chunkLines.slice(0, size).map((line) => String(line).replace(/\s+/g, ' ').trim()));
   }
-  const payload = await response.json();
-  const content = payload?.choices?.[0]?.message?.content;
-  const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
-  let lines = [];
-  const start = raw.indexOf('[');
-  const end = raw.lastIndexOf(']');
-  if (start !== -1 && end > start) {
-    try {
-      const parsed = JSON.parse(raw.slice(start, end + 1));
-      if (Array.isArray(parsed)) {
-        lines = parsed.map((item) => String(typeof item === 'string' ? item : item?.text || item?.line || '').trim()).filter(Boolean);
-      }
-    } catch { /* try plain lines below */ }
-  }
-  if (!lines.length) {
-    lines = raw.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim()).filter(Boolean);
-  }
-  lines = lines.slice(0, count).map((line) => String(line).replace(/\s+/g, ' ').trim());
+
+  lines.length = Math.min(lines.length, count);
   while (lines.length < count) {
     lines.push(String(baseCaptions[lines.length] || prompt || `Scene ${lines.length + 1}`).replace(/\s+/g, ' ').trim());
   }
@@ -1376,65 +1499,76 @@ async function generateImagePromptsWithModel(job, captions, creds) {
   const count = lines.length;
   const story = lines.map((line, index) => `Scene ${index + 1}: ${line}`).join('\n');
   const knownBible = String(job.characterBible || '').trim();
-  const system = [
-    'You are a film storyboard artist. Read the complete story below carefully before writing anything.',
-    `Create exactly ${count} image prompts, one per scene, in the same order as the story.`,
-    'Return ONLY valid JSON in this shape: {"characterBible":"...","imagePrompts":["..."]}.',
-    'characterBible: one English paragraph describing the recurring main characters with exact age, face, hair, clothes and body proportions. State that they must look identical in every image and must never change age.',
-    'Each image prompt: 35-60 English words, cinematic composition, exact setting/action/emotion of that scene, one coherent illustration, no collage, no split panels, no text, no watermark.',
-    'Every prompt that shows a recurring character must repeat the same identity words from characterBible.',
-    'Do not add, skip, reorder or merge scenes. One story line equals one image.',
-  ].join('\n');
-  const user = [
-    knownBible ? `Existing character lock: ${knownBible}` : '',
-    `User idea: ${String(job.prompt || '').slice(0, 4000)}`,
-    `FULL STORY (${count} scenes):\n${story}`,
-    `Return exactly ${count} image prompts now.`,
-  ].filter(Boolean).join('\n\n');
-  const response = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      temperature: 0.35,
-      max_tokens: Math.min(8000, Math.max(1200, count * 140)),
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
-    signal: AbortSignal.timeout(180_000),
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`Image-prompt model failed (${response.status}): ${detail.slice(0, 180)}`);
-  }
-  const payload = await response.json();
-  const content = payload?.choices?.[0]?.message?.content;
-  const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
-  let parsed = null;
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start !== -1 && end > start) {
-    try { parsed = JSON.parse(raw.slice(start, end + 1)); } catch { parsed = null; }
-  }
-  if (!parsed) {
-    const arrayStart = raw.indexOf('[');
-    const arrayEnd = raw.lastIndexOf(']');
-    if (arrayStart !== -1 && arrayEnd > arrayStart) {
-      try { parsed = { imagePrompts: JSON.parse(raw.slice(arrayStart, arrayEnd + 1)) }; } catch { parsed = null; }
+  // Lambi story me prompt list bhi chunks me (20 scenes per call) — model ka output limit safe rehta hai.
+  const chunkSize = 20;
+  const prompts = [];
+  let characterBible = knownBible;
+  for (let start = 0; start < count; start += chunkSize) {
+    const size = Math.min(chunkSize, count - start);
+    const system = [
+      'You are a film storyboard artist. Read the complete story below carefully before writing anything.',
+      `Create exactly ${size} image prompts for scenes ${start + 1} to ${start + size} of ${count}, one per scene, in the same order as the story.`,
+      'Return ONLY valid JSON in this shape: {"characterBible":"...","imagePrompts":["..."]}.',
+      'characterBible: one English paragraph describing the recurring main characters with exact age, face, hair, clothes and body proportions. State that they must look identical in every image and must never change age.',
+      'Each image prompt: 35-60 English words, cinematic composition, exact setting/action/emotion of that scene, one coherent illustration, no collage, no split panels, no text, no watermark.',
+      'Every prompt that shows a recurring character must repeat the same identity words from characterBible.',
+      'Do not add, skip, reorder or merge scenes. One story line equals one image.',
+    ].join('\n');
+    const user = [
+      knownBible ? `Existing character lock: ${knownBible}` : '',
+      characterBible ? `Character lock to reuse exactly: ${characterBible}` : '',
+      `User idea: ${String(job.prompt || '').slice(0, 4000)}`,
+      `STORY (scenes ${start + 1} to ${start + size} of ${count}):\n${lines.slice(start, start + size).map((line, index) => `Scene ${start + index + 1}: ${line}`).join('\n')}`,
+      `Return exactly ${size} image prompts now.`,
+    ].filter(Boolean).join('\n\n');
+    const response = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        temperature: 0.35,
+        max_tokens: Math.min(8000, Math.max(1200, size * 140)),
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+      }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`Image-prompt model failed (${response.status}): ${detail.slice(0, 180)}`);
     }
+    const payload = await response.json();
+    const content = payload?.choices?.[0]?.message?.content;
+    const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
+    let parsed = null;
+    const objStart = raw.indexOf('{');
+    const objEnd = raw.lastIndexOf('}');
+    if (objStart !== -1 && objEnd > objStart) {
+      try { parsed = JSON.parse(raw.slice(objStart, objEnd + 1)); } catch { parsed = null; }
+    }
+    if (!parsed) {
+      const arrayStart = raw.indexOf('[');
+      const arrayEnd = raw.lastIndexOf(']');
+      if (arrayStart !== -1 && arrayEnd > arrayStart) {
+        try { parsed = { imagePrompts: JSON.parse(raw.slice(arrayStart, arrayEnd + 1)) }; } catch { parsed = null; }
+      }
+    }
+    const rawPrompts = parsed?.imagePrompts || parsed?.prompts || parsed?.images || [];
+    const chunkPrompts = Array.isArray(rawPrompts)
+      ? rawPrompts.map((item) => String(typeof item === 'string' ? item : item?.prompt || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      : [];
+    if (!chunkPrompts.length) throw new Error('Model ne image prompts nahi diye.');
+    if (!characterBible && parsed?.characterBible) {
+      characterBible = String(parsed.characterBible).replace(/\s+/g, ' ').trim().slice(0, 800);
+    }
+    prompts.push(...chunkPrompts.slice(0, size));
   }
-  const rawPrompts = parsed?.imagePrompts || parsed?.prompts || parsed?.images || [];
-  const prompts = Array.isArray(rawPrompts)
-    ? rawPrompts.map((item) => String(typeof item === 'string' ? item : item?.prompt || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
-    : [];
-  if (!prompts.length) throw new Error('Model ne image prompts nahi diye.');
-  const characterBible = String(parsed?.characterBible || knownBible || '').replace(/\s+/g, ' ').trim().slice(0, 800);
   const filled = Array.from({ length: count }, (_, index) => prompts[index] || fallbackImagePrompts(job, [lines[index]])[0])
     .map((prompt) => withCharacterBible(prompt, characterBible));
   return { characterBible, imagePrompts: filled };
@@ -1563,7 +1697,7 @@ function withVisualBeatLock(job, beat) {
 }
 
 function buildVisualBeats(job, captions, lineImages) {
-  const target = Math.min(900, Math.max(5, Number(job.durationSeconds) || captions.length * 30));
+  const target = Math.min(1200, Math.max(5, Number(job.durationSeconds) || captions.length * 30));
   const starts = Array.isArray(job.storyboardStarts) && job.storyboardStarts.length === captions.length
     ? job.storyboardStarts
     : captions.map((_, index) => (index * target) / captions.length);
@@ -1859,24 +1993,33 @@ function jobProviderKeys(job) {
 }
 
 // Key sources: request options → media job map → Settings/env global.
-function agnesKey(options = {}) {
+// Galat key (401/403) par agla candidate try hota hai — isliye ek hi key par depend nahi.
+function nvidiaKeyCandidates(options = {}) {
   const fromJob = jobProviderKeys(options?.job);
-  const candidates = [options?.agnesKey, fromJob.agnesKey, agnesApiKey];
-  for (const item of candidates) {
-    const key = String(item || '').trim();
-    if (key) return key;
-  }
-  return '';
+  return [...new Set([
+    String(options?.nvidiaKey || '').trim(),
+    String(fromJob.nvidiaKey || '').trim(),
+    String(nvidiaApiKey || '').trim(),
+    ...nvidiaExtraKeys,
+  ].filter(Boolean))];
+}
+
+function agnesKeyCandidates(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  return [...new Set([
+    String(options?.agnesKey || '').trim(),
+    String(fromJob.agnesKey || '').trim(),
+    String(agnesApiKey || '').trim(),
+  ].filter(Boolean))];
+}
+
+// Key sources: request options → media job map → Settings/env global.
+function agnesKey(options = {}) {
+  return agnesKeyCandidates(options)[0] || '';
 }
 
 function nvidiaKey(options = {}) {
-  const fromJob = jobProviderKeys(options?.job);
-  const candidates = [options?.nvidiaKey, fromJob.nvidiaKey, nvidiaApiKey];
-  for (const item of candidates) {
-    const key = String(item || '').trim();
-    if (key) return key;
-  }
-  return '';
+  return nvidiaKeyCandidates(options)[0] || '';
 }
 
 function agnesErrorMessage(data, status) {
@@ -1892,10 +2035,25 @@ function agnesErrorMessage(data, status) {
 
 // Agnes image: POST /v1/images/generations → data[0].url ya b64_json.
 async function generateAgnesImages(prompt, count = 1, options = {}) {
-  const key = agnesKey(options);
-  if (!key) {
-    throw new Error('Agnes.ai API key set nahi hai — Settings me "Agnes AI API key" daalo (ya Custom provider base URL agnes-ai.com rakho).');
+  const candidates = agnesKeyCandidates(options);
+  if (!candidates.length) {
+    throw new Error('Agnes.ai API key set nahi hai — Settings me "Agnes AI API key" daalo (ya AGNES_API_KEY env).');
   }
+  let lastError = null;
+  // Pehli key 401/403 de to agli key try karo (galat/demo key se images na rukein).
+  for (const key of candidates) {
+    try {
+      return await generateAgnesImagesWithKey(prompt, count, key, options);
+    } catch (err) {
+      lastError = err;
+      if (err?.novaAuthFail) continue;
+      throw err;
+    }
+  }
+  throw lastError || new Error('Agnes.ai ne image nahi di.');
+}
+
+async function generateAgnesImagesWithKey(prompt, count, key, options = {}) {
   const requested = String(options.model || '').trim();
   const model = AGNES_IMAGE_MODELS.includes(requested) ? requested : 'agnes-image-2.5-flash';
   const ratio = options.ratio === '9:16' ? '9:16' : options.ratio === '1:1' ? '1:1' : '16:9';
@@ -1923,6 +2081,10 @@ async function generateAgnesImages(prompt, count = 1, options = {}) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       lastError = new Error(agnesErrorMessage(data, response.status));
+      if (response.status === 401 || response.status === 403) {
+        lastError.novaAuthFail = true;
+        throw lastError;
+      }
       if (response.status === 429 || response.status >= 500) {
         await sleep(1500);
         continue;
@@ -1958,10 +2120,24 @@ async function generateAgnesImages(prompt, count = 1, options = {}) {
 
 // Agnes video: async task — POST /v1/videos → video_id → GET /agnesapi?video_id=...
 async function generateAgnesVideo(prompt, options = {}) {
-  const key = agnesKey(options);
-  if (!key) {
+  const candidates = agnesKeyCandidates(options);
+  if (!candidates.length) {
     throw new Error('Agnes.ai API key set nahi hai — Settings me "Agnes AI API key" daalo.');
   }
+  let lastError = null;
+  for (const key of candidates) {
+    try {
+      return await generateAgnesVideoWithKey(prompt, key, options);
+    } catch (err) {
+      lastError = err;
+      if (err?.novaAuthFail) continue;
+      throw err;
+    }
+  }
+  throw lastError || new Error('Agnes.ai ne video nahi di.');
+}
+
+async function generateAgnesVideoWithKey(prompt, key, options = {}) {
   const requested = String(options.model || '').trim();
   const model = AGNES_VIDEO_MODELS.includes(requested) ? requested : 'agnes-video-v2.5';
   const seconds = Math.min(10, Math.max(1, Math.round(Number(options.duration) || 5)));
@@ -2022,10 +2198,25 @@ async function generateAgnesVideo(prompt, options = {}) {
 const NVIDIA_NIM_IMAGE_MODEL_MAP = new Map(NVIDIA_NIM_IMAGE_MODELS.map((item) => [item.id, item]));
 
 async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) {
-  const key = nvidiaKey(options);
-  if (!key) {
+  const candidates = nvidiaKeyCandidates(options);
+  if (!candidates.length) {
     throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo (ya NVIDIA_API_KEY env).');
   }
+  let lastError = null;
+  // Pehli key 401/403 de to agli key try karo (galat/demo key se images na rukein).
+  for (const key of candidates) {
+    try {
+      return await generateNvidiaImageWithKey(prompt, model, ratio, key, options);
+    } catch (err) {
+      lastError = err;
+      if (err?.novaAuthFail || err?.novaTryNextKey) continue;
+      throw err;
+    }
+  }
+  throw lastError || new Error('NVIDIA NIM ne image nahi di.');
+}
+
+async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {}) {
   const requested = String(model || '').trim();
   const modelId = requested.includes('/')
     ? requested
@@ -2039,21 +2230,25 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
       `NVIDIA NIM image model unknown: ${modelId}. Free models: ${NVIDIA_NIM_IMAGE_MODELS.map((item) => item.id).join(', ')}`,
     );
   }
-  if (spec.status === 'locked') {
-    throw new Error(
-      `NVIDIA "${spec.title}" is key me locked hai (404). build.nvidia.com → ${spec.id} kholo → "Get API Key" dabao, `
-      + 'phir wahi key app me daalo — tab ye model khul jayega.',
-    );
-  }
+  // Catalog me 'locked' likha hai par asli test request se pata chalta hai — koi key open kar sakti hai.
   const [width, height] = ratio === '9:16' ? [768, 1344] : ratio === '1:1' ? [1024, 1024] : [1344, 768];
-  const body = {
+  let body = {
     prompt: String(prompt || '').slice(0, 4000),
     width,
     height,
     steps: spec.steps || 4,
   };
   // Har NIM image model ka apna request shape hai (live se verify kiya).
-  if (spec.kind === 'flux-klein3') {
+  if (spec.kind === 'flux-kontext') {
+    // Image-edit model — source image chahiye (attach / last chat image / auto base image).
+    body = {
+      prompt: String(prompt || '').slice(0, 4000),
+      image: await resolveNvidiaEditImage(prompt, ratio, options, key),
+      aspect_ratio: ratio === '9:16' ? '9:16' : ratio === '1:1' ? '1:1' : '16:9',
+      cfg_scale: spec.cfgScale || 3.5,
+      steps: spec.steps || 30,
+    };
+  } else if (spec.kind === 'flux-klein3') {
     body.cfg_scale = 3.5;
     body.samples = 1;
   } else if (spec.kind === 'flux-klein2') {
@@ -2070,25 +2265,25 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
     body.seed = 42;
   }
   const timeout = spec.status === 'slow' ? 9 * 60_000 : 180_000;
-  const response = await fetch(`https://ai.api.nvidia.com/v1/genai/${modelId}`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${key}`,
-      'content-type': 'application/json',
-      accept: 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeout),
-  });
+  const response = await nvidiaPost(`/v1/genai/${modelId}`, body, key, timeout);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = Array.isArray(data?.detail)
       ? data.detail.map((item) => `${item?.loc?.slice(1).join('.') || ''} ${item?.msg || ''}`.trim()).join('; ')
       : data?.detail || data?.message || data?.error || '';
+    if (response.status === 401 || response.status === 403) {
+      const err = new Error(`NVIDIA NIM key galat/expired hai (${response.status})${detail ? `: ${String(detail).slice(0, 160)}` : ''}`);
+      err.novaAuthFail = true;
+      throw err;
+    }
     if (response.status === 404) {
-      throw new Error(
-        `NVIDIA "${spec.title}" is key me locked hai (404). build.nvidia.com → ${spec.id} → "Get API Key" dabao.`,
+      nvidiaModelStatus.set(modelId, 'locked');
+      const err = new Error(
+        `NVIDIA "${spec.title}" is key me locked hai (404) — koi bhi available key par ye model open nahi hai. `
+        + `build.nvidia.com → ${spec.id} → "Get API Key" dabao (naya key mile to .env me NVIDIA_VIDEO_API_KEY=... ya Settings me NVIDIA NIM API key me daalo).`,
       );
+      err.novaTryNextKey = true;
+      throw err;
     }
     throw new Error(`NVIDIA NIM image error (${response.status})${detail ? `: ${String(detail).slice(0, 220)}` : ''}`);
   }
@@ -2100,7 +2295,101 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
   }
   const bytes = Buffer.from(String(base64), 'base64');
   if (!validImageBytes(bytes)) throw new Error('NVIDIA NIM image bytes invalid aaye.');
+  nvidiaModelStatus.set(modelId, 'works');
   return [bytes];
+}
+
+// NVIDIA NIM POST — node:https (keepAlive off) se, kyunki undici ka pooled socket
+// NVIDIA ke saath half-close ho jata tha → har doosra request hang (timeout).
+// Response shape fetch jaisa hi rakha hai: { ok, status, json() }.
+async function nvidiaPost(pathname, body, key, timeout = 180_000) {
+  const payload = JSON.stringify(body);
+  const url = `https://ai.api.nvidia.com${pathname}`;
+  const agent = new https.Agent({ keepAlive: false });
+  const request = () => new Promise((resolve, reject) => {
+    const req = https.request(
+      url,
+      {
+        method: 'POST',
+        agent,
+        headers: {
+          authorization: `Bearer ${key}`,
+          'content-type': 'application/json',
+          accept: 'application/json',
+          'content-length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let data = {};
+          try { data = JSON.parse(text); } catch { data = { raw: text }; }
+          resolve({
+            ok: res.statusCode >= 200 && res.statusCode < 300,
+            status: res.statusCode,
+            headers: res.headers,
+            text: async () => text,
+            json: async () => data,
+          });
+        });
+      },
+    );
+    req.setTimeout(timeout, () => {
+      req.destroy(new Error('NVIDIA NIM request timeout ho gaya.'));
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await request();
+    } catch (err) {
+      lastError = err;
+      if (attempt === 0) {
+        await sleep(1200);
+        continue;
+      }
+    }
+  }
+  throw lastError || new Error('NVIDIA NIM request fail hui.');
+}
+
+// FLUX.1 Kontext (image-edit) ke liye source image: attach / last chat image /
+// workspace file — koi na mile to FLUX Schnell se base image bana ke usi par edit.
+async function resolveNvidiaEditImage(prompt, ratio, options = {}, key = '') {
+  const direct = String(options?.sourceImage || '').trim();
+  if (direct.startsWith('data:image/')) return direct;
+  const sourceUrl = String(options?.sourceUrl || '').trim().split('?')[0];
+  const sourceCandidates = [];
+  if (sourceUrl.startsWith('/workspace/')) {
+    sourceCandidates.push(path.resolve(WORKSPACE, sourceUrl.slice('/workspace/'.length).replace(/\\/g, '/')));
+  }
+  const sourcePath = String(options?.sourcePath || '').trim();
+  if (sourcePath) sourceCandidates.push(path.resolve(sourcePath));
+  const workspaceRoot = path.resolve(WORKSPACE);
+  for (const file of sourceCandidates) {
+    try {
+      if (!file.startsWith(workspaceRoot)) continue;
+      const bytes = await readFile(file);
+      if (validImageBytes(bytes)) {
+        return `data:${imageContentType(bytes)};base64,${bytes.toString('base64')}`;
+      }
+    } catch {
+      /* file nahi mili — base image bana lo */
+    }
+  }
+  const base = await generateNvidiaImageWithKey(
+    prompt,
+    'black-forest-labs/flux.1-schnell',
+    ratio,
+    key,
+    {},
+  );
+  return `data:${imageContentType(base[0])};base64,${base[0].toString('base64')}`;
 }
 
 // Cosmos 3 Nano — image (text2image) aur video (text2video) dono hosted endpoint.
@@ -2120,16 +2409,12 @@ async function generateCosmosAsset(prompt, mode, ratio = '16:9', options = {}) {
     body.num_frames = 25;
     body.fps = 24;
   }
-  const response = await fetch('https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano', {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${key}`,
-      'content-type': 'application/json',
-      accept: 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(mode === 'text2video' ? 15 * 60_000 : 6 * 60_000),
-  });
+  const response = await nvidiaPost(
+    '/v1/cosmos/nvidia/cosmos3-nano',
+    body,
+    key,
+    mode === 'text2video' ? 15 * 60_000 : 6 * 60_000,
+  );
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 404) {
@@ -2396,6 +2681,8 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
   if (!list.length) throw new Error('Image prompts nahi mile — pehle story likhna zaroori hai.');
   const pool = [];
   const usedHashes = new Set();
+  // FLUX.1 Kontext (image-edit) ke liye pichli scene ka saved image — source banega.
+  let lastSceneFile = null;
   const pickUnique = (images) => {
     for (const bytes of images || []) {
       if (!validImageBytes(bytes)) continue;
@@ -2407,6 +2694,10 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     return null;
   };
   const requestUnique = async (text, forceProvider = provider, beatIndex = null) => {
+    // FLUX.1 Kontext (image-edit) ko source image chahiye — pichli scene ka image do.
+    const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
+      ? { sourcePath: lastSceneFile }
+      : {};
     const result = forceProvider === 'auto'
       ? await generateImageSmart(text, {
         model: job.imageModel,
@@ -2414,11 +2705,13 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         job,
         beatIndex,
         beatTotal: list.length,
+        ...editSource,
       })
       : await fetchImageResult(text, job.imageModel, forceProvider, job.ratio, 1, {
         job,
         beatIndex,
         beatTotal: list.length,
+        ...editSource,
       });
     return pickUnique(result.images || []);
   };
@@ -2471,7 +2764,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           : provider === 'agnes'
             ? ['agnes']
             : provider === 'nvidia'
-              ? ['nvidia']
+              ? ['nvidia', 'cloudflare', 'huggingface', 'stock']
               : ['stock', 'auto'];
     let activeProvider = provider;
     // ChatGPT/Arena me retry limited — daily free credits waste nahi hone chahiye.
@@ -2511,6 +2804,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
       await writeFile(file, chosen);
     }
     const relative = file ? `media-jobs/${job.id}/${path.basename(file)}` : null;
+    if (file) lastSceneFile = file;
     pool.push(chosen);
     // Google login wale user ki images MongoDB me bhi save ho jayein.
     if (job.userId && novaStore) {
@@ -2642,8 +2936,10 @@ async function createMediaJob(payload = {}) {
     .reduce((sum, asset) => sum + (Number(asset.duration) || 0), 0);
   const storyboard = type === 'story' ? parseStoryboard(prompt) : null;
   const requestedDuration = Number(payload.durationSeconds) || 0;
+  // User ke text me likha duration ("15 मिनट", "10 minutes") — AI usi length ka video banaye.
+  const promptDuration = collectDurationSeconds(prompt);
   // Uploaded MP3 ki asli length hamesha match karegi. User di hui duration next priority.
-  const durationSeconds = Math.min(900, Math.max(15,
+  const durationSeconds = Math.min(1200, Math.max(15,
     storyAudioDuration > 0
       ? Math.round(storyAudioDuration)
       : audioDuration > 0
@@ -2652,7 +2948,9 @@ async function createMediaJob(payload = {}) {
           ? Math.round(requestedDuration)
           : sourceVideoDuration > 0
             ? Math.round(sourceVideoDuration)
-            : storyboard?.durationSeconds || 60,
+            : promptDuration > 0
+              ? Math.round(promptDuration)
+              : storyboard?.durationSeconds || 60,
   ));
   const rawRequestedScenes = Number(payload.sceneCount) || 0;
   // Purane settings me 6 scenes saved ho to 3/5 min ke video me ignore karo — auto count lagao.
@@ -3175,7 +3473,7 @@ async function runMediaJob(job) {
         step: `Aapki story audio mil gayi (${Math.round(job.durationSeconds)}s) — ${captions.length} scenes usi narration par ban rahe hain…`,
         progress: 66,
       });
-    } else if (job.type === 'story') {
+    } else if (job.type === 'story' || job.type === 'cartoon' || job.type === 'meme') {
       if (Array.isArray(job.storyboardLines) && job.storyboardLines.length >= 2) {
         captions = job.storyboardLines.slice(0, job.sceneCount);
         await updateMediaJob(job, { step: `Storyboard ke ${captions.length} scenes mil gaye — unhi par voice aur images…`, progress: 66 });
@@ -3231,6 +3529,16 @@ async function runMediaJob(job) {
         return list.map((prompt) => withCharacterBible(prompt, job.characterBible));
       });
       visualBeats = savedBeats.map((beat) => withVisualBeatLock(job, beat));
+    } else if (Array.isArray(job.imagePrompts) && job.imagePrompts.length >= captions.length) {
+      // Storyboard me har line ka apna image prompt pehle se hai — model ko dobara
+      // nahi poochhte (slow + character drift). Wahi prompts use hote hain.
+      lineImages = captions.map((line, index) => [
+        String(job.imagePrompts[index] || '').trim() || fallbackLineImagePrompts(job, line, null)[0],
+      ]);
+      await updateMediaJob(job, {
+        step: `Storyboard ke ${captions.length} scene prompts ready — characters locked…`,
+      });
+      visualBeats = buildVisualBeats(job, captions, lineImages);
     } else {
       try {
         const generated = await generateVisualBeatsWithModel(job, captions, creds);
@@ -3282,13 +3590,15 @@ async function runMediaJob(job) {
 
     // Story ke turant baad natural audio — timeline me images aur audio sath sath dikhte hain.
     let narrationPath = job.narrationPath ? resolveJobAudioPath(job.narrationPath) : null;
-    try { if (narrationPath) await access(narrationPath); else narrationPath = null; } catch { narrationPath = null; }
+    if (narrationPath && !(await fileUsable(narrationPath, 1024))) {
+      // Purani aadhi/0-byte voice file (crash ke baad) — hata do taaki dobara bane.
+      await rm(narrationPath, { force: true }).catch(() => {});
+      narrationPath = null;
+      await updateMediaJob(job, { narrationPath: null }).catch(() => {});
+    }
     if (!narrationPath && job.storyAudioPath) {
       const storyAudio = resolveJobAudioPath(job.storyAudioPath);
-      try {
-        if (storyAudio) await access(storyAudio);
-        narrationPath = storyAudio || null;
-      } catch { narrationPath = null; }
+      if (storyAudio && await fileUsable(storyAudio, 1024)) narrationPath = storyAudio;
       if (narrationPath) {
         await updateMediaJob(job, {
           narrationPath: job.storyAudioPath,
@@ -3299,7 +3609,11 @@ async function runMediaJob(job) {
       }
     }
     let ambientPath = job.ambientPath ? resolveJobAudioPath(job.ambientPath) : null;
-    try { if (ambientPath) await access(ambientPath); else ambientPath = null; } catch { ambientPath = null; }
+    if (ambientPath && !(await fileUsable(ambientPath, 1024))) {
+      await rm(ambientPath, { force: true }).catch(() => {});
+      ambientPath = null;
+      await updateMediaJob(job, { ambientPath: null }).catch(() => {});
+    }
 
     if (job.narration && (!audioPath || job.studio)) {
       if (narrationPath) {
@@ -3526,6 +3840,24 @@ async function runMediaJob(job) {
       }).catch(() => {});
       return;
     }
+    // Aadhi/corrupt voice ya ambient file ki wajah se FFmpeg fail hua to usse hata kar
+    // ek baar khud se dobara render karo — user ko "Resume" dabana na pade.
+    const failure = String(err?.message || err);
+    if (!job.__audioRetry && /invalid data|error opening input/i.test(failure)) {
+      job.__audioRetry = true;
+      const jobDir = path.join(WORKSPACE, 'media-jobs', job.id);
+      await rm(path.join(jobDir, 'narration.wav'), { force: true }).catch(() => {});
+      await rm(path.join(jobDir, 'ambient.wav'), { force: true }).catch(() => {});
+      await updateMediaJob(job, {
+        narrationPath: null,
+        ambientPath: null,
+        status: 'assets',
+        error: null,
+        step: 'Corrupt voice track hata diya — dobara se render kar rahe hain…',
+      }).catch(() => {});
+      setTimeout(() => { runMediaJob(job).catch(() => {}); }, 800);
+      return;
+    }
     await updateMediaJob(job, {
       status: 'error',
       error: String(err.message || err).slice(0, job.studio ? 4000 : 600),
@@ -3633,6 +3965,17 @@ const NODE_STATIC_SERVER = [
 
 async function fileExists(file) {
   try { await access(file); return true; } catch { return false; }
+}
+
+// Aadha likha / 0-byte file (crash ya cancel ke baad) ko "ready" na maano —
+// warna FFmpeg "Invalid data found" pe poora video fail kar deta hai.
+async function fileUsable(file, minBytes = 512) {
+  try {
+    const info = await stat(file);
+    return info.isFile() && info.size >= minBytes;
+  } catch {
+    return false;
+  }
 }
 
 async function packageScripts(dir) {
@@ -8571,7 +8914,7 @@ async function runTool(name, args, root = WORKSPACE) {
       const category = String(args.category || '').toLowerCase().trim();
       const promptText = String(args.prompt || '').trim();
       if (!promptText) return 'Error: video prompt required hai.';
-      const duration = Math.min(900, Math.max(15, Number(args.durationSeconds) || 60));
+      const duration = Math.min(1200, Math.max(15, Number(args.durationSeconds) || 60));
       const preset = VIDEO_STUDIO_PRESETS.find((item) => category.includes(item.id))
         || VIDEO_STUDIO_PRESETS.find((item) => category === 'cartoon' && item.id === 'cartoon')
         || VIDEO_STUDIO_PRESETS[0];
@@ -10314,7 +10657,7 @@ function tempoChain(factor) {
 async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, creds, directory) {
   const bin = await ffmpegExecutable('ffmpeg');
   if (!bin) throw new Error('FFmpeg unavailable.');
-  const target = Math.min(900, Math.max(5, Math.round(durationSeconds || 30)));
+  const target = Math.min(1200, Math.max(5, Math.round(durationSeconds || 30)));
   const inputs = [];
   const filters = [];
   const labels = [];
@@ -10369,7 +10712,7 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
 async function generateAmbientBed(outPath, durationSeconds, options = {}) {
   // Simple sine drone nahi — soft chord pad + arpeggio + shaker + scene-change sparkle FX.
   const rate = 24000;
-  const target = Math.min(900, Math.max(5, Math.round(durationSeconds || 30)));
+  const target = Math.min(1200, Math.max(5, Math.round(durationSeconds || 30)));
   const boundaries = Math.max(2, Number(options.boundaries) || Math.max(2, Math.round(target / 30)));
   const boundarySeconds = target / boundaries;
   const samples = target * rate;
@@ -10599,7 +10942,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     if (!source) continue;
     const absolute = path.resolve(WORKSPACE, String(source).replace(/\\/g, '/'));
     if (!pathInAllowedFolders(absolute)) throw new Error('Scene media allowed folder ke bahar hai.');
-    if (!(await fileExists(absolute))) missingScenes.push(path.basename(absolute));
+    if (!(await fileUsable(absolute, 512))) missingScenes.push(path.basename(absolute));
   }
   if (missingScenes.length) {
     const err = new Error(`Scene image missing (${missingScenes.join(', ')}) — images pehle complete karo.`);
@@ -10612,7 +10955,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const height = portrait ? 1280 : 720;
   const fps = 24;
   const count = scenes.length;
-  const target = Math.min(900, Math.max(5, Number(job.durationSeconds) || count * 5));
+  const target = Math.min(1200, Math.max(5, Number(job.durationSeconds) || count * 5));
   // Har visual beat apni narration line ke time par — scene durations equal nahi.
   const rawDurations = scenes.map((scene, index) => {
     const beat = Array.isArray(job.visualBeats) ? job.visualBeats[index] : null;
@@ -10652,16 +10995,18 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   }
 
   let audioIndex = count;
-  const audioPath = resolveJobAudioPath(job.audioPath);
+  // Sirf valid (non-empty) audio inputs hi ffmpeg ko do — 0-byte wav poora render fail kar deta tha.
+  const usableAudio = async (candidate) => (candidate && await fileUsable(candidate, 1024) ? candidate : null);
+  const audioPath = await usableAudio(resolveJobAudioPath(job.audioPath));
   const songIndex = audioPath ? audioIndex++ : null;
   if (audioPath) args.push('-i', audioPath);
-  const narrationPath = options.narration || null;
+  const narrationPath = await usableAudio(options.narration || null);
   const voiceIndex = narrationPath ? audioIndex++ : null;
   if (narrationPath) args.push('-i', narrationPath);
-  const ambientPath = options.ambient || null;
+  const ambientPath = await usableAudio(options.ambient || null);
   const ambientIndex = ambientPath ? audioIndex++ : null;
   if (ambientPath) args.push('-i', ambientPath);
-  const bgmPath = job.bgmPath ? resolveJobAudioPath(job.bgmPath) : null;
+  const bgmPath = await usableAudio(job.bgmPath ? resolveJobAudioPath(job.bgmPath) : null);
   const bgmIndex = bgmPath ? audioIndex++ : null;
   if (bgmPath) args.push('-stream_loop', '-1', '-i', bgmPath);
   const silenceIndex = songIndex === null && voiceIndex === null && ambientIndex === null && bgmIndex === null
@@ -11597,6 +11942,10 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/media-models') {
       return await handleMediaModels(req, res);
+    }
+
+    if (url.pathname === '/api/media-save') {
+      return await handleMediaSave(req, res);
     }
 
     if (req.method === 'GET' && url.pathname === '/api/video-studio/catalog') {

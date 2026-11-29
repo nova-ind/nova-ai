@@ -489,9 +489,50 @@ function readJson(key, fallback) {
 function writeJson(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
+    // Storage full — purani chats/attachments hatao aur dubara try karo.
+    if (key === CHATS_KEY && shrinkChatsForStorage(value)) {
+      try {
+        localStorage.setItem(key, JSON.stringify(value));
+        toast('Storage full tha — purani attachments hata di gayin');
+        return true;
+      } catch {
+        /* ab bhi nahi hua */
+      }
+    }
     toast('Storage is full — oldest attachments were not saved');
+    return false;
   }
+}
+
+// localStorage quota cross hone se pehle: sabse purani chats ke bhaari data URLs hatao,
+// phir zaroorat padne par sabse purani chats delete karo (naya data bachana hai).
+function shrinkChatsForStorage(list) {
+  const chatsToTrim = Array.isArray(list) ? list : chats;
+  // 1) Purani chats me se base64 image data hatao (file URLs safe rehte hain).
+  for (let index = 0; index < chatsToTrim.length - 2; index += 1) {
+    const chat = chatsToTrim[index];
+    for (const message of chat?.messages || []) {
+      if (message.kind === 'image' && Array.isArray(message.images)) {
+        message.images = message.images.filter((item) => !String(item).startsWith('data:'));
+        if (!message.images.length) message.images = [];
+        if (String(message.url || '').startsWith('data:')) message.url = message.images[0] || '';
+      }
+    }
+  }
+  // 2) Fir bhi na bane to sabse purani chat hatao.
+  let guard = 0;
+  while (chatsToTrim.length > 1 && guard < 200) {
+    try {
+      localStorage.setItem(CHATS_KEY, JSON.stringify(chatsToTrim));
+      return true;
+    } catch {
+      chatsToTrim.shift();
+      guard += 1;
+    }
+  }
+  return false;
 }
 
 for (const id of readJson(DELETED_JOBS_KEY, [])) cancelledJobs.add(String(id));
@@ -506,6 +547,49 @@ function rememberDeletedChat(chatId) {
   if (!chatId) return;
   deletedChatIds.add(String(chatId));
   writeJson(DELETED_CHATS_KEY, [...deletedChatIds].slice(-500));
+}
+
+// Purani chats me base64 (data:) images thi → unhe server me file bana kar URL se replace karo.
+// Isse localStorage halka hota hai aur "Storage is full" error dobara nahi aata.
+async function migrateStoredMedia() {
+  const pending = [];
+  for (const chat of chats) {
+    for (const message of chat?.messages || []) {
+      if (message.kind !== 'image') continue;
+      const images = Array.isArray(message.images) ? message.images : [];
+      for (const item of images) {
+        if (String(item || '').startsWith('data:')) pending.push({ message, item });
+      }
+      if (String(message.url || '').startsWith('data:')) pending.push({ message, urlOnly: true });
+    }
+  }
+  if (!pending.length) return;
+  let migrated = 0;
+  for (const entry of pending.slice(0, 30)) {
+    try {
+      const response = await fetch('/api/media-save', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ dataUrl: entry.urlOnly ? entry.message.url : entry.item, kind: 'image' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.url) continue;
+      if (entry.urlOnly) {
+        entry.message.url = data.url;
+      } else {
+        entry.message.images = (entry.message.images || []).map((item) => (item === entry.item ? data.url : item));
+        if (entry.message.url === entry.item) entry.message.url = data.url;
+      }
+      migrated += 1;
+    } catch {
+      /* server offline — agli baar try hoga */
+    }
+  }
+  if (migrated) {
+    saveChats();
+    renderMessages();
+    toast(`${migrated} image server me save ho gayi — storage halka`);
+  }
 }
 
 const saveChats = () => {
@@ -2664,8 +2748,10 @@ async function loadServerImages(chat, assistant, provider, imagineUrl) {
   if (!response.ok || !data?.images?.length) {
     throw new Error(data?.error || `Image generation failed (${response.status}).`);
   }
-  assistant.images = data.images;
-  assistant.url = data.images[0];
+  // Server ne file URL diya hai to wahi use karo (localStorage me base64 bhaari padti hai).
+  const urls = Array.isArray(data.urls) ? data.urls.filter(Boolean) : [];
+  assistant.images = urls.length ? urls : data.images;
+  assistant.url = assistant.images[0];
   assistant.provider = data.provider || provider;
   assistant.status = 'done';
   touch(chat);
@@ -2692,11 +2778,22 @@ async function generateImage(chat, prompt) {
   syncComposer();
 
   const isLocal = appIsLocal;
+  // Image-edit models (NVIDIA FLUX.1 Kontext) ke liye chat ka last image source banega.
+  const lastImageUrl = (() => {
+    for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
+      const message = chat.messages[index];
+      if (message.kind !== 'image') continue;
+      const url = Array.isArray(message.images) && message.images.length ? message.images[0] : message.url;
+      if (url && String(url).startsWith('/workspace/')) return String(url);
+    }
+    return '';
+  })();
   const imagineUrl = (p) =>
     `/api/imagine?prompt=${encodeURIComponent(prompt)}&seed=${seed}` +
     `&ratio=${encodeURIComponent(settings.imageRatio || '16:9')}` +
     `&model=${encodeURIComponent(settings.mediaModels.image || 'auto')}` +
-    `&provider=${encodeURIComponent(p)}`;
+    `&provider=${encodeURIComponent(p)}` +
+    (lastImageUrl ? `&source=${encodeURIComponent(lastImageUrl)}` : '');
 
   if (provider === 'puter') {
     try {
@@ -4508,6 +4605,20 @@ async function generateStudioImages() {
   }
 }
 
+// User ke text se video duration detect: "15 मिनट", "10 minutes", "90 seconds" → seconds (15..1200).
+function detectRequestedDuration(text) {
+  const raw = String(text || '');
+  if (!raw.trim()) return 0;
+  let total = 0;
+  const minutes = raw.match(/(\d+(?:\.\d+)?)\s*(?:मिनट|मिनटों|minute|minutes|min\b|mins\b)/i);
+  const seconds = raw.match(/(\d+(?:\.\d+)?)\s*(?:सेकंड|सेकेंड|second|seconds|sec\b|secs\b)/i);
+  if (minutes) total += Number(minutes[1]) * 60;
+  if (seconds) total += Number(seconds[1]);
+  if (!total) return 0;
+  // 1 se 20 minute tak — isse chhota/lamba clamp.
+  return Math.min(1200, Math.max(15, Math.round(total)));
+}
+
 function studioPayload() {
   const storyText = String(els.studioTtsText?.value || '').trim();
   const prompt = els.studioPrompt.value.trim() || storyText;
@@ -4530,7 +4641,8 @@ function studioPayload() {
       : /comedy|meme|funny/.test(category) ? 'meme'
         : /music|song|gaana/.test(category) ? 'song' : 'story',
     style: /cartoon|anime|comic/.test(category) ? 'cartoon' : 'cinematic',
-    durationSeconds: Number(els.studioDuration.value) || 60,
+    // Studio prompt me "15 मिनट" likha hai to AI usi length ka video banaye.
+    durationSeconds: detectRequestedDuration(prompt) || Number(els.studioDuration.value) || 60,
     ratio: els.studioRatio.value || '16:9',
     sourceAssets: studioState.assets.filter((asset) => asset.role === 'scene')
       .map((asset) => ({ path: asset.path, kind: asset.kind, name: asset.name, duration: asset.duration })),
@@ -5565,7 +5677,8 @@ async function startVideoJob(chat, prompt, audioAttachment) {
     sceneCount,
     clipSeconds: Number(settings.videoDuration) || 5,
     // Song upload ho to actual MP3 length server ffprobe se lega — 3 min ka song = 3 min video.
-    durationSeconds: audioPath ? 0 : Number(settings.videoLengthSeconds) || 60,
+    // Text me duration likha ho ("15 मिनट", "10 minutes") to wahi length — 1 se 20 min tak.
+    durationSeconds: audioPath ? 0 : (detectRequestedDuration(prompt) || Number(settings.videoLengthSeconds) || 60),
     lyrics: settings.lyrics || '',
     narration: settings.narration !== false,
     voice: settings.voice || 'Microsoft Hazel Desktop',
@@ -7741,6 +7854,7 @@ function boot() {
   loadAuthSession().catch(() => {});
   handleAuthErrorParam();
   resumeImagineJobs();
+  migrateStoredMedia().catch(() => {});
   loadConfig().then(() => {
     syncMediaCredentials();
     loadMediaModels();
