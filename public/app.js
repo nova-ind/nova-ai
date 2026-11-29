@@ -198,6 +198,8 @@ const els = {
   studioTimelineResizer: $('studioTimelineResizer'),
   studioSceneCount: $('studioSceneCount'),
   studioResumeBtn: $('studioResumeBtn'),
+  studioStopBtn: $('studioStopBtn'),
+  studioDeleteJobBtn: $('studioDeleteJobBtn'),
   studioDone: $('studioDone'),
   studioRemaining: $('studioRemaining'),
   studioPreset: $('studioPreset'),
@@ -4505,6 +4507,7 @@ function studioStageLabel(stage, status) {
     done: 'Ready',
   };
   if (status === 'error') return 'Paused · error';
+  if (status === 'cancelled') return 'Stopped · cancelled';
   if (status === 'awaiting-render') return 'Waiting for render';
   return labels[stage] || 'Queued';
 }
@@ -4579,6 +4582,8 @@ function renderStudioDashboard() {
     els.studioRemaining.innerHTML = '<span class="studio-hint">—</span>';
     els.studioSave.textContent = 'Autosave on';
     els.studioResumeBtn.hidden = true;
+    if (els.studioStopBtn) els.studioStopBtn.hidden = true;
+    if (els.studioDeleteJobBtn) els.studioDeleteJobBtn.hidden = true;
     applyStudioSelection();
     return;
   }
@@ -4587,7 +4592,9 @@ function renderStudioDashboard() {
   const done = studioDoneScenes(job);
   const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
   els.studioStage.textContent = studioStageLabel(job.stage, job.status);
-  els.studioStepText.textContent = job.step || job.error || '';
+  els.studioStepText.textContent = job.status === 'cancelled'
+    ? 'Aapne video cancel kar diya hai — assets bache hain. "Resume remaining" se wapas chala sakte ho, ya "Delete project" se hata sakte ho.'
+    : (job.step || job.error || '');
   els.studioProgress.style.width = `${progress}%`;
   els.studioCounts.textContent = `${scenes.length || job.sceneCount || 0} scenes · ${done} done · ${Math.round(progress)}%`;
   const remaining = Math.max(0, (scenes.length || job.sceneCount || 0) - done);
@@ -4685,7 +4692,17 @@ function renderStudioDashboard() {
       .map(({ index }) => `S${index + 1}`),
   ], 'wait');
 
-  els.studioResumeBtn.hidden = !['error', 'awaiting-render'].includes(job.status);
+  els.studioResumeBtn.hidden = !['error', 'awaiting-render', 'cancelled'].includes(job.status);
+  // User ke control: chalu video roke (Stop) ya project poori tarah delete kare.
+  const jobActive = ['queued', 'story', 'assets', 'voice', 'rendering'].includes(job.status);
+  if (els.studioStopBtn) {
+    els.studioStopBtn.hidden = !jobActive;
+    els.studioStopBtn.textContent = job.status === 'rendering' ? 'Stop render' : 'Stop';
+    els.studioStopBtn.title = job.status === 'rendering'
+      ? 'FFmpeg render abhi roko (bana hua video delete nahi hoga)'
+      : 'Image/voice generation abhi roko — bane hue assets bache rahenge';
+  }
+  if (els.studioDeleteJobBtn) els.studioDeleteJobBtn.hidden = false;
   // Preview video — current project ka output, warna last finished video (playable rahe).
   const previewJob = job.outputUrl
     ? job
@@ -5117,6 +5134,68 @@ async function resumeStudioJob() {
   }
 }
 
+// Chalu video roko — server side FFmpeg/Arena generation turant ruk jata hai.
+// Bane hue scenes/audio delete nahi hote, user "Resume remaining" se wapas chala sakta hai.
+async function stopStudioJob() {
+  const job = currentStudioJob();
+  if (!job) return;
+  const button = els.studioStopBtn;
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch(`/api/media-jobs/${encodeURIComponent(job.id)}/cancel`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Video rok nahi paya');
+    // Browser render queue se bhi hatao.
+    mediaRendering.delete(job.id);
+    for (let i = renderQueue.length - 1; i >= 0; i -= 1) {
+      if (renderQueue[i].id === job.id) renderQueue.splice(i, 1);
+    }
+    applyJobUpdate(data);
+    renderStudioDashboard();
+    toast('Video roka diya — assets bache hain, resume kar sakte ho');
+  } catch (err) {
+    toast(err.message || 'Video rok nahi paya');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+// Project poori tarah delete — disk se images/audio/video bhi hat jayenge.
+async function deleteStudioJob() {
+  const job = currentStudioJob();
+  if (!job) return;
+  const ok = window.confirm('Ye project delete karein?\nSaari images, audio aur video hamesha ke liye hat jayengi.');
+  if (!ok) return;
+  const jobId = job.id;
+  rememberDeletedJob(jobId);
+  mediaJobs = mediaJobs.filter((item) => item.id !== jobId);
+  studioState.selection.clear();
+  studioState.jobId = null;
+  studioState.audio = null;
+  studioState.audioPath = '';
+  studioState.audioBar = null;
+  mediaRendering.delete(jobId);
+  for (let i = renderQueue.length - 1; i >= 0; i -= 1) {
+    if (renderQueue[i].id === jobId) renderQueue.splice(i, 1);
+  }
+  renderStudioDashboard();
+  toast('Project delete ho gaya');
+  try {
+    const response = await fetch(`/api/media-jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+      headers: { ...apiHeaders(), 'x-nova-force': '1' },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Delete nahi hua');
+  } catch (err) {
+    toast(err.message || 'Delete nahi hua');
+  }
+}
+
 function askStudioAgent() {
   const prompt = els.studioPrompt.value.trim();
   if (!prompt) {
@@ -5204,8 +5283,17 @@ function applyJobUpdate(job) {
     }
   }
 
-  // Server FFmpeg render kar raha hai to browser render queue mat karo (double render nahi).
-  if (job.status === 'awaiting-render' && job.scenes?.length && job.renderMode !== 'server') queueMediaRender(job);
+  // Browser render tab hi chale jab server ne ise bheja ho (FFmpeg available nahi tha).
+  // Studio job ka render server FFmpeg karta hai — browser double render na kare.
+  if (job.status === 'awaiting-render' && job.scenes?.length && browserRenderAllowed(job)) queueMediaRender(job);
+}
+
+function browserRenderAllowed(job) {
+  if (!job) return false;
+  if (job.renderMode === 'browser') return true;
+  if (job.renderMode === 'server' || job.renderMode === 'studio') return false;
+  // Purane job (renderMode nahi set) — non-studio chat job hi browser render kar sakta hai.
+  return !job.studio;
 }
 
 function syncMediaJobs(list) {
@@ -5238,6 +5326,10 @@ function syncMediaJobs(list) {
         // Server FFmpeg render kar raha hai (ek scene me minutes lagte hain) —
         // browser render queue karna double render ban jayega.
         job.step = 'Server render chal raha hai…';
+      } else if (job.renderMode === 'studio') {
+        // Studio assets ready hain — user "Create video" dabaye, tab render hoga.
+        job.status = 'awaiting-render';
+        job.step = 'Create video dabayein…';
       } else {
         // Page/renderer refresh ke baad rendering status atak jata hai — dobara queue karein.
         job.status = 'awaiting-render';
@@ -5246,7 +5338,7 @@ function syncMediaJobs(list) {
       }
     }
     // Server FFmpeg render kar raha hai to browser render queue mat karo (double render nahi).
-    if (job.status === 'awaiting-render' && job.scenes?.length && job.renderMode !== 'server') queueMediaRender(job);
+    if (job.status === 'awaiting-render' && job.scenes?.length && browserRenderAllowed(job)) queueMediaRender(job);
     if ((job.status === 'done' || job.status === 'error') && !notifiedJobs.has(job.id)) {
       notifiedJobs.add(job.id);
       playCompletionSound(job.status === 'done' ? 'done' : 'error');
@@ -5276,6 +5368,19 @@ async function updateJobStatus(job, status, step, progress) {
     });
   } catch {
     /* the next poll will still show local progress */
+  }
+}
+
+// Browser (canvas) render start ho raha hai — server FFmpeg render na chalaaye.
+async function markBrowserRender(job) {
+  try {
+    await fetch(`/api/media-jobs/${encodeURIComponent(job.id)}/status`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ status: 'rendering', step: 'Browser render shuru…', progress: 76, renderMode: 'browser' }),
+    });
+  } catch {
+    /* ignore — server apne aap bhi resume kar lega */
   }
 }
 
@@ -5751,6 +5856,7 @@ async function renderJobVideo(job) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Canvas 2D unavailable.');
 
+  await markBrowserRender(job);
   await updateJobStatus(job, 'rendering', `Assets load ho rahe hain (${ratio})…`, 76);
   const imageSrcs = scenes.map((scene) => `/workspace/${String(scene.image || '').replace(/\\/g, '/')}`);
   const clipSrcs = scenes.map((scene) => (scene.video ? `/workspace/${String(scene.video).replace(/\\/g, '/')}` : null));
@@ -7080,6 +7186,8 @@ els.studioTransition.addEventListener('change', () => {
 });
 els.studioRender.addEventListener('click', renderStudioVideo);
 els.studioResumeBtn.addEventListener('click', resumeStudioJob);
+els.studioStopBtn?.addEventListener('click', stopStudioJob);
+els.studioDeleteJobBtn?.addEventListener('click', deleteStudioJob);
 els.studioAgentBtn.addEventListener('click', askStudioAgent);
 els.studioTtsBtn?.addEventListener('click', generateStudioAudio);
 els.studioImageBtn?.addEventListener('click', generateStudioImages);

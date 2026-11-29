@@ -1485,17 +1485,23 @@ async function loadMediaJobs() {
   mediaJobs = [];
 }
 
+let mediaJobsSaveChain = Promise.resolve();
+
 async function saveMediaJobs() {
-  // Atomic write — kill ho jaye to purani file intact rahe.
-  const temp = `${MEDIA_JOBS_FILE}.tmp`;
-  const payload = JSON.stringify(mediaJobs, null, 2);
-  await writeFile(temp, payload, 'utf8');
-  try {
-    await copyFile(MEDIA_JOBS_FILE, `${MEDIA_JOBS_FILE}.bak`);
-  } catch {
-    /* first write — backup nahi hai */
-  }
-  await rename(temp, MEDIA_JOBS_FILE);
+  // Do saath me save ho to temp file clash hota tha (EPERM rename) — ab queue lagate hain
+  // aur har save ka apna unique temp file hai. Isse delete/cancel turant persist hota hai.
+  mediaJobsSaveChain = mediaJobsSaveChain.then(async () => {
+    const temp = `${MEDIA_JOBS_FILE}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const payload = JSON.stringify(mediaJobs, null, 2);
+    await writeFile(temp, payload, 'utf8');
+    try {
+      await copyFile(MEDIA_JOBS_FILE, `${MEDIA_JOBS_FILE}.bak`);
+    } catch {
+      /* first write — backup nahi hai */
+    }
+    await rename(temp, MEDIA_JOBS_FILE);
+  }).catch(() => {});
+  return mediaJobsSaveChain;
 }
 
 async function updateMediaJob(job, patch) {
@@ -1698,14 +1704,14 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
   throw new Error(`Unknown image provider: ${provider}. Available: bing, cloudflare, huggingface, worker.`);
 }
 
-async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9') {
+async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9', job = null) {
   if (kind === 'image') {
     const { images } = await fetchImageResult(prompt, model, provider, ratio);
     return images[0];
   }
   if (provider === 'ltx') return generateLtxVideo(prompt, { duration, ratio });
   if (provider === 'arena') {
-    const clips = await generateArenaVideos(prompt, { duration, ratio });
+    const clips = await generateArenaVideos(prompt, { duration, ratio, job });
     return clips[0];
   }
   if (provider === 'pollinations') {
@@ -1922,6 +1928,8 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
   const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
   // Har story line ka apna prompt aur apni image — exact 1:1, koi duplicate/collage nahi.
   for (let index = 0; index < list.length; index += 1) {
+    // User ne beech me cancel/stop button daba diya — yahin ruk jao.
+    if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
     const scenePrompt = list[index];
     const firstSentence = scenePrompt.split(/(?<=[.!?।])\s+/)[0] || scenePrompt;
     const variants = provider === 'arena'
@@ -1967,6 +1975,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : 8;
     let lastProviderError = null;
     for (let attempt = 0; attempt < maxAttempts && !chosen; attempt += 1) {
+      if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
       const text = variants[Math.min(attempt, variants.length - 1)];
       try {
         chosen = await requestUnique(text, activeProvider, index);
@@ -2051,8 +2060,9 @@ async function generateVideoSmart(prompt, options = {}) {
 async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, provider, ratio = '16:9') {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await fetchMediaBytes(kind, prompt, model, duration, provider, ratio);
+      return await fetchMediaBytes(kind, prompt, model, duration, provider, ratio, job);
     } catch (err) {
+      if (cancelledJobs.has(job?.id)) throw new Error('Video cancelled.');
       const ltxBusy = /LTX-Video (error: null|queue|stream|download)|queue unavailable|Space down|timed out/i.test(err.message);
       if (!ltxBusy || attempt === 2) throw err;
       await updateMediaJob(job, { step: 'LTX free queue busy — dobara try kar rahe hain…' });
@@ -2374,6 +2384,8 @@ async function runStudioImageJob(job) {
       step: `${visualBeats.length} images ban rahe hain — ek ek karke timeline me aa jayenge…`,
     });
     const directory = path.join(WORKSPACE, 'media-jobs', job.id);
+    // Delete/cancel ho gaya job — naya folder mat banao (purana hata diya gaya hai).
+    if (job.__deleted || cancelledJobs.has(job.id)) throw new Error('Video cancelled.');
     await mkdir(directory, { recursive: true });
     await collectJobImages(job, visualBeats.map((beat) => beat.prompt), directory, async (index, relativePath) => {
       if (!relativePath) return;
@@ -2399,9 +2411,19 @@ async function runStudioImageJob(job) {
       status: 'awaiting-render',
       stage: 'assets',
       progress: 95,
+      renderMode: 'studio',
       step: `${visualBeats.length} images + audio track ready — ab Create video dabayein final video ke liye.`,
     });
   } catch (err) {
+    // User ne cancel/stop daba diya tha — error mat dikhao, "cancelled" hi rehne do.
+    if (cancelledJobs.has(job.id) || /cancelled/i.test(String(err?.message || ''))) {
+      await updateMediaJob(job, {
+        status: 'cancelled',
+        error: null,
+        step: 'Aapne video cancel kar diya — assets bache hain. "Resume remaining" se wapas chala sakte ho.',
+      }).catch(() => {});
+      return;
+    }
     await updateMediaJob(job, {
       status: 'error',
       error: String(err.message || err).slice(0, 600),
@@ -2552,6 +2574,7 @@ async function renderExistingStudioJob(job) {
     await updateMediaJob(job, {
       status: 'awaiting-render',
       progress: 75,
+      renderMode: 'browser',
       step: 'Final video browser me render hona baaki hai…',
     });
     return job;
@@ -2595,7 +2618,7 @@ async function runMediaJob(job) {
   if (mediaRunning.has(job.id)) return;
   mediaRunning.add(job.id);
   try {
-    if (cancelledJobs.has(job.id)) throw new Error('Video cancelled.');
+    if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
     await updateMediaJob(job, { status: 'assets', step: 'Scene assets prepare ho rahe hain…', progress: 5 });
     const directory = path.join(WORKSPACE, 'media-jobs', job.id);
     await mkdir(directory, { recursive: true });
@@ -2978,12 +3001,22 @@ async function runMediaJob(job) {
       await updateMediaJob(job, {
         status: 'awaiting-render',
         progress: 75,
+        renderMode: 'browser',
         step: 'Final video browser me render hona baaki hai…',
       });
     } else {
       await assembleVideoWithFfmpeg(job, directory, { narration: narrationPath, ambient: ambientPath });
     }
   } catch (err) {
+    // Cancel/stop kiya gaya job error me nahi jana chahiye.
+    if (cancelledJobs.has(job.id) || /cancelled/i.test(String(err?.message || ''))) {
+      await updateMediaJob(job, {
+        status: 'cancelled',
+        error: null,
+        step: 'Aapne video cancel kar diya — assets bache hain. "Resume remaining" se wapas chala sakte ho.',
+      }).catch(() => {});
+      return;
+    }
     await updateMediaJob(job, {
       status: 'error',
       error: String(err.message || err).slice(0, job.studio ? 4000 : 600),
@@ -2998,7 +3031,7 @@ async function runMediaJob(job) {
 async function resumeMediaJobs() {
   for (const job of mediaJobs) {
     const lastTouch = Number(job.updatedAt || job.createdAt || 0);
-    if (!['done', 'error'].includes(job.status) && Date.now() - lastTouch > 45 * 60_000) {
+    if (!['done', 'error', 'cancelled'].includes(job.status) && Date.now() - lastTouch > 45 * 60_000) {
       await updateMediaJob(job, {
         status: 'error',
         error: 'Video job timeout — dobara try karein.',
@@ -3020,6 +3053,35 @@ async function resumeMediaJobs() {
       else runMediaJob(job).catch(() => {});
     } else if (job.status === 'rendering') {
       const directory = path.join(WORKSPACE, 'media-jobs', job.id);
+      // Studio job ka render browser (canvas) karta hai — server FFmpeg se duplicate mat karo.
+      if (job.assetsOnly) {
+        // Pehle se final video ban chuka hai? Use done mark karo, warna render resume.
+        const finalFile = path.join(directory, 'final.mp4');
+        const done = await fileExists(finalFile);
+        if (done) {
+          const info = await stat(finalFile).catch(() => null);
+          if (info?.size) {
+            await updateMediaJob(job, {
+              status: 'done',
+              stage: 'done',
+              progress: 100,
+              renderMode: 'server',
+              step: 'Ready · autosaved',
+              output: path.relative(WORKSPACE, finalFile).replace(/\\/g, '/'),
+              outputUrl: `/api/file?path=${encodeURIComponent(finalFile)}`,
+              resumeOnStart: false,
+            });
+            continue;
+          }
+        }
+        await updateMediaJob(job, {
+          status: 'awaiting-render',
+          renderMode: 'studio',
+          step: 'Render resume…',
+          progress: 75,
+        });
+        continue;
+      }
       // Render beech me band hua tha — pehle sab scene files maujood hain ya nahi dekho.
       const missing = await missingSceneMedia(job);
       if (missing.length) {
@@ -6422,10 +6484,12 @@ async function arenaWaitCaptchaSolve(timeoutMs = 240_000) {
 }
 
 // Composer dhundho — CAPTCHA aaye to user ko solve karne ka mauka do.
-async function arenaFindComposer(timeoutMs = 240_000) {
+async function arenaFindComposer(timeoutMs = 240_000, job = null) {
   const started = Date.now();
   let captchaSeen = false;
   while (Date.now() - started < timeoutMs) {
+    // User ne Stop daba diya — composer ka wait turant khatam.
+    if (job && (cancelledJobs.has(job.id) || job.__deleted)) throw new Error('Video cancelled.');
     const raw = await arenaEvaluate(ARENA_COMPOSER_SCRIPT).catch(() => '');
     try {
       const parsed = JSON.parse(raw || '{}');
@@ -6673,6 +6737,33 @@ async function arenaDownloadImages(urls) {
   return arenaFetchBytes(list);
 }
 
+// Arena R2 signed URL me query expire hota hai (1 ghanta), lekin object path stable rehta hai.
+// Isliye resume ke liye path save karte hain — chat kholke fresh signed URL wahi milta hai.
+function arenaObjectPath(url) {
+  try {
+    const parsed = new URL(String(url || ''));
+    return `${parsed.host}${parsed.pathname}`;
+  } catch {
+    return String(url || '').split('?')[0];
+  }
+}
+
+// Chat ke images R2 path me chat-id ke first group se tag hote hain
+// (e.g. .../1795878645703-uuid-01a222b5-2a96-....webp) — isse purane jobs
+// (jinme paths save nahi hue) me bhi sahi chat ke images pehchane me kaam aata hai.
+function arenaChatImageFilter(chatPath) {
+  const id = String(chatPath || '').split('/').filter(Boolean).pop() || '';
+  const group = id.split('-')[0];
+  return group && group.length >= 6 ? `-${group}-` : '';
+}
+
+// R2 filename me epoch-ms timestamp hota hai (1795878645703) — creation order se beat order.
+function arenaImageStamp(url) {
+  const name = String(url || '').split('/').pop() || '';
+  const match = /(\d{13})-/.exec(name) || /(\d{13})/.exec(name);
+  return match ? Number(match[1]) : 0;
+}
+
 // High quality + prompt fidelity ke liye quality clause.
 const ARENA_QUALITY_SUFFIX = 'Ultra high quality, highly detailed, sharp focus, professional cinematic photography, natural lighting, accurate anatomy and proportions, rich contrast, 8k, single coherent scene, no text, no watermark, no extra people, no collage, no panels.';
 
@@ -6734,17 +6825,20 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   }
   // Resume: is beat ki image pehle se chat me bani hai? Uthao — dobara mat banao.
   if (job && chatPath && beatIndex !== null) {
+    const reused = await arenaReuseBeatImage(job, beatIndex, ratio);
+    if (reused) return reused;
+    // Purana chat DOM scan (fallback) — marker se image jodo.
     const scan = await arenaScanBeats();
     const existing = scan.beats.find((item) => Number(item.beat) === beatIndex + 1 && item.src);
     if (existing) {
-      const reused = await arenaDownloadImages([existing.src]);
-      if (reused.length) {
+      const fetched = await arenaDownloadImages([existing.src]);
+      if (fetched.length) {
         await updateMediaJob(job, {
           arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex + 1),
           arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || beatIndex + 1),
           step: `Scene ${beatIndex + 1} ki image isi Arena chat se wapas mili — dobara nahi banayi…`,
         });
-        return [await cropImageToRatio(reused[0], ratio)];
+        return [await cropImageToRatio(fetched[0], ratio)];
       }
     }
     // Pichli attempt ka generation abhi chal raha hai — naya prompt mat bhejo,
@@ -6770,7 +6864,7 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
       }
     }
   }
-  const composer = await arenaFindComposer(180_000);
+  const composer = await arenaFindComposer(180_000, job);
   if (!composer) throw new Error('Arena.ai prompt box nahi mila — login dobara check karein.');
   const message = beatIndex !== null
     ? `[${ARENA_BEAT_MARK} ${beatIndex + 1}/${beatTotal || beatIndex + 1}] ${text}`
@@ -6782,6 +6876,7 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   // Naya chat id turant pakdo — retry/resume wahin wapas jaye, naya chat na bane.
   if (job) {
     for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (cancelledJobs.has(job.id)) throw new Error('Video cancelled.');
       const path = await arenaCurrentChatPath();
       if (path) {
         await updateMediaJob(job, {
@@ -6798,6 +6893,8 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   const deadline = Date.now() + 480_000;
   let fresh = [];
   while (Date.now() < deadline) {
+    // User ne Stop daba diya — Arena ka wait loop turant ruk jata hai.
+    if (job && (cancelledJobs.has(job.id) || job.__deleted)) throw new Error('Video cancelled.');
     await sleep(3000);
     const captcha = await arenaDetectCaptcha();
     if (captcha.captcha) {
@@ -6818,24 +6915,66 @@ async function generateArenaImages(prompt, count = 1, options = {}) {
   if (!fresh.length) {
     throw new Error('Arena.ai ne image nahi di — prompt thoda modify karke dobara try kiya jayega.');
   }
-  const bytes = await arenaDownloadImages(fresh.map((item) => item.src));
-  const valid = bytes.filter((item) => validImageBytes(item));
-  if (!valid.length) throw new Error('Arena.ai image bytes download nahi hue — dobara try karein.');
+  // Har image ke saath uska R2 object path bhi rakho (resume ke liye).
+  const downloaded = [];
+  for (const item of fresh) {
+    const got = await arenaDownloadImages([item.src]);
+    if (!got.length || !validImageBytes(got[0])) continue;
+    downloaded.push({ bytes: got[0], src: item.src, path: arenaObjectPath(item.src) });
+    if (downloaded.length >= wanted) break;
+  }
+  if (!downloaded.length) throw new Error('Arena.ai image bytes download nahi hue — dobara try karein.');
   // Target ratio me crop (16:9 / 9:16) — chat aur timeline dono me sahi dikhe.
   const cropped = [];
-  for (const item of valid) cropped.push(await cropImageToRatio(item, ratio));
+  for (const item of downloaded) cropped.push(await cropImageToRatio(item.bytes, ratio));
   // Naya chat id save — resume ke liye wahin wapas jayenge.
   const current = await arenaCurrentChatPath();
   if (job && current) {
+    // Har beat ka R2 object path save karo — resume par wahi image wapas milegi
+    // (signed URL expire ho jaye to chat kholke fresh signature nikalenge).
+    const beatPaths = Array.isArray(job.arenaBeatPaths) ? [...job.arenaBeatPaths] : [];
+    const slot = beatIndex === null ? beatPaths.length : beatIndex;
+    beatPaths[slot] = [downloaded[0].path];
     await updateMediaJob(job, {
       arenaChatPath: current,
       arenaChatId: current.replace('/c/', ''),
       arenaChatUrl: `https://arena.ai${current}`,
-      arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex === null ? Number(job.arenaImagesDone || 0) + valid.length : beatIndex + 1),
-      arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || valid.length),
+      arenaBeatPaths: beatPaths,
+      arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex === null ? Number(job.arenaImagesDone || 0) + downloaded.length : beatIndex + 1),
+      arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), beatTotal || downloaded.length),
     });
   }
   return cropped.slice(0, wanted);
+}
+
+// Resume: isi beat ki image pehle se bani hai? Usi Arena chat se wapas uthai jaati hai.
+// (NOVA-BEAT marker DOM scan unreliable hai — virtualized chat me split nodes.)
+async function arenaReuseBeatImage(job, beatIndex, ratio) {
+  const paths = Array.isArray(job?.arenaBeatPaths) ? job.arenaBeatPaths : [];
+  const saved = paths[beatIndex];
+  if (!saved || !saved.length) return null;
+  const chatPath = String(job.arenaChatPath || '').trim();
+  if (!chatPath) return null;
+  await ensureArenaBrowser(ARENA_IMAGE_URL);
+  const opened = await arenaOpenChat(chatPath);
+  if (!opened) return null;
+  const wanted = new Set(saved.map((item) => arenaObjectPath(item)));
+  // Chat page lazy-load hota hai — image aane tak thoda poll karo.
+  let urls = [];
+  for (let attempt = 0; attempt < 20 && !urls.length; attempt += 1) {
+    const scan = await arenaScanImages().catch(() => []);
+    urls = scan.filter((item) => wanted.has(arenaObjectPath(item.src))).map((item) => item.src);
+    if (!urls.length) await sleep(1500);
+  }
+  if (!urls.length) return null;
+  const downloaded = await arenaDownloadImages(urls);
+  if (!downloaded.length) return null;
+  await updateMediaJob(job, {
+    arenaImagesDone: Math.max(Number(job.arenaImagesDone || 0), beatIndex + 1),
+    arenaImagesTotal: Math.max(Number(job.arenaImagesTotal || 0), Number(job.arenaImagesTotal || 0) || beatIndex + 1),
+    step: `Scene ${beatIndex + 1} ki image isi Arena chat se wapas mili — dobara nahi banayi…`,
+  }).catch(() => {});
+  return [await cropImageToRatio(downloaded[0], ratio)];
 }
 
 // Arena video generation — free video arena (2 clips/day, generation slow).
@@ -6847,7 +6986,7 @@ async function generateArenaVideos(prompt, options = {}) {
     throw new Error('Arena.ai login nahi hai — pehle “Login with Arena.ai” dabayein.');
   }
   await ensureArenaBrowser(ARENA_VIDEO_URL);
-  const composer = await arenaFindComposer(180_000);
+  const composer = await arenaFindComposer(180_000, options.job || null);
   if (!composer) throw new Error('Arena.ai video prompt box nahi mila — login dobara check karein.');
   const typed = await arenaTypePrompt(text);
   if (!typed.ok) throw new Error('Arena.ai ne video prompt accept nahi kiya.');
@@ -6857,6 +6996,7 @@ async function generateArenaVideos(prompt, options = {}) {
   const deadline = Date.now() + 12 * 60_000;
   let fresh = [];
   while (Date.now() < deadline) {
+    if (options.job && cancelledJobs.has(options.job.id)) throw new Error('Video cancelled.');
     await sleep(6000);
     const captcha = await arenaDetectCaptcha();
     if (captcha.captcha) {
@@ -10168,6 +10308,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     stage: 'render',
     progress: 75,
     completedScenes: count,
+    renderMode: 'server',
     step: `Final render — ${count} scenes · ${Math.round(target)}s · ${transitionNames.join('/')}`
       + (job.studio ? ` · ${(job.fx || []).length} FX · ${(job.visualizers || []).length} visualizers` : ''),
   });
@@ -11155,7 +11296,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const mediaJobMatch = /^\/api\/media-jobs\/([^/]+)(?:\/(render|error|status|retry|patch))?$/.exec(url.pathname);
+    const mediaJobMatch = /^\/api\/media-jobs\/([^/]+)(?:\/(render|error|status|retry|patch|cancel))?$/.exec(url.pathname);
     if (mediaJobMatch) {
       const job = mediaJobs.find((item) => item.id === mediaJobMatch[1]);
       if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
@@ -11177,20 +11318,39 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, job);
       }
 
+      if (req.method === 'POST' && mediaJobMatch[2] === 'cancel') {
+        // User ne khud video rokna/cancel kiya. Assets (images/audio) bache rehte hain —
+        // "Resume remaining" se wahin se aage chal sakta hai.
+        cancelledJobs.add(job.id);
+        ffmpegChildren.get(job.id)?.kill('SIGKILL');
+        mediaRunning.delete(job.id);
+        await updateMediaJob(job, {
+          status: 'cancelled',
+          step: 'Aapne video cancel kar diya — assets bache hain. "Resume remaining" se wapas chala sakte ho.',
+          error: null,
+          cancelledAt: Date.now(),
+        });
+        console.log(`[media-job] cancel ${job.id} studio=${job.studio ? 1 : 0}`);
+        return sendJson(res, 200, job);
+      }
+
       if (req.method === 'POST' && mediaJobMatch[2] === 'retry') {
         // Naya job nahi — same job ko uski saved images/visual beats ke saath aage chalao.
-        if (!['error', 'awaiting-render', 'assets'].includes(job.status)) {
+        // 'done' bhi allowed: koi scene file delete ho gayi to usse wapas bana sakte hain.
+        // 'cancelled' bhi allowed: user ne khud rokha tha, ab resume karna hai.
+        if (!['error', 'awaiting-render', 'assets', 'done', 'cancelled'].includes(job.status)) {
           return sendJson(res, 400, { error: 'Job abhi chal raha hai ya pehle se ready hai.' });
         }
         if (mediaRunning.has(job.id)) return sendJson(res, 409, { error: 'Job already running.' });
         let payload = {};
         try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
         const provider = String(payload.imageProvider || '').trim();
-        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt'];
+        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena'];
         cancelledJobs.delete(job.id);
         await updateMediaJob(job, {
           status: 'assets',
           error: null,
+          renderMode: job.assetsOnly ? 'studio' : null,
           step: provider && provider !== job.imageProvider
             ? `${provider} se saved scenes wahin se resume…`
             : 'Resume — saved scenes se wahin se aage badh rahe hain…',
@@ -11209,12 +11369,24 @@ const server = http.createServer(async (req, res) => {
         } catch {
           payload = {};
         }
+        // Server FFmpeg render chal raha hai to browser status update ignore karo
+        // (warna dono ek hi job par fight karte hain).
+        if (job.renderMode === 'server' && ffmpegChildren.has(job.id)) {
+          return sendJson(res, 200, job);
+        }
+        // Video ban chuka hai to browser ka late update status wapas rendering na kare.
+        if (job.status === 'done' && payload.renderMode === 'browser') {
+          return sendJson(res, 200, job);
+        }
         const status = ['rendering', 'awaiting-render', 'assets'].includes(payload.status) ? payload.status : job.status;
-        await updateMediaJob(job, {
+        const patch = {
           status,
           step: String(payload.step || job.step).slice(0, 300),
           progress: Math.max(0, Math.min(100, Number(payload.progress) || 0)),
-        });
+        };
+        // Browser render tab hi own kare jab server FFmpeg render already chal nahi raha.
+        if (payload.renderMode === 'browser' && !ffmpegChildren.has(job.id)) patch.renderMode = 'browser';
+        await updateMediaJob(job, patch);
         return sendJson(res, 200, job);
       }
 
@@ -11282,6 +11454,9 @@ const server = http.createServer(async (req, res) => {
         cancelledJobs.add(job.id);
         console.log(`[media-job] delete ${job.id} studio=${job.studio ? 1 : 0} assets=${job.assetsOnly ? 1 : 0}`);
         ffmpegChildren.get(job.id)?.kill('SIGKILL');
+        mediaRunning.delete(job.id);
+        // Ye flag same object par hai jo chal raha hai — wahi job folder dobara na bana sake.
+        job.__deleted = true;
         mediaJobs = mediaJobs.filter((item) => item.id !== job.id);
         mediaTtsCredentials.delete(job.id);
         await saveMediaJobs();
@@ -11684,6 +11859,7 @@ async function watchdogStuckRenders() {
       status: 'awaiting-render',
       stage: 'render',
       progress: 75,
+      renderMode: job.renderMode === 'server' ? null : job.renderMode,
       step: 'Render ruk gaya tha (app band tha) — dobara render hoga…',
     }).catch(() => {});
   }
