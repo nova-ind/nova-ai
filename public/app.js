@@ -23,6 +23,14 @@ const studioState = {
   selection: new Set(),
   clipboard: readJson('nova.studio.clipboard.v1', []),
   lastSelected: null,
+  // Timeline scale + playback state (ruler, clips aur playhead ek hi scale par).
+  timelineScroll: 0,
+  timelinePps: 1,
+  playing: false,
+  playClock: 0,
+  playRaf: 0,
+  playStartedAt: 0,
+  playStartOffset: 0,
 };
 
 // Purana face-reference feature hata diya gaya — stale saved value kabhi apply na ho.
@@ -3120,7 +3128,7 @@ function applyStudioLayout() {
   studioState.layout = layout;
   els.studio.style.setProperty('--studio-panel-w', `${studioClamp(layout.panelWidth, 220, 520)}px`);
   els.studio.style.setProperty('--studio-timeline-h', `${studioClamp(layout.timelineHeight, 220, Math.round(window.innerHeight * 0.6))}px`);
-  els.studio.style.setProperty('--studio-clip-scale', String(studioClamp(layout.clipScale ?? 1, 0.5, 2)));
+  els.studio.style.setProperty('--studio-clip-scale', String(studioClamp(layout.clipScale ?? 1, 0.25, 100)));
   els.studio.classList.toggle('panel-hidden', Boolean(layout.panelHidden));
   els.studio.classList.toggle('layout-locked', Boolean(layout.locked));
   if (els.studioLockBtn) els.studioLockBtn.textContent = layout.locked ? 'Unlock UI' : 'Lock UI';
@@ -3227,9 +3235,32 @@ function toggleStudioSnap() {
 
 function zoomStudioClips(direction) {
   const current = Number(studioState.layout?.clipScale) || 1;
-  const next = direction === 0 ? 1 : studioClamp(current + direction * 0.15, 0.5, 2);
+  // Multiplicative step — 1x se 100x tak pahunche (audio detail dekhne ke liye).
+  const factor = direction === 0 ? 0 : (direction > 0 ? 1.6 : 1 / 1.6);
+  const next = direction === 0 ? 1 : studioClamp(current * factor, 0.25, 100);
   setStudioLayout({ clipScale: Number(next.toFixed(2)) });
-  toast(`Timeline zoom ${Math.round(next * 100)}%`);
+  // Naye scale par ruler, clips aur playhead dobara align ho.
+  refreshStudioTimelineScale();
+  toast(`Timeline zoom ${next >= 10 ? Math.round(next) : next.toFixed(1)}×`);
+}
+
+// Scale badalne ke baad ruler + clips + playhead ko ek hi pps par laao.
+function refreshStudioTimelineScale() {
+  const duration = studioTimelineDuration();
+  studioState.timelineScroll = 0;
+  renderStudioRuler(duration);
+  renderStudioTracks(currentStudioJob());
+  // Zoom ke baad playhead jo tha wahi dikhna chahiye — scroll ko wahi par rakho.
+  const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(duration);
+  const lane = document.querySelector('.multi-track-lane');
+  const current = studioPlayheadTime();
+  if (lane && lane.scrollWidth > lane.clientWidth) {
+    const scroll = Math.max(0, Math.min(lane.scrollWidth - lane.clientWidth, current * pps - lane.clientWidth * 0.35));
+    studioState.timelineScroll = scroll;
+    lane.scrollLeft = scroll;
+  }
+  syncStudioTimelineScroll();
+  updateStudioPlayhead();
 }
 
 function startStudioResize(event, type) {
@@ -3326,40 +3357,116 @@ function studioVideoDuration() {
   return Number(job?.durationSeconds) || 60;
 }
 
+// Timeline ka ek scale: ruler, clips aur playhead sab isi par baithte hain.
+const STUDIO_TIMELINE_HEAD_W = 92;
+
+function studioTimelineDuration() {
+  const job = mediaJobs.find((item) => item.id === studioState.jobId) || mediaJobs.find((item) => item.studio);
+  const jobDuration = Number(job?.durationSeconds) || 0;
+  const audioDuration = Number(job?.audioDurationSeconds) || 0;
+  // Preview sirf tabhi count ho jab wahi project ho — warna purane video ki
+  // length se ruler/clip galat ho jaata tha.
+  const previewJob = String(els.studioPreview?.dataset?.job || '');
+  const live = Number(els.studioPreview?.duration);
+  const liveDuration = previewJob && previewJob === String(job?.id || '') && Number.isFinite(live) && live > 0
+    ? live
+    : 0;
+  // Project ki length hi asli hai — audio 4:16 hai to ruler bhi 4:16 ka.
+  return Math.max(1, jobDuration, audioDuration, liveDuration);
+}
+
+function studioTimelinePixelsPerSecond(duration = studioTimelineDuration()) {
+  const zoom = studioClamp(studioState.layout?.clipScale ?? 1, 0.25, 100);
+  const lane = document.querySelector('.multi-track-lane');
+  let width = lane?.clientWidth || 0;
+  if (!width && els.studioTracks) width = Math.max(240, els.studioTracks.clientWidth - STUDIO_TIMELINE_HEAD_W);
+  if (!width) width = 640;
+  const pps = Math.max(0.4, (width / Math.max(1, duration)) * zoom);
+  studioState.timelinePps = pps;
+  return pps;
+}
+
+// Grid step (1/2/5/10/15/30/60s) jo screen par 40-140px bana de.
+function studioTimelineGridStep(pps) {
+  const candidates = [1, 2, 5, 10, 15, 30, 60, 120, 300];
+  return candidates.find((step) => step * pps >= 42) || candidates[candidates.length - 1];
+}
+
 function renderStudioRuler(durationSeconds) {
   if (!els.studioRuler) return;
   const total = Math.max(1, Number(durationSeconds) || 60);
+  const pps = studioTimelinePixelsPerSecond(total);
+  let gridStep = studioTimelineGridStep(pps);
+  // Zoom ke saath ruler bhi granular ho — 1x par 30s ke tick, 100x par 1s ke.
+  while (total / gridStep > 24) gridStep *= 2;
   els.studioRuler.replaceChildren();
-  for (let index = 0; index <= 5; index += 1) {
+  const gridPx = `${Math.round(gridStep * pps)}px`;
+  els.studioRuler.style.setProperty('--timeline-grid', gridPx);
+  // Grid var ruler + track canvas dono par same rahe — lines align ho.
+  els.studio?.style.setProperty('--timeline-grid', gridPx);
+  const inner = document.createElement('div');
+  inner.className = 'timeline-ruler-inner';
+  // Inner poori time axis jitna wide ho — grid bhi usi par scroll ho.
+  inner.style.width = `${STUDIO_TIMELINE_HEAD_W + total * pps}px`;
+  const last = Math.floor(total / gridStep) * gridStep;
+  for (let time = 0; time <= last + 0.001; time += gridStep) {
     const tick = document.createElement('span');
-    tick.textContent = formatStudioClock((total * index) / 5);
-    els.studioRuler.append(tick);
+    tick.textContent = formatStudioClock(time);
+    tick.style.left = `${STUDIO_TIMELINE_HEAD_W + time * pps}px`;
+    tick.dataset.time = String(time);
+    if (time <= 0) tick.style.transform = 'translateX(0)';
+    else if (time >= last - 0.001) tick.style.transform = 'translateX(-100%)';
+    else tick.style.transform = 'translateX(-50%)';
+    inner.append(tick);
   }
+  els.studioRuler.append(inner);
+  syncStudioTimelineScroll();
+}
+
+function studioPlayheadTime() {
+  const preview = Number(els.studioPreview?.currentTime);
+  if (els.studioPreview?.src && Number.isFinite(preview) && preview > 0) return preview;
+  const audio = Number(studioState.audio?.currentTime);
+  if (studioState.audio && Number.isFinite(audio) && audio > 0) return audio;
+  return Number(studioState.playClock) || 0;
 }
 
 function updateStudioPlayhead() {
-  const duration = studioVideoDuration();
-  const current = Number(els.studioPreview?.currentTime) || Number(studioState.audio?.currentTime) || 0;
-  const ratio = duration ? Math.min(1, current / duration) : 0;
-  if (els.studioPlayhead) els.studioPlayhead.style.left = `calc(92px + (100% - 92px) * ${ratio})`;
+  const duration = studioTimelineDuration();
+  const current = Math.max(0, Math.min(duration, studioPlayheadTime()));
+  const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(duration);
+  const left = STUDIO_TIMELINE_HEAD_W + current * pps - (studioState.timelineScroll || 0);
+  if (els.studioPlayhead) els.studioPlayhead.style.left = `${Math.max(STUDIO_TIMELINE_HEAD_W - 4, left)}px`;
   if (els.studioTimecode) els.studioTimecode.textContent = `${formatStudioClock(current)} / ${formatStudioClock(duration)}`;
+}
+
+// Lane scroll ho to ruler aur playhead bhi same offset par chale.
+function syncStudioTimelineScroll() {
+  const scroll = Number(studioState.timelineScroll) || 0;
+  const inner = els.studioRuler?.querySelector('.timeline-ruler-inner');
+  if (inner) inner.style.transform = `translateX(${-scroll}px)`;
+  document.querySelectorAll('.multi-track-lane').forEach((lane) => {
+    if (Math.abs((lane.scrollLeft || 0) - scroll) > 1) lane.scrollLeft = scroll;
+  });
+  updateStudioPlayhead();
 }
 
 function syncStudioPlayButton() {
   if (!els.studioTimelinePlay) return;
   const hasVideo = Boolean(els.studioPreview?.getAttribute('src'));
-  const paused = hasVideo
-    ? !els.studioPreview || els.studioPreview.paused
-    : !(studioState.audio && !studioState.audio.paused);
-  els.studioTimelinePlay.innerHTML = paused
-    ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>'
-    : '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" /></svg>';
-  els.studioTimelinePlay.title = paused ? 'Play' : 'Pause';
+  const playing = studioState.playing
+    || (hasVideo && els.studioPreview && !els.studioPreview.paused)
+    || Boolean(studioState.audio && !studioState.audio.paused);
+  els.studioTimelinePlay.innerHTML = playing
+    ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" /></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>';
+  els.studioTimelinePlay.title = playing ? 'Pause' : 'Play';
 }
 
 function studioSeekTo(seconds) {
-  const duration = studioVideoDuration();
+  const duration = studioTimelineDuration();
   const target = studioClamp(seconds, 0, duration);
+  studioState.playClock = target;
   if (els.studioPreview?.src) {
     try { els.studioPreview.currentTime = target; } catch { /* not seekable yet */ }
   }
@@ -3370,11 +3477,70 @@ function studioSeekTo(seconds) {
   if (studioState.audioBar && duration) studioState.audioBar.style.width = `${Math.round((target / duration) * 100)}%`;
 }
 
+// Playhead har frame chalta rahe — ruler/clips ke saath perfectly aligned.
+function studioPlaybackLoop() {
+  cancelAnimationFrame(studioState.playRaf);
+  if (!studioState.playing) return;
+  const duration = studioTimelineDuration();
+  const tick = () => {
+    if (!studioState.playing) return;
+    const preview = els.studioPreview;
+    const audio = studioState.audio;
+    let current = studioState.playClock;
+    if (preview?.src && !preview.paused) {
+      current = Number(preview.currentTime) || current;
+    } else if (audio && !audio.paused) {
+      current = Number(audio.currentTime) || current;
+    } else {
+      const elapsed = (performance.now() - studioState.playStartedAt) / 1000;
+      current = studioState.playStartOffset + elapsed;
+    }
+    if (current >= duration) {
+      studioState.playClock = duration;
+      studioState.playing = false;
+      updateStudioPlayhead();
+      syncStudioPlayButton();
+      return;
+    }
+    studioState.playClock = current;
+    updateStudioPlayhead();
+    studioState.playRaf = requestAnimationFrame(tick);
+  };
+  studioState.playRaf = requestAnimationFrame(tick);
+}
+
+function startStudioPlayback() {
+  studioState.playing = true;
+  studioState.playStartOffset = studioPlayheadTime();
+  studioState.playStartedAt = performance.now();
+  studioPlaybackLoop();
+  syncStudioPlayButton();
+}
+
+function stopStudioPlayback() {
+  studioState.playing = false;
+  cancelAnimationFrame(studioState.playRaf);
+  studioState.playRaf = 0;
+  syncStudioPlayButton();
+}
+
+// Media na bhi chale to playhead poori timeline chalna chahiye.
+function startVirtualStudioPlayback() {
+  if (studioState.playClock >= studioTimelineDuration() - 0.05) studioState.playClock = 0;
+  startStudioPlayback();
+}
+
 async function toggleStudioPlayback() {
   const job = currentStudioJob();
   // Preview me video loaded hai? Nahi to current project ki voice track.
   const hasVideo = Boolean(els.studioPreview?.getAttribute('src'));
   const hasAudio = Boolean(studioState.audio);
+  if (studioState.playing) {
+    els.studioPreview?.pause();
+    studioState.audio?.pause();
+    stopStudioPlayback();
+    return;
+  }
   if (!hasVideo && !hasAudio) {
     // Koi video nahi bana abhi — purana finished video play karo.
     const fallback = mediaJobs.find((item) => item.studio && item.outputUrl);
@@ -3386,6 +3552,8 @@ async function toggleStudioPlayback() {
       studioState.audio?.pause();
       try {
         await els.studioPreview.play();
+        studioState.playClock = els.studioPreview.currentTime;
+        startStudioPlayback();
         syncStudioPlayButton();
         toast('Purana video play ho raha hai — naya render chal raha hai');
       } catch (error) {
@@ -3393,7 +3561,9 @@ async function toggleStudioPlayback() {
       }
       return;
     }
-    toast('Pehle voice track ya final video ready ho');
+    // Media nahi hai? Virtual timeline clock — playhead poori timeline chala de.
+    startVirtualStudioPlayback();
+    toast('Timeline play — playhead poori length par chal raha hai');
     return;
   }
   try {
@@ -3402,15 +3572,21 @@ async function toggleStudioPlayback() {
       if (els.studioPreview.paused) {
         studioState.audio?.pause();
         await els.studioPreview.play();
+        studioState.playClock = Number(els.studioPreview.currentTime) || 0;
+        startStudioPlayback();
       } else els.studioPreview.pause();
     } else if (studioState.audio.paused) {
       els.studioPreview?.pause();
       await studioState.audio.play();
+      studioState.playClock = Number(studioState.audio.currentTime) || 0;
+      startStudioPlayback();
     } else {
       studioState.audio.pause();
     }
   } catch (error) {
+    // Media play nahi hua (autoplay/format) — phir bhi timeline playhead chale.
     toast(error?.message || 'Playback start nahi hua');
+    startVirtualStudioPlayback();
   }
   syncStudioPlayButton();
 }
@@ -3742,6 +3918,10 @@ function handleStudioKey(event) {
   } else if (event.key === 'Escape') {
     studioState.selection.clear();
     applyStudioSelection();
+  } else if (event.code === 'Space' || event.key === ' ') {
+    // Space = timeline play/pause (poori timeline preview).
+    event.preventDefault();
+    toggleStudioPlayback();
   }
 }
 
@@ -3750,7 +3930,7 @@ function setupStudioTimeline() {
   studioState.timelineReady = true;
   els.studioPreview?.addEventListener('timeupdate', updateStudioPlayhead);
   els.studioPreview?.addEventListener('loadedmetadata', () => {
-    renderStudioRuler(studioVideoDuration());
+    renderStudioRuler(studioTimelineDuration());
     updateStudioPlayhead();
   });
   els.studioPreview?.addEventListener('play', syncStudioPlayButton);
@@ -3765,14 +3945,20 @@ function setupStudioTimeline() {
   els.studioZoomFit?.addEventListener('click', () => zoomStudioClips(0));
   els.studioZoomIn?.addEventListener('click', () => zoomStudioClips(1));
   els.studioRuler?.addEventListener('click', (event) => {
-    const duration = studioVideoDuration();
+    const duration = studioTimelineDuration();
     const rect = els.studioRuler.getBoundingClientRect();
-    const usable = Math.max(1, rect.width - 92);
-    const ratio = studioClamp((event.clientX - rect.left - 92) / usable, 0, 1);
-    studioSeekTo(ratio * duration);
+    const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(duration);
+    const offset = event.clientX - rect.left - STUDIO_TIMELINE_HEAD_W + (studioState.timelineScroll || 0);
+    studioSeekTo(offset / pps);
   });
   els.studioTimeline?.addEventListener('click', (event) => handleStudioTrackClick(event, 'video'));
   els.studioImageTimeline?.addEventListener('click', (event) => handleStudioTrackClick(event, 'image'));
+  // Ctrl + wheel = timeline zoom (1x → 100x tak), normal wheel = normal scroll.
+  els.studioTracks?.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    zoomStudioClips(event.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
   els.studioAudioTrack?.addEventListener('click', (event) => {
     handleStudioTrackClick(event, 'audio');
     const rect = els.studioAudioTrack.getBoundingClientRect();
@@ -4094,7 +4280,7 @@ function renderStudioAssets() {
         path: asset.path,
         name: asset.name,
         kind: asset.kind,
-        duration: asset.duration || 5,
+        duration: Number(asset.duration) || 0,
       }));
       event.dataTransfer?.setData('text/plain', asset.name || asset.path);
       event.dataTransfer.effectAllowed = 'copy';
@@ -4126,10 +4312,32 @@ function renderStudioAssets() {
 
 // Import panel se asset ko sahi track me daal do.
 async function addStudioAssetToTimeline(asset) {
-  const job = currentStudioJob();
+  let job = currentStudioJob();
   if (!job) {
-    toast('Pehle Studio me video banayein — tab timeline me add hoga');
-    return;
+    // Abhi koi project nahi — khali draft bana do taaki import turant
+    // timeline me poori length ke saath clip ban jaye.
+    try {
+      const response = await fetch('/api/video-studio/draft', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({
+          prompt: 'Imported media timeline',
+          type: asset.kind === 'audio' ? 'song' : 'story',
+          ratio: '16:9',
+          audioPath: asset.kind === 'audio' ? asset.path : null,
+          durationSeconds: Math.round(Number(asset.duration) || 60),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.id) throw new Error(data.error || 'Timeline project nahi bana');
+      studioState.jobId = data.id;
+      await loadMediaJobs();
+      job = mediaJobs.find((item) => item.id === data.id) || data;
+      toast('Timeline project ban gaya — file add ho gayi');
+    } catch (error) {
+      toast(error?.message || 'Timeline project nahi bana');
+      return;
+    }
   }
   const tracks = studioTrackList(job);
   const wanted = asset.kind === 'audio' ? 'audio' : asset.kind;
@@ -4139,13 +4347,20 @@ async function addStudioAssetToTimeline(asset) {
     toast('Track nahi mila');
     return;
   }
+  // Draft project me audio pehle se clip ban chuka hota hai — dobara mat dalo.
+  if ((target.clips || []).some((clip) => clip?.path === asset.path)) {
+    toast(`${asset.name || 'File'} already timeline me hai`);
+    renderStudioDashboard();
+    return;
+  }
   await studioTrackAction(job.id, 'add-clip', {
     trackId: target.id,
     kind: asset.kind,
     label: asset.name || 'Imported clip',
     path: asset.path,
     start: 0,
-    duration: Math.max(1, Number(asset.duration) || 5),
+    // 0 bhejo to server ffprobe se poori file ki length khud le lega.
+    duration: Number(asset.duration) || 0,
   });
 }
 
@@ -4199,17 +4414,63 @@ async function uploadStudioAsset(file, role = null) {
     role: role || (kind === 'audio' ? 'voice' : 'scene'),
     size: uploaded.size,
   };
-  try {
-    const analysisResponse = await fetch('/api/video-studio/analyze', {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({ path: uploaded.path }),
-    });
-    if (analysisResponse.ok) asset.analysis = await analysisResponse.json();
-  } catch { /* analysis optional */ }
+  // Server analysis (ffprobe) — ek retry, kyunki busy FFmpeg par kabhi fail hota tha.
+  for (let attempt = 0; attempt < 2 && !asset.analysis?.duration; attempt += 1) {
+    try {
+      const analysisResponse = await fetch('/api/video-studio/analyze', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ path: uploaded.path }),
+      });
+      if (analysisResponse.ok) {
+        const analysis = await analysisResponse.json();
+        if (analysis?.duration || attempt === 0) asset.analysis = analysis;
+        if (analysis?.duration) break;
+      }
+    } catch { /* analysis optional */ }
+  }
   asset.duration = Number(asset.analysis?.duration) || 0;
+  // Server probe fail ho to browser khud duration nikaal le — timeline me
+  // 3-4 min ka song 5s ka nahi dikhega.
+  if (!asset.duration && kind !== 'image') {
+    const measured = await readStudioFileDuration(file, kind);
+    if (measured > 0) {
+      asset.duration = measured;
+      asset.analysis = { ...(asset.analysis || {}), duration: measured };
+    }
+  }
   studioState.assets.push(asset);
   return asset;
+}
+
+// File ki real length browser media element se (server analysis fallback).
+function readStudioFileDuration(file, kind) {
+  return new Promise((resolve) => {
+    let element;
+    try {
+      element = document.createElement(kind === 'video' ? 'video' : 'audio');
+      element.preload = 'metadata';
+      element.muted = true;
+      const url = URL.createObjectURL(file);
+      const finish = (value) => {
+        try { URL.revokeObjectURL(url); } catch { /* already revoked */ }
+        element.removeAttribute('src');
+        resolve(Number.isFinite(value) && value > 0 ? value : 0);
+      };
+      const timer = setTimeout(() => finish(0), 10_000);
+      element.addEventListener('loadedmetadata', () => {
+        clearTimeout(timer);
+        finish(Number(element.duration));
+      }, { once: true });
+      element.addEventListener('error', () => {
+        clearTimeout(timer);
+        finish(0);
+      }, { once: true });
+      element.src = url;
+    } catch {
+      resolve(0);
+    }
+  });
 }
 
 function detectStudioMoodFromText(text) {
@@ -4836,15 +5097,21 @@ function detectRequestedDuration(text) {
   return Math.min(1200, Math.max(15, Math.round(total)));
 }
 
-function studioPayload() {
-  const storyText = String(els.studioTtsText?.value || '').trim();
-  const prompt = els.studioPrompt.value.trim() || storyText;
+// Studio me uploaded audio ka role-wise selection (voice / bgm / fallback).
+function studioAudioSelection() {
   const audioAssets = studioState.assets.filter((asset) => asset.kind === 'audio');
   const voiceAsset = audioAssets.find((asset) => asset.role === 'voice') || null;
   const bgmAsset = audioAssets.find((asset) => asset.role === 'bgm') || null;
   // Voice wali MP3 priority — warna pehli audio (sirf MP3 upload bhi yahi chalega).
   const mainAudio = voiceAsset || audioAssets.find((asset) => asset !== bgmAsset) || bgmAsset || null;
   const extraBgm = bgmAsset && bgmAsset !== mainAudio ? bgmAsset : null;
+  return { audioAssets, voiceAsset, bgmAsset, mainAudio, extraBgm };
+}
+
+function studioPayload() {
+  const storyText = String(els.studioTtsText?.value || '').trim();
+  const prompt = els.studioPrompt.value.trim() || storyText;
+  const { audioAssets, voiceAsset, bgmAsset, mainAudio, extraBgm } = studioAudioSelection();
   const hasSceneAssets = studioState.assets.some((asset) => asset.role === 'scene');
   const hasAudioAsset = Boolean(mainAudio || extraBgm);
   if (!prompt && !hasSceneAssets && !hasAudioAsset) {
@@ -4912,7 +5179,16 @@ async function renderStudioVideo() {
     && (existing.scenes || []).some((scene) => scene.image || scene.video)
     ? existing
     : null;
-  const payload = reuse ? { jobId: reuse.id } : studioPayload();
+  const { mainAudio, extraBgm } = studioAudioSelection();
+  // Reuse me bhi nayi imported audio/BGM server tak bhejo — warna purana
+  // track hi render hota aur nayi file timeline me dikhti hi nahi.
+  const payload = reuse
+    ? {
+      jobId: reuse.id,
+      audioPath: mainAudio?.path || null,
+      bgmPath: extraBgm?.path || null,
+    }
+    : studioPayload();
   if (!payload) return;
   const mp3Video = payload.type === 'song' && Boolean(payload.audioPath) && !payload.storyText;
   els.studioRender.disabled = true;
@@ -5044,9 +5320,16 @@ function renderStudioDashboard() {
   const done = studioDoneScenes(job);
   const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
   els.studioStage.textContent = studioStageLabel(job.stage, job.status);
+  const songBadge = job.songProfile
+    ? `🎧 ${job.songProfile.language || 'Audio'} · ${job.songProfile.songType || 'song'} · ${job.songProfile.visualStyleLabel || 'music video'}`
+    : '';
   els.studioStepText.textContent = job.status === 'cancelled'
     ? 'Aapne video cancel kar diya hai — assets bache hain. "Resume remaining" se wapas chala sakte ho, ya "Delete project" se hata sakte ho.'
-    : (job.step || job.error || '');
+    : [songBadge, (job.step || job.error || '')].filter(Boolean).join(' — ');
+  // Timeline header sirf sleek progress bar dikhata hai — status tooltip me chala jaye.
+  if (els.studioStepText?.parentElement) {
+    els.studioStepText.parentElement.title = els.studioStepText.textContent || '';
+  }
   els.studioProgress.style.width = `${progress}%`;
   els.studioCounts.textContent = `${scenes.length || job.sceneCount || 0} scenes · ${done} done · ${Math.round(progress)}%`;
   const remaining = Math.max(0, (scenes.length || job.sceneCount || 0) - done);
@@ -5103,7 +5386,7 @@ function renderStudioDashboard() {
   renderStudioImageTimeline(job, scenes);
   renderStudioAudioTrack(job);
   renderStudioTracks(job);
-  renderStudioRuler(Number(job.durationSeconds) || studioVideoDuration());
+  renderStudioRuler(studioTimelineDuration());
   updateStudioPlayhead();
   applyStudioSelection();
   els.studioSceneCount.textContent = scenes.length ? `· ${done}/${scenes.length} ready` : '';
@@ -5405,6 +5688,10 @@ function renderStudioTracks(job) {
   container.replaceChildren();
   const tracks = studioTrackList(job);
   if (!tracks.length) return;
+  // Ek scale poore timeline par: ruler, har clip aur playhead ek hi pps par.
+  const timelineDuration = studioTimelineDuration();
+  studioState.timelineScroll = 0;
+  const pendingClips = [];
   const typeSeen = {};
   for (const track of tracks) {
     const isPrimary = !typeSeen[track.type];
@@ -5452,6 +5739,10 @@ function renderStudioTracks(job) {
 
     const lane = document.createElement('div');
     lane.className = 'multi-track-lane';
+    // Canvas = poori time axis (width = duration × pps). Lane ise scroll karta hai.
+    const canvas = document.createElement('div');
+    canvas.className = 'multi-track-canvas';
+    lane.append(canvas);
     const clips = studioTrackClips(job, track, isPrimary);
     if (!clips.length) {
       const hint = document.createElement('span');
@@ -5459,7 +5750,7 @@ function renderStudioTracks(job) {
       hint.textContent = track.type === 'audio'
         ? 'Voice/BGM import karo ya Text-to-audio se banao.'
         : `${STUDIO_TRACK_LABEL[track.type]} clips yahan aayenge.`;
-      lane.append(hint);
+      canvas.append(hint);
     }
     for (const clip of clips) {
       const node = document.createElement('div');
@@ -5470,10 +5761,15 @@ function renderStudioTracks(job) {
       node.dataset.start = String(clip.start || 0);
       node.dataset.duration = String(clip.duration || 0);
       node.title = `${clip.label} · ${formatStudioClock(clip.duration || 0)}`;
-      // Audio clip ki chaudai uski poori length ke hisaab se — chhota 5s clip na dikhe.
-      if (clip.kind === 'audio') {
-        node.style.minWidth = `${Math.max(120, Math.min(520, Math.round((Number(clip.duration) || 1) * 4)))}px`;
-      }
+      // Clip apni asli start time par baithta hai — ruler/playhead se exact align.
+      const clipStart = Math.max(0, Number(clip.start) || 0);
+      const clipDuration = Math.max(0, Number(clip.duration) || 0);
+      pendingClips.push({ node, clipStart, clipDuration });
+      // Clip par click = playhead us clip ke start par.
+      node.addEventListener('click', (event) => {
+        if (event.target.closest('.clip-del')) return;
+        studioSeekTo(clipStart);
+      });
       if (clip.path && (clip.kind === 'image' || clip.kind === 'video')) {
         const thumb = document.createElement(clip.kind === 'image' ? 'img' : 'video');
         thumb.src = `/api/file?path=${encodeURIComponent(clip.path)}`;
@@ -5500,8 +5796,20 @@ function renderStudioTracks(job) {
         });
         node.append(del);
       }
-      lane.append(node);
+      canvas.append(node);
     }
+    // Lane par click = us time par seek (playhead wahin se chalega).
+    lane.addEventListener('click', (event) => {
+      if (event.target.closest('.track-clip')) return;
+      const rect = lane.getBoundingClientRect();
+      const time = (event.clientX - rect.left + lane.scrollLeft) / (studioState.timelinePps || 1);
+      studioSeekTo(time);
+    });
+    // Sab lanes ek saath scroll ho — ruler aur playhead bhi same offset par.
+    lane.addEventListener('scroll', () => {
+      studioState.timelineScroll = lane.scrollLeft;
+      syncStudioTimelineScroll();
+    });
 
     // Import panel se drag karke clip drop karo.
     lane.addEventListener('dragover', (event) => {
@@ -5532,13 +5840,25 @@ function renderStudioTracks(job) {
         label: asset.name || 'Imported clip',
         path: asset.path,
         start: 0,
-        duration: Math.max(1, Number(asset.duration) || 5),
+        duration: Number(asset.duration) || 0,
       });
     });
 
     row.append(head, lane);
     container.append(row);
   }
+  // Lanes DOM me aa gaye — ab asli width pata hai, scale finalize karo aur
+  // har clip ko usi time axis par position karo.
+  const pps = studioTimelinePixelsPerSecond(timelineDuration);
+  const laneWidth = Math.max(240, Math.round(timelineDuration * pps));
+  container.querySelectorAll('.multi-track-canvas').forEach((canvas) => {
+    canvas.style.width = `${laneWidth}px`;
+  });
+  pendingClips.forEach(({ node, clipStart, clipDuration }) => {
+    node.style.left = `${Math.round(clipStart * pps)}px`;
+    node.style.width = `${Math.max(26, Math.round(clipDuration * pps))}px`;
+  });
+  syncStudioTimelineScroll();
 }
 
 async function studioTrackAction(jobId, action, payload = {}) {

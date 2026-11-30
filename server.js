@@ -1557,6 +1557,9 @@ async function applyStudioVisualIdentity(job) {
   const locks = [masterPrompt, identity.lock, facePath ? FACE_REFERENCE_LOCK : ''].filter(Boolean);
   if (!locks.length) return identity;
   const combined = locks.join(' ');
+  // Image API (NVIDIA) 800 chars limit rakhta hai — identity ka core short me rakho
+  // taaki scene description bhi poori jaye.
+  const identityCore = combined.slice(0, 320);
   const existing = String(job.characterBible || '').trim();
   const marker = combined.slice(0, 60).toLowerCase();
   if (!existing.toLowerCase().includes(marker)) {
@@ -1573,6 +1576,7 @@ async function applyStudioVisualIdentity(job) {
       mood: identity.id,
       moodLabel: identity.label,
       visualIdentity: combined,
+      identityCore,
       characterBible: job.characterBible,
       faceLockApplied: Boolean(facePath),
       step,
@@ -1929,6 +1933,10 @@ async function generateVisualBeatsWithModel(job, captions, creds, onProgress = n
     job?.faceReferencePath
       ? 'A face reference image is attached to this job. Every image prompt must explicitly keep the SAME face as that reference and only change setting, angle, pose and light. Never describe a different face.'
       : '',
+    job?.songDirection ? `Song context: ${job.songDirection}` : '',
+    job?.songProfile?.isDevotional
+      ? 'This song is devotional — every scene must show matching divine/holy imagery and devotees, never random modern people, clubs or generic street scenes.'
+      : '',
     'Return ONLY valid JSON: {"characterBible":"...","lineImages":[{"line":1,"images":["prompt 1","prompt 2"]}]}',
     'lineImages must contain exactly one entry per narration line, in order. Do not add, skip, reorder or merge lines.',
   ].filter(Boolean).join('\n');
@@ -2200,6 +2208,81 @@ function ensureStudioTrackList(job) {
   }
   job.trackList = tracks;
   return tracks;
+}
+
+// Timeline clip ki asli file length FFprobe se — UI se duration 0/5s aa jaye
+// to bhi poori audio/video track load ho (3-4 min song kabhi 5s na bane).
+async function studioClipFileDuration(clip) {
+  if (!clip?.path) return 0;
+  const absolute = resolveJobAudioPath(clip.path);
+  if (!absolute) return 0;
+  try {
+    const info = await stat(absolute);
+    if (!info.size || info.size < 1024) return 0;
+  } catch {
+    return 0;
+  }
+  return probeAudioDuration(absolute);
+}
+
+// Clip timeline ke end se aage ja raha ho to project duration bhi badhao —
+// warna FFmpeg output `-t target` par audio cut kar deta hai.
+function extendJobDurationForClip(job, clip) {
+  const end = Math.max(0, Number(clip?.start) || 0) + Math.max(0, Number(clip?.duration) || 0);
+  const current = Number(job?.durationSeconds) || 0;
+  if (end <= current + 0.25) return false;
+  job.durationSeconds = Math.min(1200, Math.max(5, Math.ceil(end)));
+  return true;
+}
+
+// Purane project ko re-render karte waqt naya uploaded audio/BGM apply karo.
+// Bina iske nayi import ki file purane job ke saath render hoti hi nahi thi.
+async function applyStudioTimelinePayload(job, payload = {}) {
+  const patch = {};
+  const tracks = normalizeStudioTracks(job);
+  const audioTrack = tracks.find((track) => track.type === 'audio');
+  const setAudioClip = (clipPath, label, duration, removePaths = []) => {
+    if (!audioTrack || !clipPath) return;
+    const remove = new Set([clipPath, ...removePaths].filter(Boolean).map(String));
+    audioTrack.clips = (audioTrack.clips || []).filter((clip) => !remove.has(String(clip.path || '')));
+    audioTrack.clips.push({
+      id: `audio_upload_${Date.now().toString(36)}`,
+      kind: 'audio',
+      label,
+      path: clipPath,
+      start: 0,
+      duration: Math.max(1, Number(duration) || 5),
+      uploaded: true,
+    });
+  };
+  if (payload.audioPath) {
+    const absolute = resolveJobAudioPath(payload.audioPath);
+    if (absolute) {
+      const relative = path.relative(WORKSPACE, absolute).replace(/\\/g, '/');
+      const duration = await probeAudioDuration(absolute);
+      patch.audioPath = relative;
+      patch.audioName = path.basename(absolute);
+      if (duration > 0) patch.audioDurationSeconds = Math.round(duration * 100) / 100;
+      const clipDuration = patch.audioDurationSeconds || Number(job.durationSeconds) || 5;
+      // Purana uploaded audio clip hatao — nayi file ki poori length add ho.
+      setAudioClip(relative, patch.audioName, clipDuration, [job.audioPath]);
+      extendJobDurationForClip(job, { start: 0, duration: clipDuration });
+      patch.durationSeconds = job.durationSeconds;
+    }
+  }
+  if (payload.bgmPath) {
+    const absolute = resolveJobAudioPath(payload.bgmPath);
+    if (absolute) {
+      const relative = path.relative(WORKSPACE, absolute).replace(/\\/g, '/');
+      patch.bgmPath = relative;
+      const duration = await probeAudioDuration(absolute);
+      setAudioClip(relative, path.basename(absolute), duration || Number(job.durationSeconds) || 5, [job.bgmPath]);
+    }
+  }
+  if (!Object.keys(patch).length) return false;
+  patch.trackList = tracks;
+  await updateMediaJob(job, patch);
+  return true;
 }
 
 function cleanStockQuery(prompt, maxWords = 4) {
@@ -2579,6 +2662,16 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
   throw lastError || new Error('NVIDIA NIM ne image nahi di.');
 }
 
+// NVIDIA NIM image prompt max 800 chars. Beech se katne se identity lock ya
+// scene description kho jata hai — isliye head (identity) aur tail (scene) dono rakhte hain.
+function fitPromptBudget(prompt, max = 800) {
+  const text = String(prompt || '').replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+  const head = text.slice(0, Math.floor(max * 0.45));
+  const tail = text.slice(-Math.floor(max * 0.5));
+  return `${head} … ${tail}`.slice(0, max);
+}
+
 async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {}) {
   const requested = String(model || '').trim();
   const modelId = requested.includes('/')
@@ -2596,7 +2689,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   // Catalog me 'locked' likha hai par asli test request se pata chalta hai — koi key open kar sakti hai.
   const [width, height] = ratio === '9:16' ? [768, 1344] : ratio === '1:1' ? [1024, 1024] : [1344, 768];
   let body = {
-    prompt: String(prompt || '').slice(0, 800),
+    prompt: fitPromptBudget(prompt, 800),
     width,
     height,
     steps: spec.steps || 4,
@@ -2605,7 +2698,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   if (spec.kind === 'flux-kontext') {
     // Image-edit model — source image chahiye (attach / last chat image / auto base image).
     body = {
-      prompt: String(prompt || '').slice(0, 800),
+      prompt: fitPromptBudget(prompt, 800),
       image: await resolveNvidiaEditImage(prompt, ratio, options, key),
       // Kontext source image ke saath 'match_input_image' hi valid hai — 16:9/9:16
       // is model ke allowed ratio set me nahi hote (422). Chehra/frame wahi rehta hai.
@@ -3095,8 +3188,14 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
       ? { sourcePath: lastSceneFile }
       : {};
+    // Image API 800 chars limit — identity core + poora scene description.
+    const bible = String(job.characterBible || '').trim();
+    const raw = String(text || '');
+    const sceneOnly = bible && raw.includes(bible) ? raw.replace(bible, '').trim() : raw;
+    const core = String(job.identityCore || '').trim() || bible.slice(0, 320);
+    const finalText = fitPromptBudget(core ? `${core}. ${sceneOnly}` : sceneOnly, 800);
     const result = forceProvider === 'auto'
-      ? await generateImageSmart(text, {
+      ? await generateImageSmart(finalText, {
         model: job.imageModel,
         ratio: job.ratio,
         job,
@@ -3104,7 +3203,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         beatTotal: list.length,
         ...editSource,
       })
-      : await fetchImageResult(text, job.imageModel, forceProvider, job.ratio, 1, {
+      : await fetchImageResult(finalText, job.imageModel, forceProvider, job.ratio, 1, {
         job,
         beatIndex,
         beatTotal: list.length,
@@ -3449,7 +3548,8 @@ async function createMediaJob(payload = {}) {
 
   mediaJobs.unshift(job);
   await saveMediaJobs();
-  runMediaJob(job).catch(() => {});
+  // Draft project (sirf timeline/import ke liye) — render pipeline mat chalao.
+  if (!payload.draft) runMediaJob(job).catch(() => {});
   return job;
 }
 
@@ -3842,6 +3942,250 @@ async function missingSceneMedia(job) {
   return missing;
 }
 
+// ---------------- Song samajhna: lyrics + language + type ----------------
+// Uploaded MP3 ko actually sun kar decide hota hai — dharmik/bhakti, drill,
+// Punjabi, English ya normal song — aur usi hisaab se visuals bante hain.
+const SONG_LISTEN_MODEL = process.env.SONG_LISTEN_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
+const SONG_LISTEN_CHUNK_SECONDS = Math.max(30, Math.min(180, Number(process.env.SONG_LISTEN_CHUNK_SECONDS) || 60));
+const SONG_LISTEN_MAX_CHUNKS = Math.max(1, Math.min(20, Number(process.env.SONG_LISTEN_MAX_CHUNKS) || 12));
+
+function songListenKey(job) {
+  const keys = jobProviderKeys(job);
+  return String(keys.nvidiaKey || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+}
+
+async function splitSongForListening(absPath, directory) {
+  const bin = await ffmpegExecutable('ffmpeg');
+  if (!bin) return [];
+  await mkdir(directory, { recursive: true });
+  const pattern = path.join(directory, 'chunk-%03d.wav');
+  const result = await runCommand(bin, [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-i', absPath,
+    '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
+    '-f', 'segment', '-segment_time', String(SONG_LISTEN_CHUNK_SECONDS),
+    pattern,
+  ], 180_000);
+  if (result.code !== 0) return [];
+  const files = (await readdir(directory).catch(() => []))
+    .filter((name) => /^chunk-\d+\.wav$/i.test(name))
+    .sort();
+  return files.slice(0, SONG_LISTEN_MAX_CHUNKS).map((name) => path.join(directory, name));
+}
+
+function parseSongJson(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1] : text;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
+}
+
+async function listenSongChunk(job, chunkFile, key) {
+  const bytes = await readFile(chunkFile);
+  const b64 = bytes.toString('base64');
+  const instructions = [
+    'You are a careful music analyst. LISTEN to the audio and describe only what you actually hear.',
+    'Reply with ONE JSON object and nothing else:',
+    '{"language":"language of the sung words","songType":"devotional|devotional_drill|bhakti|drill|punjabi|english|hindi_pop|rap|party|romantic|folk|instrumental|other","isDevotional":true|false,"deity":"shiva|krishna|hanuman|ganesh|durga|none","lyrics":["each sung line exactly as heard, in the original script"],"summary":"one short line"}',
+    'Transcribe every sung line in the ORIGINAL language and script, never translate.',
+    'Each element of "lyrics" must be ONE short sung line (maximum 12 words) — never merge several lines into one long string.',
+    'Do not invent lines that are not sung. If a word is unclear, write your best guess and keep going.',
+  ].join('\n');
+  const body = {
+    model: SONG_LISTEN_MODEL,
+    stream: false,
+    temperature: 0.1,
+    max_tokens: 1600,
+    chat_template_kwargs: { enable_thinking: false },
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: instructions },
+        { type: 'audio_url', audio_url: { url: `data:audio/wav;base64,${b64}` } },
+      ],
+    }],
+  };
+  const response = await fetch(`${UPSTREAM_BASE}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`Song listen failed (${response.status}): ${detail.slice(0, 140)}`);
+  }
+  const payload = await response.json();
+  const message = payload?.choices?.[0]?.message || {};
+  const parsed = parseSongJson(message.content || message.reasoning_content || '');
+  if (!parsed) return null;
+  const lyrics = Array.isArray(parsed.lyrics)
+    ? parsed.lyrics.map((line) => String(line || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+    : [];
+  return {
+    language: String(parsed.language || '').trim() || 'unknown',
+    songType: String(parsed.songType || '').trim().toLowerCase() || 'other',
+    isDevotional: Boolean(parsed.isDevotional),
+    deity: String(parsed.deity || '').trim().toLowerCase() || 'none',
+    lyrics,
+    summary: String(parsed.summary || '').trim(),
+  };
+}
+
+function pickSongValue(values) {
+  const counts = new Map();
+  for (const value of values) {
+    const key = String(value || '').trim().toLowerCase();
+    if (!key) continue;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  let best = '';
+  let bestCount = 0;
+  for (const [key, count] of counts) {
+    if (count > bestCount) { best = key; bestCount = count; }
+  }
+  return best;
+}
+
+// Song ke type se visual direction — har lyric line ke liye kya dikhana hai.
+function songVisualDirection({ language, songType, isDevotional, deity, lyricsText, bpm = 0 }) {
+  const text = `${language} ${songType} ${lyricsText}`.toLowerCase();
+  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|शिव|भोलेनाथ|महादेव/.test(text)
+    || deity === 'shiva';
+  // Word-boundary: "Shraddha" me "radha" match na ho.
+  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|कृष्ण|राधा|वृंदावन|गोविंद/.test(lyricsText.toLowerCase());
+  const drill = /drill|dhol|thard|kejar/.test(songType) || /drill|dhol/.test(text)
+    || (isDevotional && Number(bpm || 0) >= 100);
+  const punjabi = /punjabi|gurmukhi|ਪੰਜਾਬੀ/.test(text);
+  const english = /\benglish\b/i.test(String(language || ''));
+  if (shivaHit && !krishnaHit) {
+    return {
+      visualStyle: drill ? 'bholenath_devotional_drill' : 'bholenath_devotional',
+      visualStyleLabel: drill ? 'Bholenath dharmik drill' : 'Bholenath dharmik',
+      mood: 'bhakti',
+      direction: drill
+        ? 'This is a devotional DRILL song about Lord Shiva (Bholenath). Match every lyric line with high energy devotional visuals: Lord Shiva in tandav on the Kashi ghats, trishul, damru, crescent moon, matted jata, Shiva lingam with saffron flags, devotees playing dhol in a procession, saffron clad crowds, holy Ganga at dawn, Nandi, Shiva family darshan, trishul raised against storm clouds. Keep the SAME divine Shiva face in every scene.'
+        : 'This is a devotional bhakti song about Lord Shiva (Bholenath). Match every lyric line with devotional visuals: Shiva lingam with aarti lamps, trishul, damru, crescent moon, matted jata, Ganga flowing, saffron flags, devotees with folded hands, temple corridor, Kashi ghats at dawn, Nandi, peaceful darshan of Shiva with family. Keep the SAME divine Shiva face in every scene.',
+    };
+  }
+  if (krishnaHit) {
+    return {
+      visualStyle: 'krishna_devotional',
+      visualStyleLabel: 'Krishna dharmik',
+      mood: 'bhakti',
+      direction: 'This is a devotional bhakti song about Lord Krishna. Match every lyric line with devotional visuals: Krishna with flute and peacock feather, Vrindavan Yamuna bank, tulsi garden, temple aarti, devotees with folded hands, cows, garlanded shrine, sunrise flute scene. Keep the SAME Krishna face in every scene.',
+    };
+  }
+  if (isDevotional) {
+    return {
+      visualStyle: 'devotional',
+      visualStyleLabel: 'Dharmik bhakti',
+      mood: 'bhakti',
+      direction: 'This is a devotional bhakti song. Match every lyric line with devotional visuals: temple lamp aarti, devotees with folded hands, divine darshan, bells, marigold garlands, holy river at dawn, incense smoke, festival procession. Keep every deity or holy figure identical in every scene.',
+    };
+  }
+  if (punjabi) {
+    return {
+      visualStyle: 'punjabi_folk',
+      visualStyleLabel: 'Punjabi folk',
+      mood: 'energy',
+      direction: 'This is a Punjabi folk song. Match every lyric line with bhangra and Punjabi village visuals: dhol players, bhangra dancers in Punjabi attire, mustard fields, village haveli, sangeet stage, traditional Punjabi wedding, warm golden evening light.',
+    };
+  }
+  if (english) {
+    return {
+      visualStyle: 'western_music_video',
+      visualStyleLabel: 'English music video',
+      mood: 'party',
+      direction: 'This is an English song. Match every lyric line with a modern western music video look: neon lit city stage, performance under spotlights, crowd with phones, rooftop at night, smoky club lights, stylish outfits, 35mm film still.',
+    };
+  }
+  return {
+    visualStyle: 'modern_music_video',
+    visualStyleLabel: 'Music video',
+    mood: 'energy',
+    direction: 'This is a music video. Match every lyric line literally with what the words describe, in the same language and mood as the song, cinematic 35mm film still, no text on screen.',
+  };
+}
+
+async function understandSongAudio(job, absPath) {
+  const key = songListenKey(job);
+  if (!key) return null;
+  const directory = path.join(WORKSPACE, '.song-listen', job.id);
+  await rm(directory, { recursive: true, force: true }).catch(() => {});
+  const chunks = await splitSongForListening(absPath, directory);
+  if (!chunks.length) return null;
+  const parts = [];
+  try {
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
+      await updateMediaJob(job, {
+        step: `🎧 Song sun rahe hain (${index + 1}/${chunks.length}) — lyrics, language aur type detect ho rahe hain…`,
+        progress: 6 + Math.round((index / Math.max(1, chunks.length)) * 4),
+      }).catch(() => {});
+      const part = await listenSongChunk(job, chunks[index], key).catch(() => null);
+      if (part) parts.push(part);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true }).catch(() => {});
+  }
+  if (!parts.length) return null;
+  const lyrics = [];
+  const seenLines = new Set();
+  for (const line of parts.flatMap((part) => part.lyrics || [])) {
+    const clean = String(line || '').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    // Same chorus line dobara dohraara dobara — repeat hatao (scene duplicate na ho).
+    const key = clean.toLowerCase();
+    if (seenLines.has(key)) continue;
+    seenLines.add(key);
+    // Lambi packed line (kai gaane ek saath) ko chhote beats me todo.
+    const words = clean.split(' ').filter(Boolean);
+    if (words.length > 14) {
+      for (let start = 0; start < words.length; start += 12) {
+        lyrics.push(words.slice(start, start + 12).join(' '));
+      }
+    } else {
+      lyrics.push(clean);
+    }
+  }
+  const language = pickSongValue(parts.map((part) => part.language)) || 'unknown';
+  const songType = pickSongValue(parts.map((part) => part.songType)) || 'other';
+  const isDevotional = parts.some((part) => part.isDevotional) || /devotional|bhakti|spiritual|religious/.test(songType);
+  const lyricsText = lyrics.join(' ');
+  const rawDeity = pickSongValue(parts.map((part) => part.deity));
+  // Lyrics me likha hua sabse reliable hai — model ka label galat bhi ho sakta hai.
+  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|शिव|भोलेनाथ|महादेव/.test(lyricsText);
+  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|कृष्ण|राधा|वृंदावन|गोविंद/.test(lyricsText.toLowerCase());
+  const deity = shivaHit ? 'shiva' : krishnaHit ? 'krishna' : rawDeity || 'none';
+  const visual = songVisualDirection({
+    language,
+    songType,
+    isDevotional,
+    deity,
+    lyricsText,
+    bpm: Number(job?.analysis?.bpm || 0),
+  });
+  return {
+    language,
+    songType,
+    isDevotional,
+    deity,
+    visualStyle: visual.visualStyle,
+    visualStyleLabel: visual.visualStyleLabel,
+    mood: visual.mood,
+    direction: visual.direction,
+    lyrics,
+    summary: parts.map((part) => part.summary).filter(Boolean).join(' ').slice(0, 400),
+    chunks: parts.length,
+    detectedAt: Date.now(),
+  };
+}
+
 async function runMediaJob(job) {
   if (mediaRunning.has(job.id)) return;
   mediaRunning.add(job.id);
@@ -3912,6 +4256,33 @@ async function runMediaJob(job) {
           }
         }
       }
+      // Uploaded song ko actually sun kar samjho — language, type (dharmik drill /
+      // Punjabi / English / normal) aur lyrics ke hisaab se visuals banein.
+      if (!Array.isArray(job.songProfile?.lyrics) || !job.songProfile.lyrics.length) {
+        const profile = await understandSongAudio(job, audioPath).catch(() => null);
+        if (profile?.lyrics?.length) {
+          const transcript = profile.lyrics.join('\n').slice(0, 20_000);
+          job.songProfile = profile;
+          job.audioTranscript = transcript;
+          job.storyAudioText = transcript;
+          job.mood = profile.mood || job.mood;
+          job.songDirection = profile.direction;
+          // Lyrics me Shiva/Bholenath hai to Bholenath master prompt lock lag jaye.
+          applyDefaultBholenathIdentity(job);
+          await updateMediaJob(job, {
+            songProfile: profile,
+            audioTranscript: transcript,
+            storyAudioText: transcript,
+            mood: job.mood,
+            step: `🎧 ${profile.language} · ${profile.songType} detect hua — ${profile.visualStyleLabel} visuals, ${profile.lyrics.length} lyric lines…`,
+            progress: 9,
+          });
+        } else {
+          await updateMediaJob(job, {
+            step: 'Song ka audio sun nahi paya — generic music video visuals bana rahe hain…',
+          }).catch(() => {});
+        }
+      }
     }
 
     const creds = mediaTtsCredentials.get(job.id) || {};
@@ -3922,10 +4293,20 @@ async function runMediaJob(job) {
       progress: 8,
     });
     const savedStoryLines = Array.isArray(job.storyLines) ? job.storyLines : [];
+    const songLyrics = Array.isArray(job.songProfile?.lyrics)
+      ? job.songProfile.lyrics.map((line) => String(line || '').trim()).filter(Boolean)
+      : [];
     let captions = savedStoryLines.length >= 2
       ? savedStoryLines.slice(0, job.sceneCount)
       : splitCaptions(job.prompt, job.sceneCount);
-    if (job.storyAudioPath) {
+    if (songLyrics.length >= 2) {
+      // Sun kar detect kiye gaye lyrics — har line ka apna visual scene.
+      captions = songLyrics.slice(0, Math.max(2, Number(job.sceneCount) || songLyrics.length));
+      await updateMediaJob(job, {
+        step: `🎧 ${captions.length} lyric lines detect hue — har line ka apna visual scene banega…`,
+        progress: 18,
+      });
+    } else if (job.storyAudioPath) {
       // User ne pehle story ki audio banayi hai — wahi text, wahi length, wahi narration.
       const storySource = String(job.storyAudioText || job.prompt || '').trim();
       captions = splitCaptions(storySource, job.sceneCount);
@@ -4007,7 +4388,13 @@ async function runMediaJob(job) {
           await updateMediaJob(job, { step: note, progress: 15 });
         });
         lineImages = generated.lineImages;
-        job.characterBible = generated.characterBible || job.characterBible || '';
+        // Model ka naya character bible add karo — par identity lock (master prompt)
+        // pehle hi shuru me lock rahe, warna face lock chala jayega.
+        const modelBible = String(generated.characterBible || '').replace(/\s+/g, ' ').trim();
+        const existingBible = String(job.characterBible || '').replace(/\s+/g, ' ').trim();
+        job.characterBible = existingBible && modelBible && !existingBible.includes(modelBible.slice(0, 60))
+          ? `${existingBible} ${modelBible}`.slice(0, 6000)
+          : (modelBible || existingBible);
         await updateMediaJob(job, {
           characterBible: job.characterBible,
           step: `Story ke ${lineCount} lines ke visual beats ready — characters locked…`,
@@ -10298,19 +10685,46 @@ const FFMPEG_OPERATIONS = new Set([
   'trim', 'compress', 'convert', 'mute', 'add-audio', 'extract-audio', 'resize', 'merge',
 ]);
 
+const ffmpegBinaryCache = new Map();
+// FFmpeg/ffprobe yahan se mil sakte hain: env path, app ke runtime folder,
+// dev/portable build ke bundled folders, ya system PATH. Isse dev mode me bhi
+// analyze/render chalta hai (warna duration 0 ho kar timeline me 5s clip banti thi).
 async function ffmpegExecutable(kind = 'ffmpeg') {
-  const candidates = kind === 'ffprobe'
-    ? [FFPROBE_BIN, 'ffprobe']
-    : [FFMPEG_BIN, 'ffmpeg'];
+  const exe = process.platform === 'win32' ? `${kind}.exe` : kind;
+  if (ffmpegBinaryCache.has(exe)) return ffmpegBinaryCache.get(exe);
+  const configured = kind === 'ffprobe'
+    ? String(process.env.FFPROBE_PATH || '').trim()
+    : String(process.env.FFMPEG_PATH || '').trim();
+  const candidates = [
+    configured,
+    kind === 'ffprobe' ? FFPROBE_BIN : FFMPEG_BIN,
+    path.join(__dirname, 'runtime', exe),
+    path.join(__dirname, 'installer', 'staging', 'runtime', exe),
+    path.join(__dirname, 'installer', 'packages', 'ffmpeg', exe),
+  ].filter(Boolean);
+  let found = null;
   for (const candidate of candidates) {
+    const value = String(candidate).trim();
+    if (!value) continue;
     try {
-      await access(candidate);
-      return candidate;
+      await access(value);
+      found = value;
+      break;
     } catch {
       /* try next */
     }
   }
-  return null;
+  if (!found) {
+    // PATH fallback — system install ho to bare command name kaam karta hai.
+    try {
+      const probe = spawnSync(kind, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+      if (probe.status === 0) found = kind;
+    } catch {
+      /* PATH me bhi nahi hai */
+    }
+  }
+  ffmpegBinaryCache.set(exe, found);
+  return found;
 }
 
 async function ffmpegEncoderSet(bin) {
@@ -10685,7 +11099,8 @@ async function analyzeStudioMedia(filePath) {
     ...info,
     available: true,
     kind: video ? 'video' : (audio ? 'audio' : 'image'),
-    duration: Number(probe.format?.duration) || 0,
+    // Kuch containers me format duration missing hota hai — stream se lo.
+    duration: Number(probe.format?.duration) || Number(video?.duration) || Number(audio?.duration) || 0,
     width: Number(video?.width) || 0,
     height: Number(video?.height) || 0,
     fps: String(video?.avg_frame_rate || '0/1'),
@@ -12813,7 +13228,14 @@ const server = http.createServer(async (req, res) => {
             fx: [],
             transition: null,
           };
+          // Imported audio/video ki poori length use karo — frontend ka 5s
+          // placeholder duration file ko kaat deta tha.
+          if (clip.path && (track.type === 'audio' || track.type === 'video')) {
+            const probed = await studioClipFileDuration(clip);
+            if (probed > 0) clip.duration = probed;
+          }
           track.clips.push(clip);
+          extendJobDurationForClip(job, clip);
         } else if (action === 'remove-clip') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
           if (!track) return sendJson(res, 404, { error: 'Track not found.' });
@@ -12832,6 +13254,7 @@ const server = http.createServer(async (req, res) => {
           if (payload.locked !== undefined) clip.locked = Boolean(payload.locked);
           if (payload.fx !== undefined) clip.fx = Array.isArray(payload.fx) ? payload.fx.slice(0, 30) : [];
           if (payload.transition !== undefined) clip.transition = payload.transition ? String(payload.transition).slice(0, 60) : null;
+          extendJobDurationForClip(job, clip);
         } else if (action === 'update-track') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
           if (!track) return sendJson(res, 404, { error: 'Track not found.' });
@@ -12882,6 +13305,35 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/draft') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON body.' });
+      }
+      try {
+        // Sirf timeline ke liye khali project — import ki file turant clip ban jaye.
+        const audioPath = payload.audioPath ? String(payload.audioPath) : null;
+        const job = await createMediaJob({
+          prompt: String(payload.prompt || 'Imported media timeline'),
+          type: payload.type || 'song',
+          ratio: payload.ratio || '16:9',
+          studio: true,
+          draft: true,
+          audioPath,
+          durationSeconds: Number(payload.durationSeconds) || 0,
+          sourceAssets: Array.isArray(payload.sourceAssets) ? payload.sourceAssets : [],
+        });
+        job.step = 'Timeline ready — file import karo';
+        job.stage = 'story';
+        await updateMediaJob(job, { step: job.step, stage: job.stage, status: 'assets' });
+        return sendJson(res, 201, job);
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Timeline project nahi bana.' });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/video-studio/render') {
       let payload;
       try {
@@ -12895,6 +13347,9 @@ const server = http.createServer(async (req, res) => {
           const existing = mediaJobs.find((item) => item.id === String(payload.jobId));
           const ready = (existing?.scenes || []).filter((scene) => scene.image || scene.video);
           if (existing && ready.length) {
+            // Naya imported audio/video reuse ke time bhi apply ho — purana
+            // track na chhode, warna nayi file timeline me dikhti hi nahi.
+            await applyStudioTimelinePayload(existing, payload);
             mediaTtsCredentials.set(existing.id, {
               key: apiKeyFrom(req),
               baseUrl: baseUrlFrom(req),
@@ -13433,7 +13888,13 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === '/api/file' && (req.method === 'GET' || req.method === 'HEAD')) {
       const raw = String(url.searchParams.get('path') || '');
-      const target = path.resolve(raw);
+      // Relative path hamesha Nova workspace ke andar hota hai (media-jobs/...,
+      // uploads/...) — CWD ke against resolve karne se thumbnails toot rahe the.
+      let clean = raw.replace(/\\/g, '/').trim();
+      if (clean.startsWith('/workspace/')) clean = clean.slice('/workspace/'.length);
+      const target = path.isAbsolute(clean)
+        ? path.resolve(clean)
+        : path.resolve(WORKSPACE, clean);
       if (!raw || !pathInAllowedFolders(target)) {
         return sendJson(res, 403, { error: 'File is outside the allowed folders.' });
       }
