@@ -358,7 +358,7 @@ const MEDIA_FALLBACK = {
     { id: 'veo-3.1-generate-preview', title: 'Gemini Veo 3.1', note: 'Google AI Studio · aapki key · 720p', provider: 'gemini', status: 'locked' },
     { id: 'agnes-video-v2.5', title: 'Agnes video v2.5', note: 'Agnes.ai · free API · async task', provider: 'agnes', status: 'works' },
     { id: 'nvidia/cosmos3-nano', title: 'Cosmos 3 Nano', note: 'NVIDIA NIM · text→video · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
-    { id: 'wan-ai/wan2.2-animate-2-14b', title: 'Wan 2.2 Animate', note: 'NVIDIA NIM · image→video · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'wan-ai/wan2.2-animate-2-14b', title: 'Wan 2.2 Animate', note: 'NVIDIA · self-hosted only · hosted API nahi', provider: 'nvidia', status: 'locked' },
     { id: 'arena', title: 'Arena.ai Max', note: 'free credits · login once', provider: 'arena', status: 'works' },
   ],
 };

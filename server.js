@@ -246,7 +246,7 @@ const NVIDIA_NIM_VIDEO_MODELS = [
   {
     id: 'wan-ai/wan2.2-animate-2-14b',
     title: 'Wan 2.2 Animate',
-    note: 'NVIDIA NIM · image→video · key me enable karo',
+    note: 'NVIDIA NIM · self-hosted only · hosted API me endpoint nahi (404)',
     status: 'locked',
     kind: 'wan',
   },
@@ -2511,6 +2511,12 @@ async function generateCosmosAsset(prompt, mode, ratio = '16:9', options = {}) {
 async function generateNvidiaVideo(prompt, options = {}) {
   const requested = String(options.model || '').trim();
   const known = NVIDIA_NIM_VIDEO_MODELS.some((item) => item.id === requested);
+  if (/wan/i.test(requested)) {
+    throw new Error(
+      'Wan 2.2 Animate hosted NVIDIA API me available nahi hai (404) — ye self-hosted NIM hai aur isko driving video + image chahiye. '
+      + 'AI Video ke liye nvidia/cosmos3-nano ya free LTX-Video use karein.',
+    );
+  }
   if (requested && !known && !requested.includes('cosmos')) {
     throw new Error(
       `NVIDIA NIM video model unknown: ${requested}. Free video models: ${NVIDIA_NIM_VIDEO_MODELS.map((item) => item.id).join(', ')}`,
