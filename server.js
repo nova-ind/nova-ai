@@ -239,7 +239,7 @@ const NVIDIA_NIM_VIDEO_MODELS = [
   {
     id: 'nvidia/cosmos3-nano',
     title: 'Cosmos 3 Nano',
-    note: 'NVIDIA NIM · text→video · key me enable karo',
+    note: 'NVIDIA NIM · free · text→video + image→video · key me enable karo',
     status: 'locked',
     kind: 'cosmos',
   },
@@ -2237,15 +2237,15 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
     if (!value || chain.includes(value)) return;
     const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(value);
     if (!spec) return;
-    if (nvidiaModelStatus.get(value) === 'locked') return;
+    // Purana 'locked' flag ab block nahi karta — nayi/enable key par har model try hoga.
+    // 404 fast fail hoti hai, isliye saare NVIDIA image models try karna safe hai.
     const downUntil = nvidiaDownUntil.get(value) || 0;
     if (downUntil > Date.now() && value !== requested) return;
     chain.push(value);
   };
   push(requested || 'auto');
-  push('black-forest-labs/flux-3-image-klein');
-  push('black-forest-labs/flux.2-klein-4b');
-  push('black-forest-labs/flux.1-schnell');
+  // User ne maanga hai: saare NVIDIA image models unlock/try. Requested pehle, baaki fallback.
+  for (const item of NVIDIA_NIM_IMAGE_MODELS) push(item.id);
   if (!chain.length) chain.push(requested || 'black-forest-labs/flux-3-image-klein');
 
   let lastError = null;
@@ -2431,6 +2431,9 @@ async function resolveNvidiaEditImage(prompt, ratio, options = {}, key = '') {
   }
   const sourcePath = String(options?.sourcePath || '').trim();
   if (sourcePath) sourceCandidates.push(path.resolve(sourcePath));
+  // AI Video mode: scene image ko Cosmos image2video me reference ke jati hai.
+  const imagePath = String(options?.imagePath || '').trim();
+  if (imagePath) sourceCandidates.push(path.isAbsolute(imagePath) ? imagePath : path.join(WORKSPACE, imagePath));
   const workspaceRoot = path.resolve(WORKSPACE);
   for (const file of sourceCandidates) {
     try {
@@ -2459,22 +2462,29 @@ async function generateCosmosAsset(prompt, mode, ratio = '16:9', options = {}) {
   const key = nvidiaKey(options);
   if (!key) throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo.');
   const resolution = ratio === '9:16' ? '480_9_16' : ratio === '1:1' ? '480_1_1' : '480_16_9';
+  const videoMode = mode === 'image2video' ? 'image2video' : 'text2video';
   const body = {
-    model_mode: mode,
+    model_mode: videoMode === 'text2image' ? 'text2image' : videoMode,
     prompt: String(prompt || '').slice(0, 4000),
     resolution,
     num_inference_steps: 35,
     seed: 42,
   };
-  if (mode === 'text2video') {
+  if (mode === 'text2image') body.model_mode = 'text2image';
+  if (mode !== 'text2image') {
     body.num_frames = 25;
     body.fps = 24;
+  }
+  if (mode === 'image2video') {
+    // NVIDIA Cosmos 3 Nano image2video: input_reference = data:image/...;base64,...
+    // Scene image di jaati hai taaki har clip me wahi character rahe.
+    body.input_reference = await resolveNvidiaEditImage(prompt, ratio, options, key);
   }
   const response = await nvidiaPost(
     '/v1/cosmos/nvidia/cosmos3-nano',
     body,
     key,
-    mode === 'text2video' ? 15 * 60_000 : 6 * 60_000,
+    mode === 'text2image' ? 6 * 60_000 : 15 * 60_000,
   );
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -2500,7 +2510,10 @@ async function generateNvidiaVideo(prompt, options = {}) {
       `NVIDIA NIM video model unknown: ${requested}. Free video models: ${NVIDIA_NIM_VIDEO_MODELS.map((item) => item.id).join(', ')}`,
     );
   }
-  return generateCosmosAsset(prompt, 'text2video', options.ratio || '16:9', options);
+  // Scene image mil gaya to image2video — AI clip usi character ke saath banta hai.
+  // Nahi mila to text2video (direct short clip).
+  const hasImage = Boolean(options.imagePath || options.sourceImage || options.sourcePath);
+  return generateCosmosAsset(prompt, hasImage ? 'image2video' : 'text2video', options.ratio || '16:9', options);
 }
 
 async function fetchImageResult(prompt, model, provider, ratio, count = 1, options = {}) {
@@ -2951,6 +2964,7 @@ async function createMediaJob(payload = {}) {
   if (!prompt) throw new Error('Prompt is required.');
   const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
   const style = String(payload.style || inferMediaStyle(prompt, type)).slice(0, 60);
+  const requestedVideoMode = String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images';
   const studio = payload.studio === true;
   const limitFx = studio ? 24 : 8;
   const fx = (Array.isArray(payload.fx) ? payload.fx : String(payload.fx || '').split(','))
@@ -3061,15 +3075,14 @@ async function createMediaJob(payload = {}) {
     narration: payload.narration !== false,
     voice: String(payload.voice || '').slice(0, 120),
     analysis: null,
-    useAiVideo:
-      payload.useAiVideo !== false &&
-      (Boolean(mediaKey) || String(payload.videoProvider || DEFAULT_VIDEO_PROVIDER) === 'ltx'),
+    // AI Video mode me har scene ka real AI clip banta hai — key/provider se independent.
+    useAiVideo: payload.useAiVideo !== false && requestedVideoMode === 'ai',
     imageModel: String(payload.imageModel || DEFAULT_IMAGE_MODEL).slice(0, 120),
     videoModel: String(payload.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120),
     imageProvider: String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40),
     videoProvider: String(payload.videoProvider || DEFAULT_VIDEO_PROVIDER).slice(0, 40),
     // 'images' = images se video (zoom/pan) | 'ai' = har scene ka apna AI video clip.
-    videoMode: String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images',
+    videoMode: requestedVideoMode,
     chatId: payload.chatId ? String(payload.chatId).slice(0, 80) : null,
     // Har story ka apna ChatGPT chat — id ke saath save hota hai taaki resume same chat me ho.
     chatGptChatId: null,
@@ -3378,6 +3391,7 @@ async function createStudioVideoClip(payload = {}) {
       voice: '',
       analysis: null,
       useAiVideo: true,
+      videoMode: 'ai',
       imageModel: String(payload.imageModel || DEFAULT_IMAGE_MODEL).slice(0, 120),
       videoModel: String(payload.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120),
       imageProvider: String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40),

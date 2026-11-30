@@ -2305,7 +2305,8 @@ async function drainQueuedTurns() {
 // Chat text se mode: "ai video" = real clip per scene, "image mode" = images se video.
 function detectVideoMode(text) {
   const value = String(text || '').toLowerCase();
-  if (/\b(ai video|ai clip|ai se video|ai se banao|gemini|veo|grok|xai|real ai|ai generated|ai motion|ltx movie)\b/.test(value)) return 'ai';
+  // "NVIDIA ke free video model se AI video", "Gemini jaisa video", "Grok se clip" — sab AI Video mode.
+  if (/ai video|ai clip|ai se video|ai se banao|gemini|veo|grok|xai|nvidia|cosmos|free video model|real ai|ai generated|ai motion|ltx movie|gemini jaisa|gemini ki tarah|jaise gemini/i.test(value)) return 'ai';
   if (/\b(video editing|video edit|edit.*video|timeline|trim karo|cut karo)\b/.test(value)) return 'edit';
   if (/\b(image mode|images se|image se|photos se|photo se|img se|images se video)\b/.test(value)) return 'images';
   return '';
@@ -2314,8 +2315,11 @@ function detectVideoMode(text) {
 function resolveVideoProviderForMode(text, mode) {
   const value = String(text || '').toLowerCase();
   if (mode !== 'ai') return String(settings.videoProvider || 'auto');
+  // Text me jis provider ka naam hai, usi ko use karo — "nvidia se ai video" ab NVIDIA Cosmos chalega.
   if (/\b(grok|xai)\b/.test(value)) return 'grok';
-  if (/\b(gemini|veo|google ai)\b/.test(value)) return 'gemini';
+  if (/gemini|veo|google ai/.test(value)) return 'gemini';
+  if (/nvidia|cosmos/.test(value)) return 'nvidia';
+  if (/\bltx\b/.test(value)) return 'ltx';
   const picked = String(settings.videoProvider || 'auto');
   return picked === 'auto' ? 'ltx' : picked;
 }
@@ -2324,8 +2328,10 @@ function resolveVideoModelForMode(mode, provider) {
   if (mode !== 'ai') return settings.mediaModels.video;
   if (provider === 'gemini') return 'veo-3.1-generate-preview';
   if (provider === 'grok') return 'grok-imagine-video-1.5';
+  // NVIDIA Cosmos 3 Nano = free video model. Scene image2video se character same rehta hai.
+  if (provider === 'nvidia') return 'nvidia/cosmos3-nano';
   // AI Video mode me scene ki image se motion — character same rehta hai.
-  if (provider === 'ltx' && settings.mediaModels.video === 'ltx') return 'ltx-image';
+  if (provider === 'ltx') return settings.mediaModels.video === 'ltx' ? 'ltx-image' : (settings.mediaModels.video || 'ltx-image');
   return settings.mediaModels.video;
 }
 
