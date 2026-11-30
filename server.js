@@ -1425,7 +1425,7 @@ function splitCaptions(prompt, count) {
   ).slice(0, count);
 }
 
-async function generateStoryScriptWithModel(job, creds, baseCaptions) {
+async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress = null) {
   const key = String(creds?.key || '').trim();
   if (!key) throw new Error('Story model key unavailable.');
   const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
@@ -1433,6 +1433,9 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions) {
   const prompt = String(job.prompt || '').trim();
   const duration = Math.max(10, Number(job.durationSeconds) || 60);
   const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
+  // Story model slow ho jaye to 3 minute tak "likh raha hai" par atakna nahi —
+  // 45s baad local script fallback. User ko audio turant mil jata hai.
+  const storyTimeoutMs = Math.max(15_000, Math.min(180_000, Number(process.env.STORY_MODEL_TIMEOUT_MS) || 45_000));
   const secondsPerScene = Math.max(5, Math.round(duration / count));
   const targetWords = Math.max(35, Math.min(120, Math.round(secondsPerScene * 2.4)));
 
@@ -1456,6 +1459,9 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions) {
       lines.length ? `So far (do not repeat):\n${lines.slice(-4).join('\n')}` : '',
       `Generate the ${size} narration lines for scenes ${start + 1} to ${start + size} now.`,
     ].filter(Boolean).join('\n\n');
+    if (onProgress) {
+      try { await onProgress(`Story model scenes ${start + 1}-${start + size} likh raha hai…`); } catch { /* progress best-effort */ }
+    }
     const response = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -1472,7 +1478,7 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions) {
           { role: 'user', content: user },
         ],
       }),
-      signal: AbortSignal.timeout(180_000),
+      signal: AbortSignal.timeout(storyTimeoutMs),
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
@@ -1631,11 +1637,13 @@ function fallbackLineImagePrompts(job, line, basePrompt = '') {
   ));
 }
 
-async function generateVisualBeatsWithModel(job, captions, creds) {
+async function generateVisualBeatsWithModel(job, captions, creds, onProgress = null) {
   const key = String(creds?.key || '').trim();
   if (!key) throw new Error('Visual storyboard model key unavailable.');
   const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
   const model = String(process.env.STORYBOARD_MODEL || process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
+  // Visual storyboard bhi slow ho sakta hai — 45s baad local prompts se aage badho.
+  const storyboardTimeoutMs = Math.max(15_000, Math.min(180_000, Number(process.env.STORYBOARD_MODEL_TIMEOUT_MS) || 45_000));
   const lines = captions.map((line) => String(line || '').trim()).filter(Boolean);
   if (!lines.length) throw new Error('Visual storyboard ke liye story lines nahi mili.');
   const count = lines.length;
@@ -1661,6 +1669,9 @@ async function generateVisualBeatsWithModel(job, captions, creds) {
     `FULL STORY (${count} lines):\n${story}`,
     `Return exactly ${count} line entries now.`,
   ].filter(Boolean).join('\n\n');
+  if (onProgress) {
+    try { await onProgress(`Story padhi gayi — ${count} lines ke visual beats likhe ja rahe hain…`); } catch { /* progress best-effort */ }
+  }
   const response = await fetch(`${base}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -1677,7 +1688,7 @@ async function generateVisualBeatsWithModel(job, captions, creds) {
         { role: 'user', content: user },
       ],
     }),
-    signal: AbortSignal.timeout(180_000),
+    signal: AbortSignal.timeout(storyboardTimeoutMs),
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
@@ -3261,7 +3272,9 @@ async function runStudioImageJob(job) {
       await updateMediaJob(job, { step: 'Saved visual beats mil gaye — wahi chat se resume…', progress: 10 });
     } else {
       try {
-        const generated = await generateVisualBeatsWithModel(job, captions, creds);
+        const generated = await generateVisualBeatsWithModel(job, captions, creds, async (note) => {
+          await updateMediaJob(job, { step: note, progress: 15 });
+        });
         lineImages = generated.lineImages;
         job.characterBible = generated.characterBible || '';
       } catch {
@@ -3555,7 +3568,7 @@ async function runMediaJob(job) {
     const creds = mediaTtsCredentials.get(job.id) || {};
     await updateMediaJob(job, {
       step: 'Story script likhi ja rahi hai — pehle kahani, phir usi ki audio…',
-      progress: 10,
+      progress: 8,
     });
     const savedStoryLines = Array.isArray(job.storyLines) ? job.storyLines : [];
     let captions = savedStoryLines.length >= 2
@@ -3567,21 +3580,23 @@ async function runMediaJob(job) {
       captions = splitCaptions(storySource, job.sceneCount);
       await updateMediaJob(job, {
         step: `Aapki story audio mil gayi (${Math.round(job.durationSeconds)}s) — ${captions.length} scenes usi narration par ban rahe hain…`,
-        progress: 66,
+        progress: 18,
       });
     } else if (job.type === 'story' || job.type === 'cartoon' || job.type === 'meme') {
       if (Array.isArray(job.storyboardLines) && job.storyboardLines.length >= 2) {
         captions = job.storyboardLines.slice(0, job.sceneCount);
-        await updateMediaJob(job, { step: `Storyboard ke ${captions.length} scenes mil gaye — unhi par voice aur images…`, progress: 66 });
+        await updateMediaJob(job, { step: `Storyboard ke ${captions.length} scenes mil gaye — unhi par voice aur images…`, progress: 16 });
       } else if (savedStoryLines.length >= 2) {
-        await updateMediaJob(job, { step: `Saved story mil gayi — ${captions.length} lines wahin se resume…`, progress: 66 });
+        await updateMediaJob(job, { step: `Saved story mil gayi — ${captions.length} lines wahin se resume…`, progress: 16 });
       } else {
         try {
-          captions = await generateStoryScriptWithModel(job, creds, captions);
-          await updateMediaJob(job, { step: 'Asli story likhi gayi — ab usi par natural voice…', progress: 66 });
+          captions = await generateStoryScriptWithModel(job, creds, captions, async (note) => {
+            await updateMediaJob(job, { step: note, progress: 9 });
+          });
+          await updateMediaJob(job, { step: 'Asli story likhi gayi — ab usi par natural voice…', progress: 12 });
         } catch (err) {
           captions = buildStoryScript(job, captions);
-          await updateMediaJob(job, { step: `Story model unavailable (${String(err.message || err).slice(0, 90)}) — local script use kar rahe hain…`, progress: 66 });
+          await updateMediaJob(job, { step: `Story model unavailable (${String(err.message || err).slice(0, 90)}) — local script use kar rahe hain…`, progress: 12 });
         }
       }
     } else if (savedStoryLines.length < 2) {
@@ -3596,7 +3611,7 @@ async function runMediaJob(job) {
       storyLines: captions,
       stage: 'story',
       step: `Story ready — ${captions.length} scenes. Ab audio model se voice ban raha hai…`,
-      progress: 68,
+      progress: 13,
     });
 
     const lineCount = Math.max(1, captions.length);
@@ -3613,7 +3628,7 @@ async function runMediaJob(job) {
       step: canReuseBeats
         ? 'Saved visual beats mil gaye — wahi images ke saath aage badh rahe hain…'
         : `Poori story padh kar visual beats bana rahe hain — har line me 1 se 3 images ho sakti hain…`,
-      progress: 69,
+      progress: 14,
     });
     let lineImages = [];
     let visualBeats = [];
@@ -3637,7 +3652,9 @@ async function runMediaJob(job) {
       visualBeats = buildVisualBeats(job, captions, lineImages);
     } else {
       try {
-        const generated = await generateVisualBeatsWithModel(job, captions, creds);
+        const generated = await generateVisualBeatsWithModel(job, captions, creds, async (note) => {
+          await updateMediaJob(job, { step: note, progress: 15 });
+        });
         lineImages = generated.lineImages;
         job.characterBible = generated.characterBible || job.characterBible || '';
         await updateMediaJob(job, {
@@ -3667,7 +3684,7 @@ async function runMediaJob(job) {
       lineImagePrompts: lineImages,
       imagePrompts: sceneImagePrompts,
       step: `${captions.length} narration lines → ${visualBeats.length} matching images. Har image apni line ke saath sync hai…`,
-      progress: 9,
+      progress: 20,
     });
     // Naye beats bane ho to purani scene images hat do — warna purani image naye line ke saath galat lagegi.
     if (!canReuseBeats) {
@@ -3713,9 +3730,9 @@ async function runMediaJob(job) {
 
     if (job.narration && (!audioPath || job.studio)) {
       if (narrationPath) {
-        await updateMediaJob(job, { stage: 'voice', step: 'Saved voice track mil gayi — dobara nahi bana rahe…', progress: 18 });
+        await updateMediaJob(job, { stage: 'voice', step: 'Saved voice track mil gayi — dobara nahi bana rahe…', progress: 22 });
       } else {
-        await updateMediaJob(job, { stage: 'voice', step: 'Natural AI voice se har scene ki story line uske time par boli ja rahi hai…', progress: 18 });
+        await updateMediaJob(job, { stage: 'voice', step: 'Natural AI voice se har scene ki story line uske time par boli ja rahi hai…', progress: 22 });
         try {
           narrationPath = await buildTimedNarration(
             captions,
@@ -3729,10 +3746,10 @@ async function runMediaJob(job) {
           await updateMediaJob(job, {
             narrationPath: path.relative(WORKSPACE, narrationPath).replace(/\\/g, '/'),
             step: 'Pro natural voice ready — story scene ke saath sync hai…',
-            progress: 20,
+            progress: 26,
           });
         } catch (err) {
-          await updateMediaJob(job, { step: `AI voice unavailable (${String(err.message || err).slice(0, 90)}) — local film voice se banana…`, progress: 18 });
+          await updateMediaJob(job, { step: `AI voice unavailable (${String(err.message || err).slice(0, 90)}) — local film voice se banana…`, progress: 22 });
           try {
             narrationPath = await synthesizeNarration(
               narrationText,
@@ -3807,7 +3824,7 @@ async function runMediaJob(job) {
           stage: 'assets',
           completedScenes: ready,
           step: `Scene ${index + 1}/${visualBeats.length} ki image ready — voice track ke saath timeline me add ho gayi…`,
-          progress: 20 + Math.round(((index + 1) / visualBeats.length) * 45),
+          progress: 26 + Math.round(((index + 1) / visualBeats.length) * 39),
         });
       });
       if (imagePool.length !== visualBeats.length) {
@@ -3883,11 +3900,12 @@ async function runMediaJob(job) {
               clipOptions,
             );
           } catch (firstError) {
-            // User ne explicit NVIDIA/Gemini/Grok model maanga ho to chupke se Arena/LTX par mat jao.
             const explicitProvider = String(job.videoProvider || '').toLowerCase();
-            if (['nvidia', 'gemini', 'grok'].includes(explicitProvider)) throw firstError;
-            // Baaki providers fail ho to agla try karo — pipeline na ruke.
-            const fallbacks = explicitProvider === 'arena' ? ['ltx'] : ['ltx', 'arena'];
+            // Cosmos/Gemini/Grok locked ho to Studio chup na baith jaye — clear step ke saath
+            // sirf LTX (real AI video) try karo. Arena is path me kabhi nahi aata.
+            // Direct /api/video strict rehta hai (wahan koi silent fallback nahi).
+            const fallbacks = (explicitProvider === 'auto' ? ['ltx', 'arena'] : ['ltx'])
+              .filter((provider) => provider !== explicitProvider);
             let fellBack = false;
             for (const fallback of fallbacks) {
               try {
