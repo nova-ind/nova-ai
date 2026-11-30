@@ -6722,6 +6722,13 @@ function openSettings() {
   if (els.grokKeyInput) els.grokKeyInput.value = settings.mediaCredentials?.grokKey || '';
   if (els.agnesKeyInput) els.agnesKeyInput.value = settings.mediaCredentials?.agnesKey || '';
   if (els.nvidiaTokenInput) els.nvidiaTokenInput.value = settings.mediaCredentials?.nvidiaToken || '';
+  // NVIDIA rotate hoti hai to user nayi key main "API key" field me daalta hai.
+  // Dedicated NIM field khali ho to wahi key yahan bhi dikhado — ek hi key dono jagah chalegi.
+  if (els.nvidiaTokenInput && !els.nvidiaTokenInput.value && /^nvapi-/i.test(settings.apiKeys?.nvidia || '')) {
+    els.nvidiaTokenInput.value = settings.apiKeys.nvidia;
+    settings.mediaCredentials = { ...(settings.mediaCredentials || {}), nvidiaToken: settings.apiKeys.nvidia };
+    needsSettingsSave = true;
+  }
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, settings.mediaModels.video, MEDIA_FALLBACK.video);
   els.videoRatioSelect.value = settings.videoRatio || '16:9';
@@ -7932,6 +7939,12 @@ els.puterLoginBtn?.addEventListener('click', async () => {
 els.saveSettings.addEventListener('click', async () => {
   settings.provider = els.providerSelect.value;
   settings.apiKeys[settings.provider] = els.apiKeyInput.value.trim();
+  // NVIDIA key ek hi jagah daalo — main API key ya NIM field, dono me same key set kar do.
+  const nvidiaKeyFromMain = /^nvapi-/i.test(settings.apiKeys.nvidia || '') ? settings.apiKeys.nvidia : '';
+  const nvidiaKeyForNim = String(els.nvidiaTokenInput?.value || '').trim() || nvidiaKeyFromMain;
+  if (settings.provider === 'nvidia' && nvidiaKeyForNim && els.nvidiaTokenInput) {
+    els.nvidiaTokenInput.value = nvidiaKeyForNim;
+  }
   settings.imageProvider = els.imageProviderSelect.value || DEFAULT_SETTINGS.imageProvider;
   settings.imageRatio = els.imageRatioSelect.value || DEFAULT_SETTINGS.imageRatio;
   settings.videoProvider = els.videoProviderSelect.value || DEFAULT_SETTINGS.videoProvider;
@@ -7943,7 +7956,7 @@ els.saveSettings.addEventListener('click', async () => {
     geminiToken: els.geminiTokenInput?.value.trim() || '',
     grokKey: els.grokKeyInput?.value.trim() || '',
     agnesKey: els.agnesKeyInput?.value.trim() || '',
-    nvidiaToken: els.nvidiaTokenInput?.value.trim() || '',
+    nvidiaToken: settings.provider === 'nvidia' ? nvidiaKeyForNim : (els.nvidiaTokenInput?.value.trim() || ''),
   };
   syncActiveKey();
   settings.mediaModels.image = els.imageModelSelect.value || DEFAULT_SETTINGS.mediaModels.image;
