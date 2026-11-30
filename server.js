@@ -3883,8 +3883,11 @@ async function runMediaJob(job) {
               clipOptions,
             );
           } catch (firstError) {
-            // Ek provider fail ho to agla try karo — pipeline na ruke.
-            const fallbacks = job.videoProvider === 'arena' ? ['ltx'] : ['ltx', 'arena'];
+            // User ne explicit NVIDIA/Gemini/Grok model maanga ho to chupke se Arena/LTX par mat jao.
+            const explicitProvider = String(job.videoProvider || '').toLowerCase();
+            if (['nvidia', 'gemini', 'grok'].includes(explicitProvider)) throw firstError;
+            // Baaki providers fail ho to agla try karo — pipeline na ruke.
+            const fallbacks = explicitProvider === 'arena' ? ['ltx'] : ['ltx', 'arena'];
             let fellBack = false;
             for (const fallback of fallbacks) {
               try {
