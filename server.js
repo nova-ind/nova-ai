@@ -1997,7 +1997,10 @@ async function generateStockImages(prompt, count = 1) {
 // Server par global env key bhi hoti hai — dono me se jo mile use.
 function providerKeysFrom(req) {
   const agnes = String(req?.headers?.['x-agnes-key'] || '').trim().slice(0, 300);
-  const nvidia = String(req?.headers?.['x-nvidia-key'] || '').trim().slice(0, 300);
+  const apiKey = String(req?.headers?.['x-api-key'] || '').trim().slice(0, 300);
+  // Dedicated NVIDIA field khali ho to nvapi-... main API key bhi NIM ke liye use karo.
+  const nvidia = String(req?.headers?.['x-nvidia-key'] || '').trim().slice(0, 300)
+    || (/^nvapi-/i.test(apiKey) ? apiKey : '');
   const gemini = String(req?.headers?.['x-gemini-key'] || '').trim().slice(0, 300);
   const grok = String(req?.headers?.['x-grok-key'] || '').trim().slice(0, 300);
   return { agnesKey: agnes, nvidiaKey: nvidia, geminiKey: gemini, grokKey: grok };

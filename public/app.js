@@ -6872,6 +6872,11 @@ async function loadModels() {
 
 function apiHeaders() {
   const creds = settings.mediaCredentials || {};
+  // User aksar key ko "API key" field me daalta hai (apiKeys.nvidia).
+  // NIM calls ke liye use bhi x-nvidia-key bhejo, taaki dedicated field khali ho tab bhi key kaam kare.
+  const nvidiaKey = String(creds.nvidiaToken || '').trim()
+    || String(settings.apiKeys?.nvidia || '').trim()
+    || '';
   return {
     'content-type': 'application/json',
     'x-api-key': settings.apiKey || '',
@@ -6879,7 +6884,7 @@ function apiHeaders() {
     'x-upstream-base': settings.baseUrl || PROVIDERS.nvidia.base,
     // Agnes / NVIDIA keys browser se server ko har request me jaati hain.
     'x-agnes-key': String(creds.agnesKey || ''),
-    'x-nvidia-key': String(creds.nvidiaToken || ''),
+    'x-nvidia-key': nvidiaKey,
     'x-gemini-key': String(creds.geminiToken || ''),
     'x-grok-key': String(creds.grokKey || ''),
   };
