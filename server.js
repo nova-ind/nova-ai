@@ -1315,6 +1315,99 @@ function extractCharacterBible(text) {
   return cleanStoryCell(value).slice(0, 600);
 }
 
+// Studio mood → visual identity lock. Ye lock har image prompt ke aage lagta hai,
+// taaki "Bhakti / Bholenath" wale song me Bholenath hi dikhe, normal log ya random deity nahi.
+const STUDIO_MOOD_LIBRARY = [
+  { id: 'auto', label: 'Auto', lock: '' },
+  {
+    id: 'bhakti',
+    label: 'Bhakti · Bholenath / Shiva',
+    keywords: 'bhakti|bhakthi|bhajan|devotional|shiv|shiva|bholenath|bolenath|mahadev|mahadeva|shankar|trishul|ganga|kashi|भक्ति|भजन|शिव|भोलेनाथ|भोले|महादेव|त्रिशूल|गंगा|काशी',
+    lock: 'Mandatory subject: Lord Shiva / Bholenath only — matted dreadlock hair with a crescent moon, blue throat, tiger-skin cloth, snake around the neck, trident, calm divine face, ash and saffron ornaments. Repeat the SAME deity appearance in every scene. Setting: ancient Shiva temple, Himalayan cave, oil lamps, incense smoke, devotees, Ganga water. Devotional warm cinematic lighting. Never replace the deity with a generic person, modern crowd, poster, collage or another god.',
+  },
+  {
+    id: 'krishna',
+    label: 'Bhakti · Krishna / Radha',
+    keywords: 'krishna|radha|vrindavan|govinda|कृष्ण|राधा|वृंदावन|गोविंद',
+    lock: 'Mandatory subject: Lord Krishna with radiant blue skin, peacock feather crown, yellow silk dhoti and flute, with Radha in traditional Vrindavan attire. Keep the SAME faces, clothes and age in every scene. Setting: Vrindavan groves, Yamuna river, temples, flowers and warm devotional light. Never substitute generic people, poster art, collage or another deity.',
+  },
+  {
+    id: 'romantic',
+    label: 'Romantic',
+    keywords: 'romantic|romance|love|couple|प्रेम|रोमांटिक|जोड़ी',
+    lock: 'Mandatory subject: the same romantic couple with consistent faces, hair and clothes in every scene. Intimate cinematic framing, soft golden-hour light, gentle depth of field, no collage or text.',
+  },
+  {
+    id: 'sad',
+    label: 'Sad / Emotional',
+    keywords: 'sad|emotional|heartbreak|melancholy|गम|दर्द|उदास',
+    lock: 'Mandatory mood: quiet emotional cinematic storytelling with restrained expressions, muted cool tones, rain or dim interiors, consistent lead character appearance in every scene, no collage or text.',
+  },
+  {
+    id: 'energy',
+    label: 'Energy · Drill / Rap',
+    keywords: 'drill|rap|hip hop|energetic|party|dance|energy|dgaf|ड्रिल|रैप|ऊर्जा|नृत्य',
+    lock: 'Mandatory mood: high-energy cinematic rhythm with dynamic camera movement, neon and warm stage lights, confident body language, motion blur and beat-synced cuts. Keep the same lead subject/character in every scene, no collage, panels or text.',
+  },
+  {
+    id: 'cinematic',
+    label: 'Cinematic / Drama',
+    keywords: 'cinematic|drama|movie|film noir|सिनेमैटिक|फिल्म',
+    lock: 'Mandatory look: 35mm cinematic film still, anamorphic lens, dramatic motivated lighting, shallow depth of field, one coherent scene per image. Keep recurring characters visually identical, no collage or text.',
+  },
+  {
+    id: 'nature',
+    label: 'Nature / Peaceful',
+    keywords: 'nature|forest|mountain|ocean|peaceful|प्रकृति|जंगल|पहाड़|समुद्र',
+    lock: 'Mandatory subject: consistent natural world — mountains, forests, rivers or ocean with realistic light and weather. No random people unless specified, no collage, panels or text.',
+  },
+  {
+    id: 'comedy',
+    label: 'Fun / Comedy',
+    keywords: 'comedy|funny|meme|humour|humor|हास्य|कॉमेडी|मज़ा',
+    lock: 'Mandatory mood: playful comedic tone with expressive faces and light-hearted cinematic framing. Keep the same characters consistent in every scene, no collage, panels or text.',
+  },
+];
+
+function studioVisualIdentity(job) {
+  const source = [
+    job?.mood,
+    job?.prompt,
+    job?.storyAudioText,
+    job?.storyText,
+    job?.lyrics,
+    ...(Array.isArray(job?.sourceAssets) ? job.sourceAssets.map((asset) => asset?.name || '') : []),
+  ].filter(Boolean).join(' ').toLowerCase();
+  const requested = String(job?.mood || 'auto').trim().toLowerCase();
+  const explicit = STUDIO_MOOD_LIBRARY.find((item) => item.id === requested && item.id !== 'auto');
+  if (explicit) return explicit;
+  const detected = STUDIO_MOOD_LIBRARY.find((item) => {
+    if (!item.keywords || item.id === 'auto') return false;
+    return new RegExp(item.keywords, 'i').test(source);
+  });
+  return detected || STUDIO_MOOD_LIBRARY[0];
+}
+
+async function applyStudioVisualIdentity(job) {
+  const identity = studioVisualIdentity(job);
+  if (!identity.lock) return identity;
+  const existing = String(job.characterBible || '').trim();
+  const marker = identity.lock.slice(0, 60).toLowerCase();
+  if (!existing.toLowerCase().includes(marker)) {
+    job.characterBible = [identity.lock, existing].filter(Boolean).join(' ').slice(0, 1400);
+  }
+  if (job.mood !== identity.id || job.visualIdentity !== identity.lock) {
+    await updateMediaJob(job, {
+      mood: identity.id,
+      moodLabel: identity.label,
+      visualIdentity: identity.lock,
+      characterBible: job.characterBible,
+      step: `Mood lock: ${identity.label} — har scene me yahi subject/style rahega…`,
+    });
+  }
+  return identity;
+}
+
 function withCharacterBible(prompt, bible) {
   const text = String(prompt || '').trim();
   if (!bible || !text) return text;
@@ -1659,11 +1752,13 @@ async function generateVisualBeatsWithModel(job, captions, creds, onProgress = n
     'Example: "A big bell hangs near the temple entrance. Devotees ring it before entering, then see the deity." => 3 images: the bell at the entrance, devotees ringing it, and the devotee receiving darshan inside.',
     'Each image prompt: 25-55 English words, exactly one coherent scene, matching the exact subject/action/emotion of that part of the line. Add shot language: wide establishing shot, medium shot or close-up detail, plus lighting, mood and lens feel. For cinematic/song videos it must read like a 35mm film still, never a poster or collage. Never split panel, text or watermark.',
     'Every recurring character must keep the exact same age, face, hair, clothes and body proportions in every prompt.',
+    'If a visual identity lock is supplied, every single image prompt must contain that exact subject/style. Never replace it with generic people, random scenery, a poster, a collage or a different character/deity.',
     'Return ONLY valid JSON: {"characterBible":"...","lineImages":[{"line":1,"images":["prompt 1","prompt 2"]}]}',
     'lineImages must contain exactly one entry per narration line, in order. Do not add, skip, reorder or merge lines.',
   ].join('\n');
   const user = [
-    knownBible ? `Existing character lock: ${knownBible}` : '',
+    `Selected mood: ${String(job?.moodLabel || job?.mood || 'auto')}.`,
+    knownBible ? `MANDATORY visual identity lock: ${knownBible}` : '',
     hints ? `One-image hints already supplied by the user:\n${hints}` : '',
     `User idea: ${String(job.prompt || '').slice(0, 4000)}`,
     `FULL STORY (${count} lines):\n${story}`,
@@ -2967,13 +3062,15 @@ async function generateVideoSmart(prompt, options = {}) {
 }
 
 async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, provider, ratio = '16:9', options = {}) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  // Studio AI clips: free queue busy ho to 3 baar wait nahi — ek baar try, phir FFmpeg images se video.
+  const attempts = options.fastFail ? 1 : 3;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       return await fetchMediaBytes(kind, prompt, model, duration, provider, ratio, job, options);
     } catch (err) {
       if (cancelledJobs.has(job?.id)) throw new Error('Video cancelled.');
       const ltxBusy = /LTX-Video (error: null|queue|stream|download|image upload)|queue unavailable|Space down|timed out/i.test(err.message);
-      if (!ltxBusy || attempt === 2) throw err;
+      if (!ltxBusy || attempt === attempts - 1) throw err;
       await updateMediaJob(job, { step: 'LTX free queue busy — dobara try kar rahe hain…' });
       await sleep(6000);
     }
@@ -2983,11 +3080,14 @@ async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, prov
 
 async function createMediaJob(payload = {}) {
   const id = `mj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const fullPrompt = String(payload.prompt || '').trim();
-  const type = ['story', 'song', 'meme', 'cartoon'].includes(payload.type) ? payload.type : 'story';
+  // MP3-only Studio project me user text nahi likhta — uploaded audio hi prompt ka kaam karta hai.
+  const fullPrompt = String(payload.prompt || '').trim()
+    || (payload.audioPath ? 'Create a cinematic music video from the uploaded audio track.' : '');
+  const requestedType = ['story', 'song', 'meme', 'cartoon'].includes(payload.type) ? payload.type : '';
+  const type = requestedType || (payload.audioPath ? 'song' : 'story');
   // Storyboard (table + per-scene image prompts) 1200 chars me nahi aata — use 20k for stories.
   const prompt = fullPrompt.slice(0, type === 'story' ? 20_000 : 1200);
-  if (!prompt) throw new Error('Prompt is required.');
+  if (!prompt) throw new Error('Prompt ya uploaded MP3 chahiye.');
   const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
   const style = String(payload.style || inferMediaStyle(prompt, type)).slice(0, 60);
   const requestedVideoMode = String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images';
@@ -3045,8 +3145,10 @@ async function createMediaJob(payload = {}) {
   const requestedDuration = Number(payload.durationSeconds) || 0;
   // User ke text me likha duration ("15 मिनट", "10 minutes") — AI usi length ka video banaye.
   const promptDuration = collectDurationSeconds(prompt);
-  // Uploaded MP3 ki asli length hamesha match karegi. User di hui duration next priority.
-  const durationSeconds = Math.min(1200, Math.max(15,
+  // Uploaded MP3 ki asli length hamesha match karegi — 12s track ka 15s video nahi.
+  // Audio ho to minimum 5s, warna 15s (text-only story ke liye).
+  const minDuration = storyAudioDuration > 0 || audioDuration > 0 ? 5 : 15;
+  const durationSeconds = Math.min(1200, Math.max(minDuration,
     storyAudioDuration > 0
       ? Math.round(storyAudioDuration)
       : audioDuration > 0
@@ -3074,6 +3176,7 @@ async function createMediaJob(payload = {}) {
     prompt,
     ratio,
     style,
+    mood: String(payload.mood || 'auto').slice(0, 40),
     userId: String(payload.userId || ''),
     cloudSaved: Boolean(payload.userId),
     fx: fx.length ? fx : inferMediaFx(prompt),
@@ -3506,7 +3609,7 @@ async function renderExistingStudioJob(job) {
     renderMode: 'server',
     step: 'Saved images + audio track se final video render ho raha hai…',
   });
-  assembleVideoWithFfmpeg(job, directory, { narration, ambient }).catch(async (err) => {
+  renderWithFfmpegFallback(job, directory, { narration, ambient }).catch(async (err) => {
     await updateMediaJob(job, {
       status: 'error',
       error: String(err.message || err).slice(0, 600),
@@ -3538,6 +3641,43 @@ async function runMediaJob(job) {
     await updateMediaJob(job, { status: 'assets', step: 'Scene assets prepare ho rahe hain…', progress: 5 });
     const directory = path.join(WORKSPACE, 'media-jobs', job.id);
     await mkdir(directory, { recursive: true });
+
+    // Resume par pehle se bani scene files ko wapas job me connect karo — dobara image generate mat karo.
+    const savedSceneImages = new Map();
+    const savedSceneVideos = new Map();
+    try {
+      for (const file of await readdir(directory)) {
+        const imageMatch = /^scene-(\d+)\.(jpg|jpeg|png|webp)$/i.exec(file);
+        const videoMatch = /^scene-(\d+)\.mp4$/i.exec(file);
+        const index = imageMatch ? Number(imageMatch[1]) - 1 : (videoMatch ? Number(videoMatch[1]) - 1 : -1);
+        if (index < 0) continue;
+        const absolute = path.join(directory, file);
+        if (!(await fileUsable(absolute, 512))) continue;
+        const relative = `media-jobs/${job.id}/${file}`;
+        if (imageMatch) savedSceneImages.set(index, relative);
+        else savedSceneVideos.set(index, relative);
+      }
+      for (const [index, relative] of savedSceneImages) {
+        const scene = job.scenes[index] || { index: index + 1 };
+        if (!scene.image) scene.image = relative;
+        if (!scene.status || scene.status === 'pending') scene.status = 'image-ready';
+        job.scenes[index] = scene;
+      }
+      for (const [index, relative] of savedSceneVideos) {
+        const scene = job.scenes[index] || { index: index + 1 };
+        if (!scene.video) scene.video = relative;
+        if (!scene.status || scene.status === 'pending') scene.status = 'ready';
+        job.scenes[index] = scene;
+      }
+      const savedSceneCount = Math.max(0, ...[...savedSceneImages.keys(), ...savedSceneVideos.keys()].map((index) => index + 1));
+      if (savedSceneCount > Number(job.sceneCount || 0)) {
+        await updateMediaJob(job, {
+          sceneCount: savedSceneCount,
+          step: `Saved ${savedSceneCount} scenes mil gaye — inhi images/audio se aage badh rahe hain…`,
+        });
+      }
+    } catch { /* directory scan optional */ }
+
     const audioPath = resolveJobAudioPath(job.audioPath);
 
     if (audioPath && (job.type === 'song' || job.lyrics)) {
@@ -3566,6 +3706,8 @@ async function runMediaJob(job) {
     }
 
     const creds = mediaTtsCredentials.get(job.id) || {};
+    // Mood/subject lock pehle lagao — visual storyboard aur fallback prompts dono isi ko follow karenge.
+    await applyStudioVisualIdentity(job);
     await updateMediaJob(job, {
       step: 'Story script likhi ja rahi hai — pehle kahani, phir usi ki audio…',
       progress: 8,
@@ -3677,6 +3819,20 @@ async function runMediaJob(job) {
     }
     if (!visualBeats.length) throw new Error('Story se koi visual beat nahi bana.');
     const sceneImagePrompts = visualBeats.map((beat) => beat.prompt);
+    // Saved images zyada ho to unhe bhi timeline me rakho — koi image bekar na jaye.
+    const savedSceneTotal = Math.max(savedSceneImages.size, savedSceneVideos.size);
+    while (savedSceneTotal > sceneImagePrompts.length) {
+      const index = sceneImagePrompts.length;
+      const beat = visualBeats[index % visualBeats.length] || {};
+      const prompt = beat.prompt || job.imagePrompts?.[index]
+        || captions[index % Math.max(1, captions.length)] || `Scene ${index + 1}`;
+      sceneImagePrompts.push(prompt);
+      visualBeats.push({
+        ...beat,
+        lineIndex: index % Math.max(1, captions.length),
+        prompt,
+      });
+    }
     await updateMediaJob(job, {
       sceneCount: visualBeats.length,
       narrationLineCount: captions.length,
@@ -3686,8 +3842,9 @@ async function runMediaJob(job) {
       step: `${captions.length} narration lines → ${visualBeats.length} matching images. Har image apni line ke saath sync hai…`,
       progress: 20,
     });
-    // Naye beats bane ho to purani scene images hat do — warna purani image naye line ke saath galat lagegi.
-    if (!canReuseBeats) {
+    // User ki condition: ek baar images ban gayi to poori video me wahi reuse — kabhi scratch se nahi.
+    // Naye beats tabhi delete karte hain jab disk par koi saved scene hi na ho.
+    if (!canReuseBeats && savedSceneImages.size === 0 && savedSceneVideos.size === 0) {
       for (const scene of job.scenes || []) {
         scene.image = null;
         scene.video = null;
@@ -3699,6 +3856,10 @@ async function runMediaJob(job) {
           }
         }
       } catch { /* directory abhi nahi bani ya read fail */ }
+    } else if (!canReuseBeats && (savedSceneImages.size || savedSceneVideos.size)) {
+      await updateMediaJob(job, {
+        step: `Saved ${savedSceneImages.size || savedSceneVideos.size} scenes mil gayi — dobara image generate nahi, inhi se poori video banayenge…`,
+      });
     }
 
     // Story ke turant baad natural audio — timeline me images aur audio sath sath dikhte hain.
@@ -3844,6 +4005,8 @@ async function runMediaJob(job) {
     const useMotion = aiVideoMode
       ? true
       : (job.useAiVideo && job.sceneCount <= 8 && !job.analysis && !job.visualBeats?.length);
+    // AI clip free provider ek baar fail hua to baaki scenes pe time waste nahi — FFmpeg editor chalao.
+    let aiClipUnavailable = false;
     for (let index = 0; index < job.sceneCount; index += 1) {
       if (cancelledJobs.has(job.id)) throw new Error('Video cancelled.');
       const beat = job.visualBeats?.[index] || { lineIndex: index, prompt: job.imagePrompts?.[index] };
@@ -3869,7 +4032,7 @@ async function runMediaJob(job) {
         scene.status = job.studio && scene.video ? 'clip-ready' : 'image-ready';
       }
 
-      if (useMotion && !scene.video && !scene.videoError) {
+      if (useMotion && !aiClipUnavailable && !scene.video && !scene.videoError) {
         await updateMediaJob(job, {
           step: `Scene ${index + 1}/${job.sceneCount}: AI video clip ban raha hai…`,
           progress: 65 + Math.round(((index + 0.7) / job.sceneCount) * 5),
@@ -3885,6 +4048,8 @@ async function runMediaJob(job) {
             imageName: `scene-${String(index + 1).padStart(2, '0')}.jpg`,
             geminiKey: jobProviderKeys(job).geminiKey,
             grokKey: jobProviderKeys(job).grokKey,
+            // Free queue busy par 3 retries ka wait nahi — ek baar try, phir FFmpeg.
+            fastFail: true,
           };
           let bytes = null;
           let usedProvider = job.videoProvider;
@@ -3900,36 +4065,9 @@ async function runMediaJob(job) {
               clipOptions,
             );
           } catch (firstError) {
-            const explicitProvider = String(job.videoProvider || '').toLowerCase();
-            // Cosmos/Gemini/Grok locked ho to Studio chup na baith jaye — clear step ke saath
-            // sirf LTX (real AI video) try karo. Arena is path me kabhi nahi aata.
-            // Direct /api/video strict rehta hai (wahan koi silent fallback nahi).
-            const fallbacks = (explicitProvider === 'auto' ? ['ltx', 'arena'] : ['ltx'])
-              .filter((provider) => provider !== explicitProvider);
-            let fellBack = false;
-            for (const fallback of fallbacks) {
-              try {
-                usedProvider = fallback;
-                bytes = await fetchMediaBytesWithRetry(
-                  job,
-                  'video',
-                  motionPrompt,
-                  job.videoModel,
-                  job.clipSeconds,
-                  fallback,
-                  job.ratio,
-                  clipOptions,
-                );
-                fellBack = true;
-                await updateMediaJob(job, {
-                  step: `Scene ${index + 1}: ${job.videoProvider} clip nahi bani (${String(firstError?.message || firstError).slice(0, 60)}) — ${fallback.toUpperCase()} se bana rahe hain…`,
-                });
-                break;
-              } catch {
-                /* next fallback */
-              }
-            }
-            if (!fellBack) throw firstError;
+            // Studio me AI clip fail = seedha FFmpeg editor. Arena/LTX/Dusra provider nahi —
+            // user ne clear bola: images se free FFmpeg video hi chahiye. Direct /api/video strict rehta hai.
+            throw firstError;
           }
           const file = `scene-${String(index + 1).padStart(2, '0')}.mp4`;
           await writeFile(path.join(directory, file), bytes);
@@ -3939,6 +4077,13 @@ async function runMediaJob(job) {
         } catch (err) {
           scene.videoError = String(err.message || err).slice(0, 300);
           scene.status = scene.image ? 'image-ready' : 'pending';
+          if (!aiClipUnavailable) {
+            aiClipUnavailable = true;
+            await updateMediaJob(job, {
+              step: `${String(job.videoProvider || 'AI').toUpperCase()} free clip available nahi — FFmpeg editor saved images se poori video banayega…`,
+              progress: 74,
+            });
+          }
         }
       } else if (!scene.videoError) {
         scene.status = 'ready';
@@ -3955,6 +4100,12 @@ async function runMediaJob(job) {
 
     if (cancelledJobs.has(job.id)) throw new Error('Video cancelled.');
 
+    if (aiClipUnavailable) {
+      await updateMediaJob(job, {
+        step: `AI clip skip — ab FFmpeg editor ${job.scenes.length} saved images se final video bana raha hai…`,
+        progress: 75,
+      });
+    }
     const bin = await ffmpegExecutable('ffmpeg');
     if (!bin) {
       await updateMediaJob(job, {
@@ -3964,7 +4115,7 @@ async function runMediaJob(job) {
         step: 'Final video browser me render hona baaki hai…',
       });
     } else {
-      await assembleVideoWithFfmpeg(job, directory, { narration: narrationPath, ambient: ambientPath });
+      await renderWithFfmpegFallback(job, directory, { narration: narrationPath, ambient: ambientPath });
     }
   } catch (err) {
     // Cancel/stop kiya gaya job error me nahi jana chahiye.
@@ -4075,7 +4226,7 @@ async function resumeMediaJobs() {
         continue;
       }
       await updateMediaJob(job, { step: 'Restart ke baad FFmpeg render resume…', progress: 75 });
-      if (job.scenes?.length) assembleVideoWithFfmpeg(job, directory, {}).catch(() => {});
+      if (job.scenes?.length) renderWithFfmpegFallback(job, directory, {}).catch(() => {});
       else await updateMediaJob(job, { status: 'awaiting-render', step: 'Browser render resume…', progress: 75 });
     }
   }
@@ -10172,6 +10323,11 @@ async function runFfmpegCommand(bin, args, duration, onProgress, jobId) {
           ...errorLines.slice(-8),
           stderr.length > 1300 ? `${stderr.slice(0, 500)}\n…\n${stderr.slice(-450)}` : stderr,
         ].filter(Boolean).join('\n') || 'unknown error';
+        // Debug: exact FFmpeg command job folder me save — aise filter errors dobara trace karne ke liye.
+        if (jobId) {
+          const debugDir = path.join(WORKSPACE, 'media-jobs', jobId);
+          writeFile(path.join(debugDir, 'ffmpeg-args.txt'), runArgs.map((arg, i) => `[${i}] ${arg}`).join('\n'), 'utf8').catch(() => {});
+        }
         reject(new Error(`FFmpeg failed (${code}): ${detail}`));
       }
     });
@@ -11162,8 +11318,9 @@ function studioFxFilters(job, sceneIndex, startLabel) {
   if (fx.has('vignette')) apply('vignette=PI/4.5');
   if (fx.has('fade')) apply('colorlevels=romin=0.06:bomin=0.06');
   if (fx.has('glitch')) {
-    apply(`drawbox=x=0:y='h*0.24':w=w:h=7:color=cyan@0.35:t=fill:enable='gt(mod(t,2.4),2.1)'`);
-    apply(`drawbox=x=0:y='h*0.62':w=w:h=5:color=magenta@0.3:t=fill:enable='gt(mod(t,3.1),2.8)'`);
+    // drawbox me w/h box ke apne options hain — input size ke liye iw/ih lagana zaroori hai.
+    apply(`drawbox=x=0:y='ih*0.24':w=iw:h=7:color=cyan@0.35:t=fill:enable='gt(mod(t,2.4),2.1)'`);
+    apply(`drawbox=x=0:y='ih*0.62':w=iw:h=5:color=magenta@0.3:t=fill:enable='gt(mod(t,3.1),2.8)'`);
   }
   if (fx.has('glow') || fx.has('dreamy')) {
     const left = `s${sceneIndex}glowA`;
@@ -11204,45 +11361,47 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
     filters.push(`[${current}]${chain}[${label}]`);
     current = label;
   };
+  // drawbox ke x/y/w/h expressions me input size = iw/ih. w/h khud box ke options hain,
+  // unhe yahin use karne se FFmpeg "Error reinitializing filters" deta tha.
   if (ids.has('bounce')) {
-    apply(`drawbox=x='w/2-46+46*sin(${wave})':y='h-26':w=92:h=5:color=cyan@0.5:t=fill`);
+    apply(`drawbox=x='iw/2-46+46*sin(${wave})':y='ih-26':w=92:h=5:color=cyan@0.5:t=fill`);
   }
   if (ids.has('flicker')) {
-    apply(`drawbox=x=0:y=0:w=w:h=h:color=white@0.11:t=fill:enable='gt(sin(${wave}),0.72)'`);
+    apply(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.11:t=fill:enable='gt(sin(${wave}),0.72)'`);
   }
   if (ids.has('pulse')) {
-    apply(`drawbox=x='w*0.025':y='h*0.045':w='w*0.95':h='h*0.91':color='0x7cf7ff@0.38':t=7:enable='gt(sin(${wave}),0.12)'`);
+    apply(`drawbox=x='iw*0.025':y='ih*0.045':w='iw*0.95':h='ih*0.91':color='0x7cf7ff@0.38':t=7:enable='gt(sin(${wave}),0.12)'`);
   }
   if (ids.has('eqbars')) {
     for (let bar = 0; bar < 6; bar += 1) {
       const phase = `sin(${wave}+${bar * 0.8})`;
-      apply(`drawbox=x='w*${((bar + 1) / 7).toFixed(3)}-7':y='h*0.7':w=14:h='h*(0.04+0.24*abs(${phase}))':color='0xff4fd8@0.42':t=fill`);
+      apply(`drawbox=x='iw*${((bar + 1) / 7).toFixed(3)}-7':y='ih*0.7':w=14:h='ih*(0.04+0.24*abs(${phase}))':color='0xff4fd8@0.42':t=fill`);
     }
   }
   if (ids.has('orbit')) {
-    apply(`drawbox=x='w/2+(w*0.31)*cos(${wave})':y='h/2+(h*0.27)*sin(${wave})':w=16:h=16:color='0xffd166@0.6':t=fill`);
+    apply(`drawbox=x='iw/2+(iw*0.31)*cos(${wave})':y='ih/2+(ih*0.27)*sin(${wave})':w=16:h=16:color='0xffd166@0.6':t=fill`);
   }
   if (ids.has('glitch')) {
-    apply(`drawbox=x=0:y='h*0.2':w=w:h=8:color=cyan@0.38:t=fill:enable='gt(sin(${wave}),0.8)'`);
-    apply(`drawbox=x=0:y='h*0.51':w=w:h=5:color=magenta@0.34:t=fill:enable='gt(sin(${wave}+1.2),0.82)'`);
+    apply(`drawbox=x=0:y='ih*0.2':w=iw:h=8:color=cyan@0.38:t=fill:enable='gt(sin(${wave}),0.8)'`);
+    apply(`drawbox=x=0:y='ih*0.51':w=iw:h=5:color=magenta@0.34:t=fill:enable='gt(sin(${wave}+1.2),0.82)'`);
   }
   if (ids.has('sparkle')) {
     for (let dot = 0; dot < 4; dot += 1) {
       const phase = `${wave}+${dot * 1.4}`;
-      apply(`drawbox=x='w*(${((dot + 1) / 5).toFixed(2)}+0.08*sin(${phase}))':y='h*(0.2+0.12*cos(${phase}))':w=9:h=9:color=white@0.7:t=fill:enable='gt(sin(${phase}),0.4)'`);
+      apply(`drawbox=x='iw*(${((dot + 1) / 5).toFixed(2)}+0.08*sin(${phase}))':y='ih*(0.2+0.12*cos(${phase}))':w=9:h=9:color=white@0.7:t=fill:enable='gt(sin(${phase}),0.4)'`);
     }
   }
   if (ids.has('glowpulse')) {
-    apply(`drawbox=x='w*0.018':y='h*0.03':w='w*0.964':h='h*0.94':color='0x9ef01a@0.28':t=10:enable='gt(sin(${wave}),0.35)'`);
+    apply(`drawbox=x='iw*0.018':y='ih*0.03':w='iw*0.964':h='ih*0.94':color='0x9ef01a@0.28':t=10:enable='gt(sin(${wave}),0.35)'`);
   }
   if (ids.has('chroma')) {
     apply('chromashift=cbh=5:crh=-5');
-    apply(`drawbox=x=0:y=0:w=w:h=h:color='0x4361ee@0.08':t=fill:enable='gt(sin(${wave}),0.65)'`);
+    apply(`drawbox=x=0:y=0:w=iw:h=ih:color='0x4361ee@0.08':t=fill:enable='gt(sin(${wave}),0.65)'`);
   }
   if (ids.has('wavelength')) {
     for (let line = 0; line < 3; line += 1) {
       const phase = `${wave}+${line * 2.1}`;
-      apply(`drawbox=x='w/2+(w*0.34)*sin(${phase})':y='h*0.16':w=5:h='h*0.68':color='0x48cae4@0.4':t=fill`);
+      apply(`drawbox=x='iw/2+(iw*0.34)*sin(${phase})':y='ih*0.16':w=5:h='ih*0.68':color='0x48cae4@0.4':t=fill`);
     }
   }
   return { filters, current, count: sequence };
@@ -11262,6 +11421,10 @@ function studioAudioFx(fxList = []) {
 async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const bin = await ffmpegExecutable('ffmpeg');
   if (!bin) throw new Error('FFmpeg available nahi hai — installer reinstall karein.');
+  // Fallback levels: full FX → simple (no visualizers/zoompan) → plain concat.
+  // Har level me wahi saved scene images/audio use hote hain — koi regeneration nahi.
+  const simple = Boolean(options.simple);
+  const plain = Boolean(options.plain);
   const scenes = (job.scenes || []).filter((scene) => scene.image || scene.video);
   if (!scenes.length) throw new Error('Video ke liye koi scene media nahi mila.');
   // Render se pehle har scene file disk par honi chahiye — warna FFmpeg half render
@@ -11391,22 +11554,27 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
       : (motion === 3 ? `(iw-iw/zoom)*(1-on/${frames})` : centerX);
     const y = motion >= 2 ? '(ih-ih/zoom)/2' : centerY;
     const label = `s${index}base`;
-    if (scenes[index].video) {
+    const baseChain = `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
+      + `crop=${width}:${height},setsar=1`;
+    if (scenes[index].video || plain) {
       filters.push(
-        `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
-        + `crop=${width}:${height},setsar=1,fps=${fps},trim=duration=${durations[index].toFixed(3)},`
+        `${baseChain},fps=${fps},trim=duration=${durations[index].toFixed(3)},`
+        + `setpts=PTS-STARTPTS[${label}]`,
+      );
+    } else if (simple) {
+      filters.push(
+        `${baseChain},fps=${fps},trim=duration=${durations[index].toFixed(3)},`
         + `setpts=PTS-STARTPTS[${label}]`,
       );
     } else {
       filters.push(
-        `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
-        + `crop=${width}:${height},setsar=1,hue=s=1.07,`
+        `${baseChain},hue=s=1.07,`
         + `zoompan=z='${z}':x='${x}':y='${y}':d=1:s=${width}x${height}:fps=${fps},`
         + `trim=duration=${durations[index].toFixed(3)},setpts=PTS-STARTPTS[${label}]`,
       );
     }
     let tail = label;
-    if (job.studio) {
+    if (job.studio && !simple && !plain) {
       const fx = studioFxFilters(job, index, tail);
       filters.push(...fx.filters);
       tail = fx.current;
@@ -11419,19 +11587,27 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
 
   let current = scenes[0].renderLabel;
   let accumulated = durations[0];
-  for (let index = 1; index < count; index += 1) {
-    const label = `x${index}`;
-    const name = transitionNames[(index - 1) % transitionNames.length];
-    // xfade ka offset accumulated stream ke ANDAR hona chahiye. Offset ko bilkul
-    // stream ke end par rakhne se (jaise 20s par 20s) FFmpeg sirf pehla input deta hai
-    // aur video 20s par kat jaati thi — isi wajah se har video adhoori banti thi.
-    const offset = Math.max(0, accumulated - transition);
-    filters.push(
-      `[${current}][${scenes[index].renderLabel}]xfade=transition=${name}:duration=${transition.toFixed(3)}`
-      + `:offset=${offset.toFixed(3)}[${label}]`,
-    );
-    current = label;
-    accumulated = offset + durations[index];
+  if (plain) {
+    // Last-resort editor: xfade ke bina simple concat — FFmpeg ke almost saare builds me chaleta hai.
+    const labels = scenes.map((scene) => `[${scene.renderLabel}]`).join('');
+    filters.push(`${labels}concat=n=${count}:v=1:a=0[vconcat]`);
+    current = 'vconcat';
+    accumulated = target;
+  } else {
+    for (let index = 1; index < count; index += 1) {
+      const label = `x${index}`;
+      const name = transitionNames[(index - 1) % transitionNames.length];
+      // xfade ka offset accumulated stream ke ANDAR hona chahiye. Offset ko bilkul
+      // stream ke end par rakhne se (jaise 20s par 20s) FFmpeg sirf pehla input deta hai
+      // aur video 20s par kat jaati thi — isi wajah se har video adhoori banti thi.
+      const offset = Math.max(0, accumulated - transition);
+      filters.push(
+        `[${current}][${scenes[index].renderLabel}]xfade=transition=${name}:duration=${transition.toFixed(3)}`
+        + `:offset=${offset.toFixed(3)}[${label}]`,
+      );
+      current = label;
+      accumulated = offset + durations[index];
+    }
   }
   // Extra video/image track clips — center overlay (CapCut jaisa layer).
   extraVisualInputs.forEach((clip, position) => {
@@ -11571,6 +11747,37 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     resumeOnStart: false,
   });
   return output;
+}
+
+// FFmpeg filter support kabhi-kabhi limited hoti hai (custom builds). Pehle full FX,
+// phir simple zoom/pan ke bina, phir plain concat — teeno me wahi saved images/audio.
+async function renderWithFfmpegFallback(job, directory, options = {}) {
+  const isFilterFailure = (error) => {
+    const text = String(error?.message || error);
+    return !/Scene image missing|cancelled|available nahi/i.test(text)
+      && /filter|reinitial|invalid argument|failed to configure|error binding|unknown|option|conversion failed/i.test(text);
+  };
+  try {
+    return await assembleVideoWithFfmpeg(job, directory, options);
+  } catch (err) {
+    if (options.simple || !isFilterFailure(err)) throw err;
+    await updateMediaJob(job, {
+      step: 'FX filter is build me support nahi — simple FFmpeg editor wahi images se video bana raha hai…',
+      progress: 76,
+    }).catch(() => {});
+    let simpleError;
+    try {
+      return await assembleVideoWithFfmpeg(job, directory, { ...options, simple: true });
+    } catch (err2) {
+      simpleError = err2;
+    }
+    if (!isFilterFailure(simpleError)) throw simpleError;
+    await updateMediaJob(job, {
+      step: 'Transitions bhi skip — plain FFmpeg editor saved images se final video bana raha hai…',
+      progress: 77,
+    }).catch(() => {});
+    return assembleVideoWithFfmpeg(job, directory, { ...options, simple: true, plain: true });
+  }
 }
 
 function sanitizeSchedule(task) {

@@ -142,6 +142,7 @@ const els = {
   studioVideoNote: $('studioVideoNote'),
   studioCategory: $('studioCategory'),
   studioDuration: $('studioDuration'),
+  studioMood: $('studioMood'),
   studioRatio: $('studioRatio'),
   studioVoice: $('studioVoice'),
   studioNarration: $('studioNarration'),
@@ -4188,6 +4189,17 @@ async function uploadStudioAsset(file, role = null) {
   return asset;
 }
 
+function detectStudioMoodFromText(text) {
+  const value = String(text || '').toLowerCase();
+  if (/krishna|radha|vrindavan|govinda|कृष्ण|राधा|वृंदावन|गोविंद/.test(value)) return 'krishna';
+  if (/bhakti|bhakthi|bhajan|devotional|shiv|shiva|bholenath|bolenath|mahadev|shankar|trishul|ganga|kashi|भक्ति|भजन|शिव|भोलेनाथ|भोले|महादेव|त्रिशूल|गंगा|काशी/.test(value)) return 'bhakti';
+  if (/romantic|romance|love|couple|प्रेम|रोमांटिक|जोड़ी/.test(value)) return 'romantic';
+  if (/sad|emotional|heartbreak|melancholy|गम|दर्द|उदास/.test(value)) return 'sad';
+  if (/drill|rap|hip hop|energetic|party|dance|energy|ड्रिल|रैप|ऊर्जा|नृत्य/.test(value)) return 'energy';
+  if (/comedy|funny|meme|humour|humor|हास्य|कॉमेडी|मज़ा/.test(value)) return 'comedy';
+  return '';
+}
+
 async function importStudioFiles(files) {
   const items = [...(files || [])];
   if (!items.length) return;
@@ -4201,6 +4213,23 @@ async function importStudioFiles(files) {
   }
   renderStudioAssets();
   renderStudioMusicList();
+  // File name me "Bhakti/Bholenath/Drill" ho to mood apne aap select — user badal bhi sakta hai.
+  if (els.studioMood && els.studioMood.value === 'auto') {
+    const detected = detectStudioMoodFromText(items.map((file) => file.name).join(' '));
+    if (detected) {
+      els.studioMood.value = detected;
+      toast(`Mood auto-select: ${els.studioMood.selectedOptions[0]?.textContent || detected}`);
+    }
+  }
+  const moodLabel = els.studioMood?.selectedOptions?.[0]?.textContent || '';
+  if (items.some((file) => studioAssetKind(file) === 'audio')) {
+    if (els.studioTtsNote) {
+      els.studioTtsNote.textContent = 'MP3 ready — Create video dabayein, isi audio ki real length ka video banega.';
+    }
+    if (els.studioRenderNote) {
+      els.studioRenderNote.textContent = `MP3 ready · ${moodLabel} — isi track ke saath ${moodLabel.includes('Bhakti') ? 'devotional' : 'cinematic'} visuals banenge.`;
+    }
+  }
   toast(`${items.length} file(s) studio me ready`);
 }
 
@@ -4748,43 +4777,59 @@ function detectRequestedDuration(text) {
 function studioPayload() {
   const storyText = String(els.studioTtsText?.value || '').trim();
   const prompt = els.studioPrompt.value.trim() || storyText;
+  const audioAssets = studioState.assets.filter((asset) => asset.kind === 'audio');
+  const voiceAsset = audioAssets.find((asset) => asset.role === 'voice') || null;
+  const bgmAsset = audioAssets.find((asset) => asset.role === 'bgm') || null;
+  // Voice wali MP3 priority — warna pehli audio (sirf MP3 upload bhi yahi chalega).
+  const mainAudio = voiceAsset || audioAssets.find((asset) => asset !== bgmAsset) || bgmAsset || null;
+  const extraBgm = bgmAsset && bgmAsset !== mainAudio ? bgmAsset : null;
   const hasSceneAssets = studioState.assets.some((asset) => asset.role === 'scene');
-  if (!prompt && !hasSceneAssets) {
-    toast('Idea likho ya kam se kam ek image/video import karo');
+  const hasAudioAsset = Boolean(mainAudio || extraBgm);
+  if (!prompt && !hasSceneAssets && !hasAudioAsset) {
+    toast('Idea likho ya image/video/MP3 import karo — sirf MP3 se bhi video banega');
     return null;
   }
   const category = els.studioCategory.value || 'story';
   const voice = els.studioVoice.value || 'auto';
   const voiceText = { male: 'male', female: 'female', child: 'child', auto: '' }[voice] || '';
-  const voiceAsset = studioState.assets.find((asset) => asset.role === 'voice');
-  if (voiceAsset) els.studioNarration.checked = true;
+  // Uploaded voice MP3 hi narration hai — upar se AI voice mix mat karo.
+  const uploadedVoice = Boolean(voiceAsset);
+  if (uploadedVoice) els.studioNarration.checked = false;
   const studioMode = ['images', 'ai', 'edit'].includes(String(els.studioVideoMode?.value || ''))
     ? String(els.studioVideoMode.value) : 'images';
   const aiProvider = String(els.studioVideoModeProvider?.value || studioVideoProvider() || 'ltx');
+  const categoryType = /cartoon|anime|comic/.test(category) ? 'cartoon'
+    : /comedy|meme|funny/.test(category) ? 'meme'
+      : /music|song|gaana/.test(category) ? 'song' : 'story';
+  // Sirf MP3 hai aur story text nahi — ise song video ki tarah handle karo (TTS nahi).
+  const type = mainAudio && !storyText ? 'song' : categoryType;
+  const fallbackPrompt = mainAudio
+    ? `Create a cinematic music video from the uploaded audio track: ${mainAudio.name || 'MP3'}. One unique visual beat per audio section.`
+    : `Create a professional ${category} video from the uploaded media with cinematic editing.`;
   return {
-    prompt: prompt || `Create a professional ${category} video from the uploaded media with cinematic editing.`,
+    prompt: prompt || fallbackPrompt,
     chatId: activeChat()?.id,
     studio: true,
     category,
-    type: /cartoon|anime|comic/.test(category) ? 'cartoon'
-      : /comedy|meme|funny/.test(category) ? 'meme'
-        : /music|song|gaana/.test(category) ? 'song' : 'story',
+    type,
+    mood: els.studioMood?.value || 'auto',
     style: /cartoon|anime|comic/.test(category) ? 'cartoon' : 'cinematic',
     // Studio prompt me "15 मिनट" likha hai to AI usi length ka video banaye.
+    // MP3 upload ho to server ffprobe se uski asli length khud le lega.
     durationSeconds: detectRequestedDuration(prompt) || Number(els.studioDuration.value) || 60,
     ratio: els.studioRatio.value || '16:9',
     sourceAssets: studioState.assets.filter((asset) => asset.role === 'scene')
       .map((asset) => ({ path: asset.path, kind: asset.kind, name: asset.name, duration: asset.duration })),
-    audioPath: voiceAsset?.path || null,
+    audioPath: mainAudio?.path || null,
     storyAudioPath: studioState.storyAudio?.path || null,
     storyText: storyText || null,
-    bgmPath: studioState.assets.find((asset) => asset.role === 'bgm')?.path || null,
+    bgmPath: extraBgm?.path || null,
     fx: [...studioState.fx],
     transitions: [...studioState.transitions],
     visualizers: [...studioState.visualizers],
     audioFx: [...studioState.audioFx],
     bpm: Number(els.studioBpm.value) || 0,
-    narration: els.studioNarration.checked,
+    narration: uploadedVoice ? false : els.studioNarration.checked,
     voice: voiceText,
     // Image mode = uploaded images se poori video | AI Video = har scene ka real AI clip.
     useAiVideo: studioMode === 'ai',
@@ -4807,9 +4852,12 @@ async function renderStudioVideo() {
     : null;
   const payload = reuse ? { jobId: reuse.id } : studioPayload();
   if (!payload) return;
+  const mp3Video = payload.type === 'song' && Boolean(payload.audioPath) && !payload.storyText;
   els.studioRender.disabled = true;
   els.studioRender.textContent = 'Creating… autosave on';
-  els.studioRenderNote.textContent = 'Story, beats, voice, images, FX, visualizers aur render — sab chal rahe hain.';
+  els.studioRenderNote.textContent = mp3Video
+    ? 'MP3 ki real length ke hisaab se visuals, beats aur final video ban rahe hain — uploaded track hi audio hoga.'
+    : 'Story, beats, voice, images, FX, visualizers aur render — sab chal rahe hain.';
   try {
     const response = await fetch('/api/video-studio/render', {
       method: 'POST',
@@ -4821,7 +4869,11 @@ async function renderStudioVideo() {
     studioState.jobId = data.id;
     applyJobUpdate(data);
     renderStudioDashboard();
-    toast(reuse ? 'Saved images + audio se final video render ho raha hai' : 'Pro video ban raha hai — sidebar me progress dekhein');
+    toast(reuse
+      ? 'Saved images + audio se final video render ho raha hai'
+      : mp3Video
+        ? 'MP3 se video ban raha hai — sidebar me progress dekhein'
+        : 'Pro video ban raha hai — sidebar me progress dekhein');
   } catch (err) {
     els.studioRenderNote.textContent = err.message || 'Render start failed';
     toast(err.message || 'Render start failed');

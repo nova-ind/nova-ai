@@ -315,7 +315,7 @@
             <div class="section-head"><span class="eyebrow">Source</span><button class="text-btn" id="studioUpload">+ Import</button></div>
             <button class="drop-box" id="studioDrop" type="button">
               <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L8 8m4-4 4 4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" /></svg>
-              <span>Drop images, clips or audio</span>
+              <span>Drop images, clips or MP3 — sirf MP3 bhi chalega</span>
               <small>or click to browse</small>
             </button>
             <input id="studioFiles" type="file" multiple hidden accept="image/*,video/*,audio/*,.mp3,.wav,.m4a,.mp4,.mov,.webm" />
@@ -396,7 +396,20 @@
               </select></label>
             </div>
             <div class="field-row">
+              <label>Mood / look<select id="studioMood">
+                <option value="auto" selected>Auto · song name se</option>
+                <option value="bhakti">🕉️ Bhakti · Bholenath / Shiva</option>
+                <option value="krishna">🌸 Bhakti · Krishna / Radha</option>
+                <option value="romantic">💛 Romantic</option>
+                <option value="sad">💔 Sad / Emotional</option>
+                <option value="energy">🔥 Energy · Drill / Rap</option>
+                <option value="cinematic">🎬 Cinematic / Drama</option>
+                <option value="nature">🌿 Nature / Peaceful</option>
+                <option value="comedy">😄 Fun / Comedy</option>
+              </select></label>
               <label>Format<select id="studioRatio"><option value="16:9">16:9 wide</option><option value="9:16">9:16 reels</option></select></label>
+            </div>
+            <div class="field-row">
               <label>Voice<select id="studioVoice">
                 <option value="auto">Natural</option>
                 <option value="male">Male</option>
@@ -1078,7 +1091,7 @@
         <div class="field">
           <label class="check-row"><input id="soundToggle" type="checkbox" checked /> Task complete par audio notification bajayein (OpenCode-style chime)</label>
         </div>
-        <p class="help">Video Studio ka flow ab: <strong>story likho → usi ki audio (AI voice, fallback film voice + ambient score) → images → FFmpeg final video</strong>. Song upload karoge to video ki length MP3 ki actual length hogi (3 min ka song = 3 min video) aur BPM/beat ke hisaab se 20/30/50+ scenes banenge. Bing ek baar me 4 images deta hai — sab valid images check karke alag-alag scenes me lagayi jaati hain, ek hi image baar baar nahi. Zoom/pan FX, xfade transitions aur sfx/voice mixing included hai. <strong>Free stock images</strong> chuno to CC0/public-domain photos milti hain — AI key ki zarurat nahi.</p>
+        <p class="help">Video Studio ka flow ab: <strong>story likho → usi ki audio (AI voice, fallback film voice + ambient score) → images → FFmpeg final video</strong>. <strong>Sirf MP3 upload karke bhi Create video dabayein</strong> — video usi audio ki asli length ka banega aur uploaded track hi audio hoga. Song upload karoge to video ki length MP3 ki actual length hogi (3 min ka song = 3 min video) aur BPM/beat ke hisaab se 20/30/50+ scenes banenge. Bing ek baar me 4 images deta hai — sab valid images check karke alag-alag scenes me lagayi jaati hain, ek hi image baar baar nahi. Zoom/pan FX, xfade transitions aur sfx/voice mixing included hai. <strong>Free stock images</strong> chuno to CC0/public-domain photos milti hain — AI key ki zarurat nahi.</p>
 
         <div class="field">
           <label for="tempInput">Creativity <span class="value" id="tempValue">0.7</span></label>
