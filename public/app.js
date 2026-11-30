@@ -162,12 +162,16 @@ const els = {
   studioNarration: $('studioNarration'),
   studioAgentBtn: $('studioAgentBtn'),
   studioPreview: $('studioPreview'),
+  studioPreviewImg: $('studioPreviewImg'),
   studioPreviewWrap: $('studioPreviewWrap'),
   studioPreviewEmpty: $('studioPreviewEmpty'),
   studioSave: $('studioSave'),
   studioStage: $('studioStage'),
   studioStepText: $('studioStepText'),
   studioProgress: $('studioProgress'),
+  studioProgressPct: $('studioProgressPct'),
+  studioCountsDock: $('studioCountsDock'),
+  studioEtaDock: $('studioEtaDock'),
   studioCounts: $('studioCounts'),
   studioEta: $('studioEta'),
   studioTimeline: $('studioTimeline'),
@@ -3431,6 +3435,121 @@ function studioPlayheadTime() {
   return Number(studioState.playClock) || 0;
 }
 
+function syncStudioPreviewFrame(currentTime) {
+  const job = currentStudioJob();
+  if (!job) return;
+
+  const hasFinalVideo = Boolean(job.outputUrl && els.studioPreview?.getAttribute('src') === job.outputUrl);
+  if (hasFinalVideo && !els.studioPreview.paused) {
+    if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
+    if (els.studioPreview) els.studioPreview.style.display = 'block';
+    if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
+    return;
+  }
+
+  const scenes = Array.isArray(job.scenes) ? job.scenes : [];
+  const duration = studioTimelineDuration();
+  const clampedTime = Math.max(0, Math.min(duration, currentTime));
+
+  let activeMedia = null;
+  let activeKind = 'image';
+  let clipStart = 0;
+
+  // 1. Check timeline tracks for active clip at clampedTime
+  const tracks = typeof studioTrackList === 'function' ? studioTrackList(job) : [];
+  const videoTrack = tracks.find((t) => t.type === 'video' && !t.muted);
+  const imageTrack = tracks.find((t) => t.type === 'image' && !t.muted);
+
+  if (videoTrack) {
+    const vClips = studioTrackClips(job, videoTrack, true);
+    for (const c of vClips) {
+      const start = Number(c.start) || 0;
+      const dur = Number(c.duration) || 0;
+      if (clampedTime >= start && clampedTime < (start + dur) && c.path) {
+        activeMedia = c.path;
+        activeKind = c.kind || 'image';
+        clipStart = start;
+        break;
+      }
+    }
+  }
+
+  if (!activeMedia && imageTrack) {
+    const iClips = studioTrackClips(job, imageTrack, true);
+    for (const c of iClips) {
+      const start = Number(c.start) || 0;
+      const dur = Number(c.duration) || 0;
+      if (clampedTime >= start && clampedTime < (start + dur) && c.path) {
+        activeMedia = c.path;
+        activeKind = 'image';
+        clipStart = start;
+        break;
+      }
+    }
+  }
+
+  // 2. If no clip matched from tracks, match from job.scenes / visualBeats
+  if (!activeMedia && scenes.length > 0) {
+    let matchedScene = null;
+    if (job.visualBeats && Array.isArray(job.visualBeats) && job.visualBeats.length === scenes.length) {
+      for (let i = 0; i < scenes.length; i++) {
+        const beat = job.visualBeats[i];
+        if (beat && clampedTime >= beat.start && clampedTime < beat.end) {
+          matchedScene = scenes[i];
+          break;
+        }
+      }
+    }
+    if (!matchedScene) {
+      const idx = Math.min(scenes.length - 1, Math.floor((clampedTime / Math.max(1, duration)) * scenes.length));
+      matchedScene = scenes[idx];
+    }
+    if (matchedScene) {
+      activeMedia = matchedScene.video || matchedScene.image;
+      activeKind = matchedScene.video ? 'video' : 'image';
+    }
+  }
+
+  if (activeMedia) {
+    if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
+    const mediaUrl = activeMedia.startsWith('http') || activeMedia.startsWith('data:')
+      ? activeMedia
+      : `/api/file?path=${encodeURIComponent(activeMedia)}`;
+
+    if (activeKind === 'video') {
+      if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
+      if (els.studioPreview) {
+        els.studioPreview.style.display = 'block';
+        if (els.studioPreview.getAttribute('src') !== mediaUrl) {
+          els.studioPreview.src = mediaUrl;
+        }
+        const offset = Math.max(0, clampedTime - clipStart);
+        if (Math.abs(els.studioPreview.currentTime - offset) > 0.15) {
+          try { els.studioPreview.currentTime = offset; } catch {}
+        }
+        if (studioState.playing && els.studioPreview.paused) {
+          els.studioPreview.play().catch(() => {});
+        }
+      }
+    } else {
+      if (els.studioPreview && !els.studioPreview.paused) {
+        els.studioPreview.pause();
+      }
+      if (els.studioPreview) els.studioPreview.style.display = 'none';
+      if (els.studioPreviewImg) {
+        els.studioPreviewImg.style.display = 'block';
+        if (els.studioPreviewImg.getAttribute('src') !== mediaUrl) {
+          els.studioPreviewImg.src = mediaUrl;
+        }
+      }
+    }
+  } else if (!hasFinalVideo) {
+    if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = false;
+    if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
+    if (els.studioPreview) els.studioPreview.style.display = 'none';
+  }
+}
+
 function updateStudioPlayhead() {
   const duration = studioTimelineDuration();
   const current = Math.max(0, Math.min(duration, studioPlayheadTime()));
@@ -3438,6 +3557,7 @@ function updateStudioPlayhead() {
   const left = STUDIO_TIMELINE_HEAD_W + current * pps - (studioState.timelineScroll || 0);
   if (els.studioPlayhead) els.studioPlayhead.style.left = `${Math.max(STUDIO_TIMELINE_HEAD_W - 4, left)}px`;
   if (els.studioTimecode) els.studioTimecode.textContent = `${formatStudioClock(current)} / ${formatStudioClock(duration)}`;
+  syncStudioPreviewFrame(current);
 }
 
 // Lane scroll ho to ruler aur playhead bhi same offset par chale.
@@ -3532,59 +3652,43 @@ function startVirtualStudioPlayback() {
 
 async function toggleStudioPlayback() {
   const job = currentStudioJob();
-  // Preview me video loaded hai? Nahi to current project ki voice track.
-  const hasVideo = Boolean(els.studioPreview?.getAttribute('src'));
+  const hasRenderedVideo = Boolean(job?.outputUrl && els.studioPreview?.getAttribute('src') === job.outputUrl);
   const hasAudio = Boolean(studioState.audio);
+
   if (studioState.playing) {
     els.studioPreview?.pause();
     studioState.audio?.pause();
     stopStudioPlayback();
     return;
   }
-  if (!hasVideo && !hasAudio) {
-    // Koi video nahi bana abhi — purana finished video play karo.
-    const fallback = mediaJobs.find((item) => item.studio && item.outputUrl);
-    if (fallback && els.studioPreview) {
-      els.studioPreview.src = fallback.outputUrl;
-      els.studioPreview.dataset.src = fallback.outputUrl;
-      els.studioPreview.dataset.job = fallback.id;
-      els.studioPreviewEmpty.hidden = true;
-      studioState.audio?.pause();
-      try {
-        await els.studioPreview.play();
-        studioState.playClock = els.studioPreview.currentTime;
-        startStudioPlayback();
-        syncStudioPlayButton();
-        toast('Purana video play ho raha hai — naya render chal raha hai');
-      } catch (error) {
-        toast(error?.message || 'Playback start nahi hua');
-      }
-      return;
-    }
-    // Media nahi hai? Virtual timeline clock — playhead poori timeline chala de.
-    startVirtualStudioPlayback();
-    toast('Timeline play — playhead poori length par chal raha hai');
-    return;
-  }
+
   try {
-    if (hasVideo) {
-      // Video me apni audio hai — narration track pause taaki double audio na chale.
+    if (hasRenderedVideo) {
       if (els.studioPreview.paused) {
         studioState.audio?.pause();
         await els.studioPreview.play();
         studioState.playClock = Number(els.studioPreview.currentTime) || 0;
         startStudioPlayback();
-      } else els.studioPreview.pause();
-    } else if (studioState.audio.paused) {
-      els.studioPreview?.pause();
-      await studioState.audio.play();
-      studioState.playClock = Number(studioState.audio.currentTime) || 0;
-      startStudioPlayback();
+      } else {
+        els.studioPreview.pause();
+        stopStudioPlayback();
+      }
+    } else if (hasAudio) {
+      // Draft mode before rendering: play audio synchronized with visual scenes!
+      if (studioState.audio.paused) {
+        els.studioPreview?.pause();
+        studioState.audio.currentTime = Math.min(studioState.playClock, studioState.audio.duration || studioState.playClock);
+        await studioState.audio.play();
+        startStudioPlayback();
+      } else {
+        studioState.audio.pause();
+        stopStudioPlayback();
+      }
     } else {
-      studioState.audio.pause();
+      // No audio loaded: run virtual timeline player showing scenes
+      startVirtualStudioPlayback();
     }
   } catch (error) {
-    // Media play nahi hua (autoplay/format) — phir bhi timeline playhead chale.
     toast(error?.message || 'Playback start nahi hua');
     startVirtualStudioPlayback();
   }
@@ -4475,12 +4579,14 @@ function readStudioFileDuration(file, kind) {
 
 function detectStudioMoodFromText(text) {
   const value = String(text || '').toLowerCase();
-  if (/krishna|radha|vrindavan|govinda|कृष्ण|राधा|वृंदावन|गोविंद/.test(value)) return 'krishna';
-  if (/bhakti|bhakthi|bhajan|devotional|shiv|shiva|bholenath|bolenath|mahadev|shankar|trishul|ganga|kashi|भक्ति|भजन|शिव|भोलेनाथ|भोले|महादेव|त्रिशूल|गंगा|काशी/.test(value)) return 'bhakti';
-  if (/romantic|romance|love|couple|प्रेम|रोमांटिक|जोड़ी/.test(value)) return 'romantic';
-  if (/sad|emotional|heartbreak|melancholy|गम|दर्द|उदास/.test(value)) return 'sad';
-  if (/drill|rap|hip hop|energetic|party|dance|energy|ड्रिल|रैप|ऊर्जा|नृत्य/.test(value)) return 'energy';
+  if (/krishna|radha|vrindavan|govinda|kanha|कृष्ण|राधा|वृंदावन|गोविंद/.test(value)) return 'krishna';
+  if (/bhakti|bhakthi|bhajan|devotional|shiv|shiva|bholenath|bolenath|mahadev|shankar|trishul|ganga|kashi|kedarnath|somnath|hanuman|bajrangbali|भक्ति|भजन|शिव|भोलेनाथ|भोले|महादेव|त्रिशूल|गंगा|काशी/.test(value)) return 'bhakti';
+  if (/classical|shastriya|raag|sitar|tabla|sarod|bansuri|शास्त्रीय|राग/.test(value)) return 'cinematic';
+  if (/drill|trap|808|uk drill|rap|hip hop|hiphop|energetic|party|dance|energy|punjabi|bhangra|dhol|ड्रिल|रैप|ऊर्जा|ਪੰਜਾਬੀ|ਭੰਗੜਾ/.test(value)) return 'energy';
+  if (/romantic|romance|love|couple|ishq|pyar|pyaar|mohabbat|प्रेम|रोमांटिक/.test(value)) return 'romantic';
+  if (/sad|emotional|heartbreak|melancholy|dard|judaai|gham|गम|दर्द|उदास/.test(value)) return 'sad';
   if (/comedy|funny|meme|humour|humor|हास्य|कॉमेडी|मज़ा/.test(value)) return 'comedy';
+  if (/instrumental|ambient|nature|peaceful|शान्त/.test(value)) return 'nature';
   return '';
 }
 
@@ -4501,6 +4607,8 @@ async function startAudioToVideo(file) {
   }
   const cleanName = String(asset.name || file.name)
     .replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  if (els.studioCategory) els.studioCategory.value = 'music';
+  if (els.studioNarration) els.studioNarration.checked = false;
   if (els.studioPrompt && !els.studioPrompt.value.trim()) {
     els.studioPrompt.value = `Create a cinematic music video from the uploaded audio track "${cleanName || 'song'}". One unique visual beat per audio section.`;
   }
@@ -5048,12 +5156,14 @@ async function generateStudioImages() {
   }
   if (els.studioImageNote) els.studioImageNote.textContent = 'Images ban rahi hain — ek ek karke timeline me aa jayengi…';
   try {
+    const { mainAudio } = studioAudioSelection();
     const response = await fetch('/api/video-studio/text-to-image', {
       method: 'POST',
       headers: apiHeaders(),
       body: JSON.stringify({
         text,
         count,
+        audioPath: mainAudio?.path || null,
         storyAudioPath: studioState.storyAudio?.path || null,
         ratio: els.studioRatio?.value || '16:9',
         style: /cartoon|anime|comic/.test(els.studioCategory?.value || '') ? 'cartoon' : 'cinematic',
@@ -5288,6 +5398,162 @@ async function openStudioChatGptChat() {
   }
 }
 
+function openStudioSceneMediaPicker(job, sceneIndex) {
+  const existingPicker = document.getElementById('studioSceneMediaPicker');
+  if (existingPicker) existingPicker.remove();
+
+  const modal = document.createElement('div');
+  modal.id = 'studioSceneMediaPicker';
+  modal.className = 'studio-picker-modal';
+
+  const assets = (studioState.assets || []).filter((a) => a.kind === 'image' || a.kind === 'video');
+
+  modal.innerHTML = `
+    <div class="studio-picker-card">
+      <div class="studio-picker-head">
+        <strong>Scene ${sceneIndex + 1} ka Media Badlein</strong>
+        <button type="button" class="studio-picker-close">&times;</button>
+      </div>
+      <div class="studio-picker-upload">
+        <label class="studio-picker-upload-btn">
+          📁 Apne PC se New Image/Video File Upload Karein
+          <input type="file" accept="image/*,video/*" hidden id="scenePickerFileInput" />
+        </label>
+      </div>
+      <div class="studio-picker-assets">
+        <span class="studio-picker-subhead">Ya Imported Files me se chunein (${assets.length}):</span>
+        <div class="studio-picker-grid">
+          ${assets.length ? '' : '<p class="studio-hint">Koi imported image/video nahi mili. Upar se upload karein.</p>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.append(modal);
+
+  const closeBtn = modal.querySelector('.studio-picker-close');
+  closeBtn.addEventListener('click', () => modal.remove());
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) modal.remove();
+  });
+
+  const fileInput = modal.querySelector('#scenePickerFileInput');
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    toast(`Uploading ${file.name}…`);
+    try {
+      const asset = await uploadStudioAsset(file, 'scene');
+      await studioTrackAction(job.id, 'replace-scene-media', {
+        sceneIndex,
+        mediaUrl: asset.path,
+        kind: asset.kind,
+      });
+      toast(`Scene ${sceneIndex + 1} updated!`);
+      modal.remove();
+    } catch (err) {
+      toast(err.message || 'Media replace failed');
+    }
+  });
+
+  const grid = modal.querySelector('.studio-picker-grid');
+  assets.forEach((asset) => {
+    const item = document.createElement('div');
+    item.className = 'studio-picker-item';
+    const thumb = document.createElement(asset.kind === 'image' ? 'img' : 'video');
+    thumb.src = `/api/file?path=${encodeURIComponent(asset.path)}`;
+    if (asset.kind === 'video') thumb.muted = true;
+    const name = document.createElement('span');
+    name.textContent = asset.name || 'Asset';
+    item.append(thumb, name);
+    item.addEventListener('click', async () => {
+      try {
+        await studioTrackAction(job.id, 'replace-scene-media', {
+          sceneIndex,
+          mediaUrl: asset.path,
+          kind: asset.kind,
+        });
+        toast(`Scene ${sceneIndex + 1} updated!`);
+        modal.remove();
+      } catch (err) {
+        toast(err.message || 'Media replace failed');
+      }
+    });
+    grid.append(item);
+  });
+}
+
+function attachClipTrimHandlers(node, track, clip, job) {
+  const leftHandle = document.createElement('div');
+  leftHandle.className = 'clip-handle clip-handle-left';
+  leftHandle.title = 'Drag to trim in-point / start';
+
+  const rightHandle = document.createElement('div');
+  rightHandle.className = 'clip-handle clip-handle-right';
+  rightHandle.title = 'Drag to trim duration / end';
+
+  node.append(leftHandle, rightHandle);
+
+  const durLabel = node.querySelector('.clip-dur');
+
+  const setupHandle = (handle, isLeft) => {
+    handle.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      handle.classList.add('active');
+      node.classList.add('trimming');
+      const startX = e.clientX;
+      const initialStart = Number(clip.start) || 0;
+      const initialDuration = Number(clip.duration) || 5;
+      const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(studioTimelineDuration());
+
+      let currentStart = initialStart;
+      let currentDuration = initialDuration;
+
+      const onPointerMove = (moveEvt) => {
+        const deltaPx = moveEvt.clientX - startX;
+        const deltaSec = deltaPx / pps;
+        if (isLeft) {
+          const newStart = Math.max(0, initialStart + deltaSec);
+          const newDur = Math.max(0.2, initialDuration - (newStart - initialStart));
+          currentStart = Math.round(newStart * 100) / 100;
+          currentDuration = Math.round(newDur * 100) / 100;
+          node.style.left = `${Math.round(currentStart * pps)}px`;
+          node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
+        } else {
+          const newDur = Math.max(0.2, initialDuration + deltaSec);
+          currentDuration = Math.round(newDur * 100) / 100;
+          node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
+        }
+        if (durLabel) durLabel.textContent = formatStudioClock(currentDuration);
+      };
+
+      const onPointerUp = async () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        handle.classList.remove('active');
+        node.classList.remove('trimming');
+
+        clip.start = currentStart;
+        clip.duration = currentDuration;
+        await studioTrackAction(job.id, 'update-clip', {
+          trackId: track.id,
+          clipId: clip.id,
+          sceneIndex: clip.sceneIndex,
+          start: currentStart,
+          duration: currentDuration,
+        });
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+    });
+  };
+
+  setupHandle(leftHandle, true);
+  setupHandle(rightHandle, false);
+}
+
 function renderStudioDashboard() {
   if (!els.studio || els.studio.hidden) return;
   const jobs = mediaJobs.filter((job) => job.studio || job.id === studioState.jobId);
@@ -5331,13 +5597,16 @@ function renderStudioDashboard() {
     els.studioStepText.parentElement.title = els.studioStepText.textContent || '';
   }
   els.studioProgress.style.width = `${progress}%`;
+  if (els.studioProgressPct) els.studioProgressPct.textContent = `${Math.round(progress)}%`;
   els.studioCounts.textContent = `${scenes.length || job.sceneCount || 0} scenes · ${done} done · ${Math.round(progress)}%`;
+  if (els.studioCountsDock) els.studioCountsDock.textContent = `${scenes.length || job.sceneCount || 0} scenes · ${done} done`;
   const remaining = Math.max(0, (scenes.length || job.sceneCount || 0) - done);
   const minutes = job.status === 'done' ? 0
     : Math.max(1, Math.ceil(remaining * 0.18 + (Number(job.durationSeconds) || 60) / 45));
   els.studioEta.textContent = job.status === 'done'
     ? 'Finished'
     : `Estimate ~${minutes} min remaining`;
+  if (els.studioEtaDock) els.studioEtaDock.textContent = els.studioEta.textContent;
   els.studioSave.textContent = job.autosaveAt
     ? `Autosaved ${new Date(job.autosaveAt).toLocaleTimeString()}`
     : 'Autosave on';
@@ -5381,6 +5650,46 @@ function renderStudioDashboard() {
     time.className = 'clip-time';
     time.textContent = `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
     node.append(time);
+
+    node.draggable = true;
+    node.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('text/plain', String(index));
+      e.dataTransfer.effectAllowed = 'move';
+      node.classList.add('dragging-scene');
+    });
+    node.addEventListener('dragend', () => {
+      node.classList.remove('dragging-scene');
+      document.querySelectorAll('.studio-scene.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    });
+    node.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      node.classList.add('drag-over');
+    });
+    node.addEventListener('dragleave', () => {
+      node.classList.remove('drag-over');
+    });
+    node.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      node.classList.remove('drag-over');
+      const fromIndex = parseInt(e.dataTransfer.getData('text/plain'), 10);
+      const toIndex = index;
+      if (!isNaN(fromIndex) && fromIndex !== toIndex) {
+        await studioTrackAction(job.id, 'reorder-scenes', { fromIndex, toIndex });
+      }
+    });
+
+    const replaceBtn = document.createElement('button');
+    replaceBtn.className = 'scene-replace-btn';
+    replaceBtn.type = 'button';
+    replaceBtn.title = 'Ek click me media badlo (upload ya imported file)';
+    replaceBtn.innerHTML = '🔄 Replace';
+    replaceBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openStudioSceneMediaPicker(job, index);
+    });
+    node.append(replaceBtn);
+
     els.studioTimeline?.append(node);
   });
   renderStudioImageTimeline(job, scenes);
@@ -5438,10 +5747,8 @@ function renderStudioDashboard() {
       : 'Image/voice generation abhi roko — bane hue assets bache rahenge';
   }
   if (els.studioDeleteJobBtn) els.studioDeleteJobBtn.hidden = false;
-  // Preview video — current project ka output, warna last finished video (playable rahe).
-  const previewJob = job.outputUrl
-    ? job
-    : mediaJobs.find((item) => item.studio && item.outputUrl) || null;
+  // Preview video — current project ka output, warna draft preview mode me timeline frame.
+  const previewJob = job.outputUrl ? job : null;
   const previewUrl = previewJob?.outputUrl || '';
   if (previewUrl && els.studioPreview.dataset.src !== previewUrl) {
     els.studioPreview.src = previewUrl;
@@ -5456,8 +5763,8 @@ function renderStudioDashboard() {
     els.studioPreview.removeAttribute('src');
     els.studioPreview.dataset.src = '';
     els.studioPreview.dataset.job = '';
-    els.studioPreviewEmpty.hidden = false;
   }
+  syncStudioPreviewFrame(studioPlayheadTime());
 }
 
 function renderStudioAudioTrack(job) {
@@ -5796,6 +6103,19 @@ function renderStudioTracks(job) {
         });
         node.append(del);
       }
+      if (clip.sceneIndex !== null && clip.sceneIndex !== undefined) {
+        const repBtn = document.createElement('button');
+        repBtn.type = 'button';
+        repBtn.className = 'clip-replace-btn';
+        repBtn.title = 'Media badlein';
+        repBtn.textContent = '🔄';
+        repBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openStudioSceneMediaPicker(job, clip.sceneIndex);
+        });
+        node.append(repBtn);
+      }
+      attachClipTrimHandlers(node, track, clip, job);
       canvas.append(node);
     }
     // Lane par click = us time par seek (playhead wahin se chalega).
@@ -6812,8 +7132,11 @@ async function renderJobVideo(job) {
     recorder.onstop = () => resolve();
   });
 
-  const clipMs = Math.max(2000, Math.min(10000, Number(job.clipSeconds) || 4)) * 1000;
-  const totalMs = scenes.length * clipMs;
+  const targetDurationMs = (Number(job.durationSeconds) || 0) * 1000;
+  const clipMs = targetDurationMs > 0
+    ? targetDurationMs / Math.max(1, scenes.length)
+    : Math.max(2000, Math.min(10000, Number(job.clipSeconds) || 4)) * 1000;
+  const totalMs = targetDurationMs > 0 ? targetDurationMs : scenes.length * clipMs;
   const fps = 15;
   const started = performance.now();
   let lastReport = 0;

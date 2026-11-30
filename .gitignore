@@ -16,3 +16,6 @@ installer/staging/
 installer/tools/*.exe
 installer/packages/
 dist/
+runtime/
+test_*.mjs
+run_*.cjs

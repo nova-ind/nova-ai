@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import os from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import tls from 'node:tls';
@@ -26,6 +27,13 @@ import {
 } from './lib/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+process.on('uncaughtException', (err) => {
+  console.error('[CRITICAL UNCAUGHT EXCEPTION]:', err?.stack || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[UNHANDLED REJECTION]:', reason?.stack || reason);
+});
 
 // ---------------------- .env loader (no npm needed) ----------------------
 // Installed app me `.env` launcher ke through inject hota hai, par ye loader
@@ -261,7 +269,7 @@ const HF_FLUX_SPACES = [
   'https://evalstate-flux1-schnell.hf.space',
 ];
 const BING_SUPPORTED = process.platform === 'win32'; // Chrome/CDP profile sirf local Windows par hota hai
-const DEFAULT_IMAGE_PROVIDER = process.env.DEFAULT_IMAGE_PROVIDER || (BING_SUPPORTED ? 'bing' : 'auto');
+const DEFAULT_IMAGE_PROVIDER = process.env.DEFAULT_IMAGE_PROVIDER || 'auto';
 const DEFAULT_VIDEO_PROVIDER = process.env.DEFAULT_VIDEO_PROVIDER || 'ltx';
 const CHATGPT_CHAT_TITLE = 'Nova-AI';
 const CHATGPT_STATE_FILE = path.join(WORKSPACE, 'chatgpt-nova.json');
@@ -273,6 +281,7 @@ const CF_IMAGE_MODELS = [
   '@cf/black-forest-labs/flux-2-dev',
 ];
 const IMAGE_PROVIDERS = [
+  { id: 'gemini', label: 'Gemini Imagen 3 · free', note: 'Google AI Studio key · Imagen 3 · high quality' },
   { id: 'chatgpt', label: 'ChatGPT Go · Nova-AI chat', note: 'Same persistent chat · character lock' },
   { id: 'arena', label: 'Arena.ai · free image arena', note: 'Free daily credits · login once' },
   { id: 'agnes', label: 'Agnes.ai · free API', note: 'Agnes Image 2.5 Flash · free · API key' },
@@ -2054,30 +2063,13 @@ function buildVisualBeats(job, captions, lineImages) {
 }
 
 function buildStoryScript(job, baseCaptions) {
-  const count = job.sceneCount;
+  if (Array.isArray(baseCaptions) && baseCaptions.length) {
+    return baseCaptions.map((c) => String(c || '').trim()).filter(Boolean);
+  }
   const prompt = String(job.prompt || '').trim();
-  const beats = [
-    'Hook', 'Setup', 'Build-up', 'First turn', 'Rising tension',
-    'Twist', 'Climax', 'Reveal', 'Payoff', 'Resolution',
-  ];
-  const themes = prompt.split(/[.!?।]+\s*|\n+/).map((item) => item.trim()).filter(Boolean);
-  const motif = (themes[0] || prompt || 'the story').replace(/^(a|an|the)\s+/i, '');
-  const zones = job.analysis?.zones || [];
-  return Array.from({ length: count }, (_, index) => {
-    const beat = beats[index % beats.length];
-    const detail = String(baseCaptions[index] || motif).trim();
-    const zone = zones.length
-      ? zones[Math.min(zones.length - 1, Math.floor((index / count) * zones.length))]?.label
-      : '';
-    const tail = zone ? `, ${String(zone).toLowerCase()}` : '';
-    const lines = [
-      `${beat}: ${detail} comes alive${tail}.`,
-      `The camera moves closer as ${detail} takes shape${tail}.`,
-      `Every beat pushes the story forward — ${detail}${tail}.`,
-      `Then the mood shifts${tail}: ${detail}.`,
-    ];
-    return lines[index % lines.length];
-  });
+  const sentences = prompt.split(/[.!?।]+\s*|\n+/).map((item) => item.trim()).filter(Boolean);
+  if (sentences.length) return sentences;
+  return [prompt];
 }
 
 async function loadMediaJobs() {
@@ -2316,6 +2308,55 @@ function pickStockImages(images, wanted, prompt) {
   return images.slice(offset, offset + wanted);
 }
 
+async function generateLocalFallbackImage(prompt, ratio = '16:9') {
+  const bin = (await ffmpegExecutable('ffmpeg'))
+    || path.join(__dirname, 'runtime', 'ffmpeg.exe')
+    || path.join(process.env.LOCALAPPDATA || '', 'Nova AI', 'runtime', 'ffmpeg.exe');
+  if (!bin) return null;
+  const is916 = ratio === '9:16';
+  const width = is916 ? 720 : 1280;
+  const height = is916 ? 1280 : 720;
+  const text = String(prompt || '').toLowerCase();
+  let baseColor = '0x101826';
+  if (/mahadev|shiva|bholenath|kailash|trishul|om namah|bhakti|temple|divine|krishna|bhagwan/i.test(text)) {
+    baseColor = '0x1c1033';
+  } else if (/punjabi|bhangra|dhol|folk|mustard|sarson|pind|patiala/i.test(text)) {
+    baseColor = '0x3d2005';
+  } else if (/drill|trap|rap|hip hop|london|street|night|urban|bass|gang/i.test(text)) {
+    baseColor = '0x090d16';
+  } else if (/romantic|love|sunset|pyaar|ishq/i.test(text)) {
+    baseColor = '0x331020';
+  }
+  const tempPath = path.join(os.tmpdir(), `fallback-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`);
+  try {
+    const filter = `color=c=${baseColor}:s=${width}x${height},noise=alls=12:allf=t+u`;
+    const res = await runCommand(bin, ['-f', 'lavfi', '-i', filter, '-frames:v', '1', '-update', '1', '-q:v', '2', '-y', tempPath], 10000);
+    const bytes = await readFile(tempPath).catch(() => null);
+    await rm(tempPath, { force: true }).catch(() => {});
+    return bytes;
+  } catch (err) {
+    console.error('generateLocalFallbackImage error:', err);
+    return null;
+  }
+}
+
+async function generatePollinationsImage(prompt, ratio = '16:9', model = '') {
+  const is916 = ratio === '9:16';
+  const width = is916 ? 720 : 1280;
+  const height = is916 ? 1280 : 720;
+  const cleanPrompt = encodeURIComponent(String(prompt || '').slice(0, 800));
+  const modelParam = (model && model !== 'flux') ? `&model=${encodeURIComponent(model)}` : '';
+  const url = `https://image.pollinations.ai/prompt/${cleanPrompt}?width=${width}&height=${height}${modelParam}&nologo=true&seed=${Math.floor(Math.random() * 1000000)}`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Nova-Bot/2.0' },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`Pollinations failed (${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 1000) throw new Error('Pollinations returned invalid image');
+  return buf;
+}
+
 async function generateStockImages(prompt, count = 1) {
   const wanted = Math.min(20, Math.max(1, Number(count) || 1));
   const queries = [...new Set([4, 2, 1].map((size) => cleanStockQuery(prompt, size)))];
@@ -2330,7 +2371,7 @@ async function generateStockImages(prompt, count = 1) {
     try {
       const response = await fetch(searchUrl, {
         headers: { 'user-agent': 'Nova-AI/1.0 (copyright-free video images)' },
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(6_000),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -2349,7 +2390,7 @@ async function generateStockImages(prompt, count = 1) {
         try {
           const imageResponse = await fetch(imageUrl, {
             headers: { 'user-agent': 'Nova-AI/1.0 (copyright-free video images)' },
-            signal: AbortSignal.timeout(60_000),
+            signal: AbortSignal.timeout(8_000),
           });
           if (!imageResponse.ok) continue;
           const bytes = Buffer.from(await imageResponse.arrayBuffer());
@@ -2926,6 +2967,9 @@ async function generateNvidiaVideo(prompt, options = {}) {
 }
 
 async function fetchImageResult(prompt, model, provider, ratio, count = 1, options = {}) {
+  if (provider === 'gemini') {
+    return { images: await generateGeminiImages(prompt, count, { ...options, ratio, model }), provider: 'gemini' };
+  }
   if (provider === 'bing') {
     if (!BING_SUPPORTED) {
       throw new Error(
@@ -2959,9 +3003,9 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
     return { images: await generateImageViaWorker(prompt, ratio), provider: 'worker' };
   }
   if (provider === 'pollinations') {
-    throw new Error('Pollinations band hai — app Bing/Cloudflare/Hugging Face free providers use karti hai.');
+    return { images: [await generatePollinationsImage(prompt, ratio, model)], provider: 'pollinations' };
   }
-  throw new Error(`Unknown image provider: ${provider}. Available: bing, cloudflare, huggingface, worker.`);
+  throw new Error(`Unknown image provider: ${provider}. Available: pollinations, gemini, bing, cloudflare, huggingface, worker.`);
 }
 
 async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9', job = null, options = {}) {
@@ -2994,13 +3038,16 @@ async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'au
 }
 
 function configuredImageProviders() {
+  const hasGemini = Boolean(geminiToken || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   return [
+    'pollinations',
+    ...(hasGemini ? ['gemini'] : []),
     ...(agnesApiKey ? ['agnes'] : []),
     ...(nvidiaApiKey ? ['nvidia'] : []),
     ...(chatgptSessionState.configured ? ['chatgpt'] : []),
     ...(arenaState.loggedIn ? ['arena'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
-    ...(BING_SUPPORTED ? ['bing'] : []),
+    ...(bingCookie ? ['bing'] : []),
     ...(cloudflareAccount && cloudflareToken ? ['cloudflare'] : []),
     ...(hfToken ? ['huggingface'] : []),
     'stock',
@@ -3260,12 +3307,14 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           : provider === 'agnes'
             ? ['agnes']
             : provider === 'nvidia'
-              ? ['nvidia', 'cloudflare', 'huggingface', 'stock']
-              : ['stock', 'auto'];
+              ? ['nvidia', 'gemini', 'stock']
+              : provider === 'gemini'
+                ? ['gemini', 'nvidia', 'stock']
+                : ['stock', 'auto'];
     let activeProvider = provider;
     // ChatGPT/Arena me retry limited — daily free credits waste nahi hone chahiye.
     // Arena me 5 try (har baar badalta prompt) — jab tak image na bane.
-    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : provider === 'agnes' ? 3 : 8;
+    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : provider === 'agnes' ? 3 : 2;
     let lastProviderError = null;
     for (let attempt = 0; attempt < maxAttempts && !chosen; attempt += 1) {
       if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
@@ -3287,6 +3336,9 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
       if (chosen) break;
       if (attempt >= 1) activeProvider = fallbacks[(attempt - 1) % fallbacks.length];
       if (!chosen) await sleep(1200);
+    }
+    if (!chosen) {
+      chosen = await generateLocalFallbackImage(scenePrompt, job.ratio);
     }
     if (!chosen) {
       const reason = String(lastProviderError?.message || '').trim();
@@ -3561,13 +3613,18 @@ async function createStudioImageJob(payload = {}) {
   if (text.length < 8) throw new Error('Scene text likho (kam se kam ek line).');
   const id = `mj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const storyAudioAbs = payload.storyAudioPath ? resolveJobAudioPath(payload.storyAudioPath) : null;
-  const audioDuration = storyAudioAbs ? await probeAudioDuration(storyAudioAbs) : 0;
+  const audioAbs = payload.audioPath ? resolveJobAudioPath(payload.audioPath) : null;
+  const targetAudio = storyAudioAbs || audioAbs;
+  const audioDuration = targetAudio ? await probeAudioDuration(targetAudio) : 0;
   const requested = Number(payload.count) || 0;
   const lineCount = requested > 0
-    ? Math.min(12, Math.max(1, Math.round(requested)))
-    : Math.max(2, Math.min(12, Math.round((audioDuration || 60) / 25)));
+    ? Math.min(24, Math.max(1, Math.round(requested)))
+    : Math.max(2, Math.min(24, Math.round((audioDuration || 60) / 15)));
   const storyAudioPath = storyAudioAbs
     ? path.relative(WORKSPACE, storyAudioAbs).replace(/\\/g, '/')
+    : null;
+  const audioPath = audioAbs
+    ? path.relative(WORKSPACE, audioAbs).replace(/\\/g, '/')
     : null;
   const job = {
     id,
@@ -3592,7 +3649,7 @@ async function createStudioImageJob(payload = {}) {
     manualSceneCount: requested > 0,
     durationSeconds: audioDuration > 0 ? Math.round(audioDuration) : 60,
     clipSeconds: 5,
-    audioPath: null,
+    audioPath: audioPath || null,
     storyAudioPath,
     storyAudioText: text.slice(0, 20_000),
     // Audio turant timeline audio track me dikhe — images bante waqt bhi sun sakte ho.
@@ -3817,7 +3874,7 @@ async function createStudioVideoClip(payload = {}) {
       manualSceneCount: true,
       durationSeconds: duration,
       clipSeconds: duration,
-      audioPath: null,
+      audioPath: audioPath || null,
       storyAudioPath,
       storyAudioText: '',
       narrationPath: storyAudioPath,
@@ -4051,137 +4108,452 @@ function pickSongValue(values) {
   return best;
 }
 
-// Song ke type se visual direction — har lyric line ke liye kya dikhana hai.
-function songVisualDirection({ language, songType, isDevotional, deity, lyricsText, bpm = 0 }) {
-  const text = `${language} ${songType} ${lyricsText}`.toLowerCase();
-  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|शिव|भोलेनाथ|महादेव/.test(text)
-    || deity === 'shiva';
-  // Word-boundary: "Shraddha" me "radha" match na ho.
-  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|कृष्ण|राधा|वृंदावन|गोविंद/.test(lyricsText.toLowerCase());
-  const drill = /drill|dhol|thard|kejar/.test(songType) || /drill|dhol/.test(text)
-    || (isDevotional && Number(bpm || 0) >= 100);
-  const punjabi = /punjabi|gurmukhi|ਪੰਜਾਬੀ/.test(text);
-  const english = /\benglish\b/i.test(String(language || ''));
-  if (shivaHit && !krishnaHit) {
+// ---------------- Multi-Genre Song Analysis & Direction ----------------
+function songVisualDirection({ language = '', songType = '', isDevotional = false, deity = 'none', lyricsText = '', title = '', bpm = 0, isInstrumental = false }) {
+  const combined = `${title} ${language} ${songType} ${lyricsText}`.toLowerCase();
+  const drillHit = /drill|uk drill|trap|808|dhol|thard|kejar/.test(combined);
+  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|kashi|kedarnath|somnath|शिव|भोलेनाथ|महादेव|शम्भू|शंभू/.test(combined) || deity === 'shiva';
+  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|\bkanha\b|कृष्ण|राधा|वृंदावन|गोविंद|कान्हा/.test(combined) || deity === 'krishna';
+  const hanumanHit = /hanuman|bajrangbali|sankatmochan|maruti|हनुमान|बजरंगबली/.test(combined) || deity === 'hanuman';
+  const classicalHit = /classical|shastriya|raag|raga|sitar|tabla|sarod|flute|bansuri|shehnai|kathak|bharatanatyam|carnatic|hindustani|शास्त्रीय|राग|सितार|तबला/.test(combined)
+    || /classical/i.test(songType);
+  const bollywoodHit = /bollywood|filmi|hindi pop|cinema|desi pop|बंबई|बॉलीवुड/.test(combined) || /bollywood/i.test(songType);
+  const romanticHit = /romantic|romance|love|couple|ishq|pyar|pyaar|mohabbat|dil|रोमांटिक|प्यार|इश्क|मोहब्बत/.test(combined);
+  const sadHit = /sad|emotional|heartbreak|melancholy|dard|judaai|gham|दर्द|जुदाई|गम|उदास/.test(combined);
+  const ukDrillHit = /uk drill|ukdrill|london drill|drill uk/.test(combined);
+  const trapHit = /trap|808 bass|trap beat|trappin/.test(combined);
+  const rapHit = /rap|rapper|hip hop|hiphop|freestyle|drill|bars|flow|mc\b|रैप/.test(combined) || /rap/i.test(songType);
+  const punjabiHit = /punjabi|gurmukhi|bhangra|dhol|pind|jatt|gidda|boliyan|ਪੰਜਾਬੀ|ਭੰਗੜਾ/.test(combined);
+
+  // 1. Drill Bhakti (Shiva / Devotional + Drill/Trap or fast tempo >= 105)
+  if ((shivaHit || isDevotional || hanumanHit) && (drillHit || (isDevotional && bpm >= 105))) {
     return {
-      visualStyle: drill ? 'bholenath_devotional_drill' : 'bholenath_devotional',
-      visualStyleLabel: drill ? 'Bholenath dharmik drill' : 'Bholenath dharmik',
+      visualStyle: 'drill_bhakti',
+      visualStyleLabel: 'Drill Bhakti (Mahadev / Devotional Drill)',
       mood: 'bhakti',
-      direction: drill
-        ? 'This is a devotional DRILL song about Lord Shiva (Bholenath). Match every lyric line with high energy devotional visuals: Lord Shiva in tandav on the Kashi ghats, trishul, damru, crescent moon, matted jata, Shiva lingam with saffron flags, devotees playing dhol in a procession, saffron clad crowds, holy Ganga at dawn, Nandi, Shiva family darshan, trishul raised against storm clouds. Keep the SAME divine Shiva face in every scene.'
-        : 'This is a devotional bhakti song about Lord Shiva (Bholenath). Match every lyric line with devotional visuals: Shiva lingam with aarti lamps, trishul, damru, crescent moon, matted jata, Ganga flowing, saffron flags, devotees with folded hands, temple corridor, Kashi ghats at dawn, Nandi, peaceful darshan of Shiva with family. Keep the SAME divine Shiva face in every scene.',
+      songType: 'drill_bhakti',
+      fx: ['glow', 'filmgrain', 'shake', 'dramatic'],
+      transitions: ['fadefast', 'slideleft', 'wipeleft', 'zoomin'],
+      visualizers: ['bounce', 'flicker'],
+      direction: 'Devotional DRILL music video: Cinematic Lord Shiva (Bholenath) with fierce divine aura, tandav pose on stormy Kashi ghats, glowing trishul and damru with sparks, crescent moon illuminating thunderous monsoon clouds, saffron flags waving vigorously in the storm, devotees playing heavy dhols, golden embers in the night air, 808 bass camera punch, epic high contrast cinematography, 35mm film grain, consistent divine face across every scene.',
     };
   }
+
+  // 2. Hindi Bhakti / Indian Devotional (Shiva)
+  if (shivaHit) {
+    return {
+      visualStyle: 'hindi_bhakti_shiva',
+      visualStyleLabel: 'Hindi Bhakti · Bholenath / Shiva',
+      mood: 'bhakti',
+      songType: 'hindi_bhakti',
+      fx: ['cinematic', 'glow', 'sunset'],
+      transitions: ['fade', 'dissolve', 'smoothleft', 'zoomin'],
+      visualizers: ['pulse', 'glowpulse'],
+      direction: 'Serene and powerful Hindu devotional video: Majestic Lord Shiva meditating in snow-clad Himalayas, holy Ganga flowing from matted jata, sacred trishul and damru with sacred rudraksha, illuminated Shiva lingam with brass aarti lamps and bilva leaves, peaceful Kashi ghats at holy dawn with saffron reflections in Ganga, temple bells ringing, consistent peaceful divine Shiva appearance throughout.',
+    };
+  }
+
+  // 3. Indian Devotional (Krishna)
   if (krishnaHit) {
     return {
-      visualStyle: 'krishna_devotional',
-      visualStyleLabel: 'Krishna dharmik',
+      visualStyle: 'hindi_bhakti_krishna',
+      visualStyleLabel: 'Bhakti · Radha Krishna',
       mood: 'bhakti',
-      direction: 'This is a devotional bhakti song about Lord Krishna. Match every lyric line with devotional visuals: Krishna with flute and peacock feather, Vrindavan Yamuna bank, tulsi garden, temple aarti, devotees with folded hands, cows, garlanded shrine, sunrise flute scene. Keep the SAME Krishna face in every scene.',
+      songType: 'hindi_bhakti',
+      fx: ['vibrant', 'glow', 'dreamy'],
+      transitions: ['fade', 'dissolve', 'circleopen', 'smoothleft'],
+      visualizers: ['pulse', 'sparkle'],
+      direction: 'Divine romantic bhakti video: Radiant Lord Krishna holding golden bansuri with peacock feather crown in Vrindavan, blooming kadamba trees and sacred tulsi garden by Yamuna river banks, Radha Krishna divine darshan with flower showers, temple sanctum illuminated by brass deepams, cows and golden twilight ambiance, consistent divine faces.',
     };
   }
+
+  // 4. Indian Classical
+  if (classicalHit) {
+    return {
+      visualStyle: 'indian_classical',
+      visualStyleLabel: 'Indian Classical (Shastriya Sangeet)',
+      mood: 'cinematic',
+      songType: 'indian_classical',
+      fx: ['cinematic', 'vintage', 'softblur'],
+      transitions: ['fadeslow', 'dissolve', 'fadeblack'],
+      visualizers: ['wavelength', 'pulse'],
+      direction: 'Traditional Indian classical sangeet video: Virtuoso maestro performing on vintage teakwood sitar and sculpted brass tabla in ancient carved temple courtyards, kathak/bharatanatyam classical dancers with ghungroos in dramatic silhouette, glowing brass oil lamps (diyas), rich incense smoke rising in warm golden afternoon beams, intricate heritage Indian architectural pillars, timeless 35mm film aesthetic.',
+    };
+  }
+
+  // 5. Punjabi Folk & Bhangra
+  if (punjabiHit) {
+    return {
+      visualStyle: 'punjabi_folk',
+      visualStyleLabel: 'Punjabi Folk & Bhangra',
+      mood: 'energy',
+      songType: 'punjabi_folk',
+      fx: ['vibrant', 'sharpen', 'glow'],
+      transitions: ['slideleft', 'wiperight', 'zoomin'],
+      visualizers: ['bounce', 'sparkle'],
+      direction: 'Vibrant Punjabi celebration video: Blooming yellow mustard fields under warm afternoon sun, energetic dhol drummers in colorful kurtas and pagris, traditional brick village haveli courtyards, festive sangeet dance energy, authentic rural celebration aesthetic, warm golden lighting.',
+    };
+  }
+
+  // 6. UK Drill / Drill / Trap
+  if (ukDrillHit || drillHit || trapHit) {
+    const isUk = ukDrillHit || /uk/.test(combined);
+    return {
+      visualStyle: isUk ? 'uk_drill' : 'drill_trap',
+      visualStyleLabel: isUk ? 'UK Drill (Gritty Urban)' : 'Drill & Trap',
+      mood: 'energy',
+      songType: isUk ? 'uk_drill' : 'drill',
+      fx: ['glitch', 'neon', 'shake', 'noir'],
+      transitions: ['fadefast', 'wipeleft', 'slideleft', 'hlslice'],
+      visualizers: ['bounce', 'flicker', 'glitch'],
+      direction: isUk
+        ? 'Gritty UK Drill music video: Night streets of London with brutalist concrete housing estates, wet asphalt reflecting purple and orange streetlamps, hooded figures in dark designer streetwear, fast camera whip-pans and slow zooms, 808 bass impact tremors, high-contrast anamorphic film, cinematic color grading.'
+        : 'High-energy Trap & Drill music video: Dark nocturnal cityscapes, glowing neon signage, low-angle dramatic hero shots, smoke drifting past luxury vehicles, rhythmic flash transitions, moody teal and magenta color grade, cinematic wide-angle framing.',
+    };
+  }
+
+  // 7. English Rap & Hip-Hop
+  if (rapHit || (/english/i.test(language) && bpm >= 85)) {
+    return {
+      visualStyle: 'english_rap',
+      visualStyleLabel: 'English Rap & Hip-Hop',
+      mood: 'energy',
+      songType: 'rap',
+      fx: ['neon', 'filmgrain', 'dramatic', 'shake'],
+      transitions: ['fadefast', 'slideleft', 'zoomin'],
+      visualizers: ['bounce', 'eqbars'],
+      direction: 'Modern high-energy hip-hop and rap music video: Urban rooftop performance overlooking glittering city skyline, studio recording booth with vintage Neumann mic and warm acoustic foam, dramatic rim lighting on artist, street art graffiti walls, slow motion crowd energy, 35mm film still look with punchy contrast.',
+    };
+  }
+
+  // 8. Instrumental
+  if (isInstrumental || /instrumental|beat|bgm|symphony|orchestral/.test(combined)) {
+    return {
+      visualStyle: 'instrumental_journey',
+      visualStyleLabel: 'Instrumental Visual Journey',
+      mood: 'cinematic',
+      songType: 'instrumental',
+      fx: ['cinematic', 'glow', 'dramatic'],
+      transitions: ['dissolve', 'radial', 'zoomin', 'fade'],
+      visualizers: ['eqbars', 'wavelength', 'pulse'],
+      direction: 'Atmospheric instrumental music video: Cinematic landscapes and abstract visual metaphors reflecting the music chords and tempo, camera soaring through mountain peaks, time-lapse starlit galaxies, ocean waves crashing in slow motion, macro shots of musical instruments strings vibrating, rich volumetric lighting synchronized with every musical swell.',
+    };
+  }
+
+  // 9. Bollywood / Romantic
+  if (bollywoodHit || romanticHit) {
+    return {
+      visualStyle: 'bollywood_romantic',
+      visualStyleLabel: 'Bollywood & Romantic',
+      mood: 'romantic',
+      songType: 'bollywood',
+      fx: ['vibrant', 'glow', 'sunset'],
+      transitions: ['dissolve', 'circleopen', 'fade', 'smoothleft'],
+      visualizers: ['pulse', 'glowpulse'],
+      direction: 'Cinematic Bollywood romantic music video: Grand scenic mountain vistas with autumn golden hour glow, couple in elegant attire walking through scenic sunflower meadows, rain-soaked city evenings with warm umbrellas and cafe reflections, artistic close-ups of eyes and subtle emotions, slow-motion fabric fluttering, rich 70mm movie grading.',
+    };
+  }
+
+  // 10. Sad / Emotional
+  if (sadHit) {
+    return {
+      visualStyle: 'sad_emotional',
+      visualStyleLabel: 'Emotional / Melancholic',
+      mood: 'sad',
+      songType: 'sad',
+      fx: ['noir', 'softblur', 'filmgrain'],
+      transitions: ['fadeslow', 'fadeblack', 'dissolve'],
+      visualizers: ['pulse'],
+      direction: 'Poignant emotional music video: Raindrops trailing down glass window at night, solitary figure walking through empty misty streets, muted desaturated cold tones with single warm amber lights, deep expressive shadows, contemplative 35mm film mood.',
+    };
+  }
+
+  // 11. General Devotional Fallback
   if (isDevotional) {
     return {
       visualStyle: 'devotional',
-      visualStyleLabel: 'Dharmik bhakti',
+      visualStyleLabel: 'Dharmik Bhakti',
       mood: 'bhakti',
-      direction: 'This is a devotional bhakti song. Match every lyric line with devotional visuals: temple lamp aarti, devotees with folded hands, divine darshan, bells, marigold garlands, holy river at dawn, incense smoke, festival procession. Keep every deity or holy figure identical in every scene.',
+      songType: 'bhakti',
+      fx: ['cinematic', 'glow'],
+      transitions: ['fade', 'dissolve', 'smoothleft'],
+      visualizers: ['pulse', 'sparkle'],
+      direction: 'Sacred Indian devotional bhakti video: Grand ancient temple illuminated by thousands of golden oil lamps, devotees offering flowers with folded hands, divine sanctum with fragrant incense clouds, sacred bells echoing, golden sunrise over holy temple towers, serene spiritual peace.',
     };
   }
-  if (punjabi) {
-    return {
-      visualStyle: 'punjabi_folk',
-      visualStyleLabel: 'Punjabi folk',
-      mood: 'energy',
-      direction: 'This is a Punjabi folk song. Match every lyric line with bhangra and Punjabi village visuals: dhol players, bhangra dancers in Punjabi attire, mustard fields, village haveli, sangeet stage, traditional Punjabi wedding, warm golden evening light.',
-    };
-  }
-  if (english) {
-    return {
-      visualStyle: 'western_music_video',
-      visualStyleLabel: 'English music video',
-      mood: 'party',
-      direction: 'This is an English song. Match every lyric line with a modern western music video look: neon lit city stage, performance under spotlights, crowd with phones, rooftop at night, smoky club lights, stylish outfits, 35mm film still.',
-    };
-  }
+
+  // 12. Modern Music Video Default
   return {
     visualStyle: 'modern_music_video',
-    visualStyleLabel: 'Music video',
+    visualStyleLabel: 'Cinematic Music Video',
     mood: 'energy',
-    direction: 'This is a music video. Match every lyric line literally with what the words describe, in the same language and mood as the song, cinematic 35mm film still, no text on screen.',
+    songType: 'music_video',
+    fx: ['cinematic', 'glow'],
+    transitions: ['fade', 'wipeleft', 'zoomin'],
+    visualizers: ['pulse', 'eqbars'],
+    direction: 'High-production cinematic music video: Dynamic visual storytelling matching the song rhythm and mood, professional studio lighting, 35mm film aesthetic, clean compositions, no text or overlays.',
   };
 }
 
-async function understandSongAudio(job, absPath) {
-  const key = songListenKey(job);
-  if (!key) return null;
-  const directory = path.join(WORKSPACE, '.song-listen', job.id);
-  await rm(directory, { recursive: true, force: true }).catch(() => {});
-  const chunks = await splitSongForListening(absPath, directory);
-  if (!chunks.length) return null;
-  const parts = [];
-  try {
-    for (let index = 0; index < chunks.length; index += 1) {
-      if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
-      await updateMediaJob(job, {
-        step: `🎧 Song sun rahe hain (${index + 1}/${chunks.length}) — lyrics, language aur type detect ho rahe hain…`,
-        progress: 6 + Math.round((index / Math.max(1, chunks.length)) * 4),
-      }).catch(() => {});
-      const part = await listenSongChunk(job, chunks[index], key).catch(() => null);
-      if (part) parts.push(part);
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true }).catch(() => {});
-  }
-  if (!parts.length) return null;
-  const lyrics = [];
-  const seenLines = new Set();
-  for (const line of parts.flatMap((part) => part.lyrics || [])) {
-    const clean = String(line || '').replace(/\s+/g, ' ').trim();
-    if (!clean) continue;
-    // Same chorus line dobara dohraara dobara — repeat hatao (scene duplicate na ho).
-    const key = clean.toLowerCase();
-    if (seenLines.has(key)) continue;
-    seenLines.add(key);
-    // Lambi packed line (kai gaane ek saath) ko chhote beats me todo.
-    const words = clean.split(' ').filter(Boolean);
-    if (words.length > 14) {
-      for (let start = 0; start < words.length; start += 12) {
-        lyrics.push(words.slice(start, start + 12).join(' '));
-      }
-    } else {
-      lyrics.push(clean);
-    }
-  }
-  const language = pickSongValue(parts.map((part) => part.language)) || 'unknown';
-  const songType = pickSongValue(parts.map((part) => part.songType)) || 'other';
-  const isDevotional = parts.some((part) => part.isDevotional) || /devotional|bhakti|spiritual|religious/.test(songType);
-  const lyricsText = lyrics.join(' ');
-  const rawDeity = pickSongValue(parts.map((part) => part.deity));
-  // Lyrics me likha hua sabse reliable hai — model ka label galat bhi ho sakta hai.
-  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|शिव|भोलेनाथ|महादेव/.test(lyricsText);
-  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|कृष्ण|राधा|वृंदावन|गोविंद/.test(lyricsText.toLowerCase());
-  const deity = shivaHit ? 'shiva' : krishnaHit ? 'krishna' : rawDeity || 'none';
-  const visual = songVisualDirection({
-    language,
-    songType,
-    isDevotional,
-    deity,
-    lyricsText,
-    bpm: Number(job?.analysis?.bpm || 0),
+function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
+  const count = Math.max(4, Math.min(60, Number(job.sceneCount) || 12));
+  const duration = Math.max(10, Number(job.durationSeconds) || 60);
+  const zones = Array.isArray(analysis?.zones) && analysis.zones.length
+    ? analysis.zones
+    : [
+      { start: 0, end: duration * 0.15, label: 'intro', energy: 0.3 },
+      { start: duration * 0.15, end: duration * 0.45, label: 'verse', energy: 0.5 },
+      { start: duration * 0.45, end: duration * 0.75, label: 'chorus', energy: 0.9 },
+      { start: duration * 0.75, end: duration, label: 'outro', energy: 0.4 },
+    ];
+
+  const templates = {
+    drill_bhakti: [
+      { line: 'Cosmic silence over the Himalayas before the divine storm', prompt: 'Cinematic wide shot of snow-clad Himalayan peaks under dark midnight clouds, glowing crescent moon, distant silhouette of Lord Shiva in tranquil meditation, mystical golden fog, 808 bass atmosphere, 35mm film.' },
+      { line: 'Sacred river Ganga awakens at Kashi ghats', prompt: 'Holy Kashi Manikarnika ghats at night, river Ganga reflecting dramatic torches and brass deepams, saffron flags fluttering in the incoming divine wind, cinematic 35mm lighting.' },
+      { line: 'Rhythmic heavy dhols beat as devotees gather in devotion', prompt: 'Passionate devotees in saffron attire playing massive traditional dhols, sacred holy ash vibhuti swirling in air, glowing embers in darkness, intense energy, cinematic slow-motion.' },
+      { line: 'Mahadev awakens with fierce divine aura and glowing trishul', prompt: 'Lord Shiva with glowing third eye aura holding an ornate golden trishul crackling with lightning, damru swinging, crescent moon blazing in thunderous monsoon clouds, epic Tandav stance.' },
+      { line: 'Cosmic Tandav shakes the heavens with lightning and embers', prompt: 'Lord Shiva in majestic Nataraja Tandav pose on ancient stone cliff, matted jata swirling with glowing Ganga water, cosmic lightning storm behind, hyper-detailed divine anatomy, high contrast.' },
+      { line: 'Devotees chant with fire aartis illuminating the ghats', prompt: 'Grand maha-aarti ceremony on Kashi ghats with towering multi-tiered brass oil lamps sending golden flames into the night sky, thousands of folded hands, saffron banners.' },
+      { line: 'Trishul thrust towards the cosmic sky in divine victory', prompt: 'Low-angle hero shot of Lord Shiva raising the sacred trishul towards dark storm clouds as golden divine rays pierce through, intense cinematic contrast, masterwork composition.' },
+      { line: 'Peaceful dawn breaks over the temple spires as the song completes', prompt: 'Tranquil golden sunrise over the ancient temple dome, holy river Ganga calm, sacred trishul planted by holy riverbank, peaceful morning mist, divine serenity.' },
+    ],
+    hindi_bhakti_shiva: [
+      { line: 'Himalayan peaks shrouded in morning golden mist', prompt: 'Serene wide shot of snow-capped Mount Kailash at golden dawn, holy mist rising from pristine glacier lake, celestial lighting, photorealistic 8k.' },
+      { line: 'Lord Shiva immersed in eternal meditation', prompt: 'Lord Shiva sitting in deep lotus meditation on tiger skin, serpent Vasuki around neck, crescent moon in matted jata, sacred Ganga flowing gently, calm peaceful countenance.' },
+      { line: 'Sacred Kashi temple bells ringing at sunrise', prompt: 'Ancient carved stone temple corridor illuminated by early morning sunbeams, brass temple bells swinging, holy incense smoke drifting, sacred atmosphere.' },
+      { line: 'Shiva Lingam bathed in holy milk and bilva leaves', prompt: 'Sacred black stone Shiva Lingam adorned with fresh white jasmine garlands, bilva leaves, glowing brass oil lamps casting warm reflections, divine reverence.' },
+      { line: 'Evening Ganga aarti with thousands of floating diyas', prompt: 'Evening Ganga Aarti at Varanasi, thousands of golden earthen oil lamps floating on the dark sacred river, holy mantras echoing in the twilight.' },
+      { line: 'Divine darshan of Lord Shiva with blessing hand', prompt: 'Lord Shiva looking forward with serene compassionate eyes, abhaya mudra blessing gesture, soft golden celestial aura, cinematic portrait.' },
+    ],
+    hindi_bhakti_krishna: [
+      { line: 'Morning flute melody echoes along the sacred Yamuna', prompt: 'Golden sunrise over the mist-covered Yamuna river bank in Vrindavan, ancient blooming kadamba trees with delicate flowers, peacocks dancing on lush grass.' },
+      { line: 'Lord Krishna playing the golden bansuri with peacock feather', prompt: 'Divine youthful Lord Krishna in yellow silk pitambara holding a golden flute to his lips, radiant peacock feather crown, gentle smile, divine lotus eyes, soft morning light.' },
+      { line: 'Cows and calves resting peacefully around their Lord', prompt: 'Gentle white Kamadhenu cows with decorated horns gathering happily around Lord Krishna, lush green Vrindavan pastures, warm golden sunbeams.' },
+      { line: 'Radha Krishna divine darshan under flowering kadamba grove', prompt: 'Divine couple Radha and Krishna standing together in a blooming flower garden, shower of fragrant parijata petals from the sky, divine eternal love.' },
+      { line: 'Evening temple deepotsav with glowing lamps', prompt: 'Ancient Vrindavan temple sanctum illuminated by hundreds of twinkling brass diyas, sweet tulsi garlands, devotees singing with kartals in devotional bliss.' },
+    ],
+    indian_classical: [
+      { line: 'The maestro strikes the opening meditative notes on the sitar', prompt: 'Master Indian classical sitar player with focused expression in an ancient stone courtyard, carved temple pillars, warm golden hour sunbeams catching wooden instrument grain, 35mm film.' },
+      { line: 'Tabla rhythms introduce the intricate taal', prompt: 'Close-up of maestro hands swiftly playing twin brass and wooden tabla drums, microscopic powder motes dancing off the black shyahi, dynamic rim lighting.' },
+      { line: 'Classical dancer steps into rhythmic harmony with ghungroos', prompt: 'Kathak and Bharatanatyam classical dancer in traditional silk costume and brass ghungroos frozen mid-movement in dramatic temple silhouette, oil lamps glowing.' },
+      { line: 'Melody ascends into a breathtaking crescendo of ragas', prompt: 'High-angle wide shot of heritage palace courtyard at twilight, sitar and tabla performance surrounded by glowing brass lamps, rich incense smoke rising, timeless royal India.' },
+      { line: 'The final resounding chord lingers in silent reverence', prompt: 'Serene maestro closing his eyes in artistic trance, golden twilight fading through arched stone jharokhas, warm tranquil ambiance, cinematic masterpiece.' },
+    ],
+    punjabi_folk: [
+      { line: 'Golden mustard fields swaying under the bright Punjab sun', prompt: 'Expansive blooming yellow sarson mustard fields under warm blue skies, rustic brick village haveli in the background, traditional tractor parked, vibrant Punjab landscape.' },
+      { line: 'Dhol master beats the infectious bhangra rhythm', prompt: 'Energetic dhol player in vibrant royal blue kurta and yellow pagri striking the dhol with wooden sticks, dynamic action shot, festive joy, 35mm cinematography.' },
+      { line: 'Bhangra dancers in dynamic leaps of celebration', prompt: 'Group of young Punjabi men in colorful traditional costumes performing high leaps and synchronized clapping in a sunny village courtyard, pure infectious energy.' },
+      { line: 'Evening village fair with twinkling lights and celebration', prompt: 'Traditional Punjabi mela at sunset with colorful canopy tents, twinkling fairy lights, festive crowd smiling and dancing together, warm golden hour warmth.' },
+    ],
+    uk_drill: [
+      { line: 'London night street with rain-slicked asphalt', prompt: 'Wet nocturnal London urban street reflecting neon signage and sodium streetlamps, brutalist concrete estate towering in background, foggy atmosphere, anamorphic 35mm.' },
+      { line: 'Hooded silhouette walking through the cold urban haze', prompt: 'Cinematic low-angle tracking shot of a figure in dark designer puffer jacket and hood walking through misty street, dramatic backlight, cold teal and orange grading.' },
+      { line: 'Bass tremor pulses through the nocturnal city lights', prompt: 'Close-up of luxury vehicle wheels turning on wet pavement with neon reflections, lens flare, fast camera whip-pan, gritty UK drill music video aesthetic.' },
+      { line: 'Underground station corridor with high-contrast shadows', prompt: 'Subway tiled tunnel at night with rhythmic overhead fluorescent lights casting geometric shadows, cinematic gritty street photography.' },
+    ],
+    drill_trap: [
+      { line: 'City skyline glowing under dark neon purple clouds', prompt: 'Futuristic urban night skyline with neon purple and cyan skyscrapers, rain mist drifting across high-rise rooftop, cinematic low angle, 808 bass atmosphere.' },
+      { line: 'Shadowed hero shot under flickering neon streetlamps', prompt: 'Dramatic silhouette of artist on an empty avenue at 2 AM, headlights casting long dramatic shadows, smoke swirling from manhole, cinematic anamorphic look.' },
+      { line: 'Heavy bass drop visual impact with flash and smoke', prompt: 'Dynamic low shot with dramatic rim lighting, luxury vehicle headlights cutting through purple smoke haze, energetic street culture cinematography.' },
+      { line: 'City dawn brings quiet reflections on the empty avenue', prompt: 'Blue hour dawn over the vast modern metropolis, empty wet avenue stretching into horizon, streetlights slowly turning off, cinematic final shot.' },
+    ],
+    english_rap: [
+      { line: 'Artist steps into the spotlight of the urban stage', prompt: 'Dramatic spotlight cutting through dark stadium arena, artist in clean streetwear holding microphone, dust motes glowing in volumetric light beam, high contrast.' },
+      { line: 'Close-up on studio recording mic with audio wave warmth', prompt: 'Macro shot of vintage Neumann studio microphone in a dimly lit booth with acoustic panels, warm amber rim lighting, shallow depth of field.' },
+      { line: 'City rooftop performance overlooking endless night lights', prompt: 'Wide shot of artist performing on high rooftop terrace with the glittering city skyline sprawling beneath in bokeh lights, cool cinematic grading.' },
+      { line: 'Crowd energy surges with hands and phone lights raised', prompt: 'Silhouettes of crowd cheering with thousands of smartphone flashlights creating a constellation of stars, concert energy, 35mm film still.' },
+    ],
+    instrumental_journey: [
+      { line: 'Opening chord echoes across boundless panoramic landscapes', prompt: 'Epic aerial drone shot soaring over mist-shrouded mountain range at first light, golden sunbeams piercing through peaks, majestic nature cinematography.' },
+      { line: 'Musical rhythm gathers momentum like flowing rivers', prompt: 'Slow-motion macro shot of crystal-clear river rapids rushing over smooth stones, water droplets suspended in morning sunlight, dynamic natural movement.' },
+      { line: 'The crescendo reaches cosmic heights', prompt: 'Astrophotography time-lapse of the Milky Way galaxy rotating over a solitary desert monolith, shooting star blazing across purple night sky, awe-inspiring scale.' },
+      { line: 'Harmonic resolution leaves gentle ripples in the calm waters', prompt: 'Mirror-still mountain lake at twilight reflecting snow peaks and first stars, solitary wooden boat floating peacefully, serene cinematic finale.' },
+    ],
+    bollywood_romantic: [
+      { line: 'Scenic autumn valley with golden sunbeams filtering through leaves', prompt: 'Picturesque alpine valley covered in golden autumn maple leaves, gentle mountain breeze, couple walking together in elegant warm overcoats, cinematic Bollywood lighting.' },
+      { line: 'A gentle glance shared under a shared umbrella in the rain', prompt: 'Romantic city street corner under soft evening rain, couple holding a black umbrella with warm golden streetlamp reflections in puddles, cinematic slow-motion.' },
+      { line: 'Sunlit sunflower meadow with fluttering silk scarf', prompt: 'Expansive field of bright yellow sunflowers under golden hour sun, soft breeze lifting a crimson silk scarf into the air, warm vintage 70mm film grading.' },
+      { line: 'Candlelit terrace overlooking the calm city lake at dusk', prompt: 'Romantic outdoor terrace with flickering candles and fairy lights overlooking a shimmering lake at twilight, warm ambient reflections, cinematic close-up.' },
+    ],
+    sad_emotional: [
+      { line: 'Raindrops slide down the window pane in the dark', prompt: 'Melancholic close-up of raindrops trickling down a cold glass windowpane at night, blurry bokeh city lights outside, moody blue and amber tones.' },
+      { line: 'A lone silhouette walks the quiet misty street', prompt: 'Solitary figure with hands in pockets walking down an empty mist-covered avenue under a single streetlamp, long dark shadow, emotional cinematic frame.' },
+      { line: 'Old photographs and faded memories on a wooden desk', prompt: 'Vintage wooden desk with an old handwritten letter, faded black-and-white photograph, a cup of steaming tea, warm nostalgic soft focus.' },
+      { line: 'Morning light slowly warms the quiet room', prompt: 'Soft pale morning light slowly spreading across an empty room through sheer curtains, subtle dust motes floating, calm emotional acceptance.' },
+    ],
+  };
+
+  const pool = templates[visualStyle.visualStyle] || templates[visualStyle.songType] || templates.modern_music_video || templates.instrumental_journey;
+
+  return Array.from({ length: count }, (_, index) => {
+    const item = pool[index % pool.length];
+    const zoneIndex = Math.min(zones.length - 1, Math.floor((index / count) * zones.length));
+    const zone = zones[zoneIndex] || { label: 'verse', energy: 0.5 };
+    const perScene = duration / count;
+    const start = Number((index * perScene).toFixed(2));
+    const end = Number(((index + 1) * perScene).toFixed(2));
+    return {
+      index: index + 1,
+      line: item.line,
+      caption: item.line,
+      visualPrompt: `${item.prompt} High production cinematic music video, 35mm film still, photorealistic composition, 8k resolution, no text on screen.`,
+      prompt: `${item.prompt} High production cinematic music video, 35mm film still, photorealistic composition, 8k resolution, no text on screen.`,
+      zone: zone.label || 'verse',
+      energy: zone.energy || 0.5,
+      start,
+      end,
+      duration: Number((end - start).toFixed(2)),
+    };
   });
+}
+
+async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, creds, onProgress) {
+  const count = Math.max(4, Math.min(60, Number(job.sceneCount) || 12));
+  const duration = Math.max(10, Number(job.durationSeconds) || 60);
+  const zones = Array.isArray(analysis?.zones) ? analysis.zones : [];
+  const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
+  const key = String(creds?.key || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || 'minimaxai/minimax-m3.1-flash').trim();
+
+  // If no API key or provider, use rock-solid offline template generator
+  if (!key || !base) {
+    return generateFallbackSongScenes(job, songMeta, analysis, visualStyle);
+  }
+
+  const zonesSummary = zones.map((z, i) => `Zone ${i + 1} (${z.start}s-${z.end}s): ${z.label} (energy ${z.energy})`).join(', ');
+
+  const systemPrompt = [
+    'You are a world-class music video director and visual cinematographer.',
+    'Your job is to design a scene-by-scene storyboard for a music video based on the audio analysis and song details.',
+    `Genre: ${visualStyle.visualStyleLabel} (${visualStyle.visualStyle}).`,
+    `Visual Direction: ${visualStyle.direction}`,
+    `Song Title: ${songMeta.title || 'Untitled'}`,
+    `Artist: ${songMeta.artist || 'Unknown'}`,
+    `BPM: ${analysis?.bpm || 120}`,
+    `Duration: ${Math.round(duration)} seconds`,
+    `Acoustic Zones: ${zonesSummary || 'intro -> verse -> chorus -> drop -> outro'}`,
+    `User Prompt / Theme: ${job.prompt || ''}`,
+    '',
+    `Generate EXACTLY ${count} scenes as a valid JSON array.`,
+    'Each scene MUST follow this JSON schema:',
+    '{',
+    '  "line": "A short lyric line (or musical beat theme if instrumental)",',
+    '  "visualPrompt": "A rich, photorealistic, cinematic prompt with subject, camera angle, lighting, atmosphere. 35mm film still, no text on screen.",',
+    '  "zone": "intro | verse | chorus | build | drop | outro",',
+    '  "energy": "low | medium | high"',
+    '}',
+    'Rules:',
+    '1. Return ONLY the raw JSON array inside ```json ... ``` codeblock, no explanation.',
+    '2. Follow the specific genre aesthetic faithfully (e.g. for Drill Bhakti: Shiva Tandav + storm + lightning + 808 drill energy; for Indian Classical: heritage temples + sitar/tabla maestro + oil lamps; for UK Drill: London night streets + dark streetwear + wet asphalt).',
+    '3. Keep consistent subject/character faces across all scenes.',
+  ].join('\n');
+
+  try {
+    if (onProgress) onProgress('AI director se song ka complete storyboard plan ho raha hai…');
+    const response = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: `Please generate the ${count} scenes now.` },
+        ],
+        temperature: 0.7,
+        max_tokens: 3500,
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    if (!response.ok) throw new Error(`Model error: HTTP ${response.status}`);
+    const data = await response.json();
+    const rawContent = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content || '';
+    const match = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i) || [null, rawContent];
+    const candidate = match[1] || rawContent;
+    const firstBracket = candidate.indexOf('[');
+    const lastBracket = candidate.lastIndexOf(']');
+    if (firstBracket === -1 || lastBracket <= firstBracket) throw new Error('Invalid JSON array.');
+    const parsed = JSON.parse(candidate.slice(firstBracket, lastBracket + 1));
+    if (!Array.isArray(parsed) || parsed.length < 2) throw new Error('Not enough scenes generated.');
+
+    const perScene = duration / parsed.length;
+    return parsed.map((item, index) => {
+      const line = String(item.line || `Beat ${index + 1}`).trim();
+      const visualPrompt = String(item.visualPrompt || item.prompt || line).trim();
+      const start = Number((index * perScene).toFixed(2));
+      const end = Number(((index + 1) * perScene).toFixed(2));
+      return {
+        index: index + 1,
+        line,
+        caption: line,
+        visualPrompt: `${visualPrompt} 35mm film still, cinematic lighting, 8k resolution, photorealistic, no text.`,
+        prompt: `${visualPrompt} 35mm film still, cinematic lighting, 8k resolution, photorealistic, no text.`,
+        zone: String(item.zone || 'verse').toLowerCase(),
+        energy: item.energy || 'medium',
+        start,
+        end,
+        duration: Number((end - start).toFixed(2)),
+      };
+    });
+  } catch (err) {
+    // Graceful fallback: return rich curated scenes matching this genre
+    return generateFallbackSongScenes(job, songMeta, analysis, visualStyle);
+  }
+}
+
+async function understandSongAudio(job, absPath) {
+  const meta = await probeAudioMetadata(absPath).catch(() => ({}));
+  const rawBase = path.basename(absPath).replace(/\.[^.]+$/, '');
+  const cleanTitle = (meta?.title || rawBase)
+    .replace(/\b(128kbps|320kbps|official|video|audio|remix|song|mp3|wav|by|feat|ft)\b/gi, ' ')
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const songMeta = {
+    title: cleanTitle || 'Song',
+    artist: meta?.artist || '',
+    album: meta?.album || '',
+    genre: meta?.genre || '',
+    lyrics: meta?.lyrics || '',
+  };
+
+  const isInstrumental = /instrumental|beat|bgm|karaoke|without vocal/.test(`${songMeta.title} ${songMeta.genre} ${job.prompt}`.toLowerCase());
+
+  const visual = songVisualDirection({
+    language: 'hindi',
+    songType: songMeta.genre || '',
+    isDevotional: /bhakti|devotional|shiv|krishna|ram|hanuman|aarti|bhajan/i.test(`${songMeta.title} ${songMeta.genre} ${job.prompt}`),
+    lyricsText: songMeta.lyrics,
+    title: songMeta.title,
+    bpm: Number(job?.analysis?.bpm || 0) || 120,
+    isInstrumental,
+  });
+
+  const creds = mediaTtsCredentials.get(job.id) || {};
+  const scenes = await generateSongScenesWithAI(job, songMeta, job.analysis, visual, creds, async (msg) => {
+    await updateMediaJob(job, { step: msg }).catch(() => {});
+  });
+
   return {
-    language,
-    songType,
-    isDevotional,
-    deity,
+    songTitle: songMeta.title,
+    artistName: songMeta.artist,
+    songType: visual.songType,
     visualStyle: visual.visualStyle,
     visualStyleLabel: visual.visualStyleLabel,
     mood: visual.mood,
     direction: visual.direction,
-    lyrics,
-    summary: parts.map((part) => part.summary).filter(Boolean).join(' ').slice(0, 400),
-    chunks: parts.length,
+    lyrics: scenes.map((s) => s.line),
+    scenes,
+    recommendedFx: visual.fx,
+    recommendedTransitions: visual.transitions,
+    recommendedVisualizers: visual.visualizers,
+    isInstrumental: visual.isInstrumental,
+    language: visual.language || 'hindi',
     detectedAt: Date.now(),
   };
 }
@@ -4256,31 +4628,39 @@ async function runMediaJob(job) {
           }
         }
       }
-      // Uploaded song ko actually sun kar samjho — language, type (dharmik drill /
-      // Punjabi / English / normal) aur lyrics ke hisaab se visuals banein.
-      if (!Array.isArray(job.songProfile?.lyrics) || !job.songProfile.lyrics.length) {
+      // Uploaded song ko actually analyse kar ke samajhna — genre, style, tempo, energy, beats
+      if (!job.songProfile || !Array.isArray(job.songProfile?.scenes) || !job.songProfile.scenes.length) {
         const profile = await understandSongAudio(job, audioPath).catch(() => null);
-        if (profile?.lyrics?.length) {
-          const transcript = profile.lyrics.join('\n').slice(0, 20_000);
+        if (profile) {
           job.songProfile = profile;
-          job.audioTranscript = transcript;
-          job.storyAudioText = transcript;
+          job.audioTranscript = (profile.lyrics || []).join('\n').slice(0, 20_000);
+          job.storyAudioText = job.audioTranscript;
           job.mood = profile.mood || job.mood;
           job.songDirection = profile.direction;
-          // Lyrics me Shiva/Bholenath hai to Bholenath master prompt lock lag jaye.
+          if (Array.isArray(profile.recommendedFx) && profile.recommendedFx.length) {
+            job.fx = [...new Set([...profile.recommendedFx, ...(job.fx || [])])].slice(0, 16);
+          }
+          if (Array.isArray(profile.recommendedTransitions) && profile.recommendedTransitions.length) {
+            job.transitions = profile.recommendedTransitions;
+          }
+          if (Array.isArray(profile.recommendedVisualizers) && profile.recommendedVisualizers.length) {
+            job.visualizers = profile.recommendedVisualizers;
+          }
+          // Song video ke liye narration strictly off — uploaded gaana hi primary rahega!
+          job.narration = false;
           applyDefaultBholenathIdentity(job);
           await updateMediaJob(job, {
             songProfile: profile,
-            audioTranscript: transcript,
-            storyAudioText: transcript,
+            audioTranscript: job.audioTranscript,
+            storyAudioText: job.storyAudioText,
             mood: job.mood,
-            step: `🎧 ${profile.language} · ${profile.songType} detect hua — ${profile.visualStyleLabel} visuals, ${profile.lyrics.length} lyric lines…`,
-            progress: 9,
+            fx: job.fx,
+            transitions: job.transitions,
+            visualizers: job.visualizers,
+            narration: false,
+            step: `🎧 ${profile.visualStyleLabel} detect hua — ${profile.scenes?.length || job.sceneCount} visual scenes ready…`,
+            progress: 10,
           });
-        } else {
-          await updateMediaJob(job, {
-            step: 'Song ka audio sun nahi paya — generic music video visuals bana rahe hain…',
-          }).catch(() => {});
         }
       }
     }
@@ -4299,7 +4679,13 @@ async function runMediaJob(job) {
     let captions = savedStoryLines.length >= 2
       ? savedStoryLines.slice(0, job.sceneCount)
       : splitCaptions(job.prompt, job.sceneCount);
-    if (songLyrics.length >= 2) {
+    if (job.type === 'song' && Array.isArray(job.songProfile?.scenes) && job.songProfile.scenes.length >= 2) {
+      captions = job.songProfile.scenes.map((s) => s.line || s.caption || s.prompt).slice(0, job.sceneCount);
+      await updateMediaJob(job, {
+        step: `🎧 ${captions.length} visual scenes synchronize hue — ${job.songProfile.visualStyleLabel}…`,
+        progress: 18,
+      });
+    } else if (songLyrics.length >= 2) {
       // Sun kar detect kiye gaye lyrics — har line ka apna visual scene.
       captions = songLyrics.slice(0, Math.max(2, Number(job.sceneCount) || songLyrics.length));
       await updateMediaJob(job, {
@@ -4372,6 +4758,21 @@ async function runMediaJob(job) {
         return list.map((prompt) => withCharacterBible(prompt, job.characterBible));
       });
       visualBeats = savedBeats.map((beat) => withVisualBeatLock(job, beat));
+    } else if (job.type === 'song' && Array.isArray(job.songProfile?.scenes) && job.songProfile.scenes.length >= 2) {
+      const scenes = job.songProfile.scenes.slice(0, job.sceneCount);
+      lineImages = scenes.map((s) => [s.visualPrompt || s.prompt]);
+      visualBeats = scenes.map((s, idx) => ({
+        lineIndex: idx,
+        prompt: s.visualPrompt || s.prompt,
+        start: s.start,
+        end: s.end,
+        zone: s.zone,
+        energy: s.energy,
+      }));
+      await updateMediaJob(job, {
+        step: `Song ke ${visualBeats.length} cinematic visual beats ready — ${job.songProfile.visualStyleLabel}…`,
+        progress: 15,
+      });
     } else if (Array.isArray(job.imagePrompts) && job.imagePrompts.length >= captions.length) {
       // Storyboard me har line ka apna image prompt pehle se hai — model ko dobara
       // nahi poochhte (slow + character drift). Wahi prompts use hote hain.
@@ -4485,7 +4886,13 @@ async function runMediaJob(job) {
       await updateMediaJob(job, { ambientPath: null }).catch(() => {});
     }
 
-    if (job.narration && (!audioPath || job.studio)) {
+    // Song video me uploaded gaana hi primary audio track hota hai — AI voice narration overdub nahi hona chahiye
+    if (job.type === 'song' || (audioPath && !job.storyAudioPath)) {
+      job.narration = false;
+      narrationPath = null;
+    }
+
+    if (job.narration && (!audioPath || (job.studio && !audioPath))) {
       if (narrationPath) {
         await updateMediaJob(job, { stage: 'voice', step: 'Saved voice track mil gayi — dobara nahi bana rahe…', progress: 22 });
       } else {
@@ -9380,6 +9787,54 @@ async function imageDataUrl(filePath) {
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
+async function generateGeminiImages(prompt, count = 1, options = {}) {
+  const keys = geminiKeyCandidates(options);
+  if (!keys.length) throw new Error('Gemini API key nahi hai — Settings me "Gemini / Google AI" key daalo.');
+  const base = 'https://generativelanguage.googleapis.com/v1beta';
+  const model = String(options.model || 'imagen-3.0-generate-002').trim();
+  const sampleCount = Math.min(4, Math.max(1, Number(count) || 1));
+  const aspectRatio = options.ratio === '9:16' ? '9:16' : '16:9';
+
+  let lastError = null;
+  for (const key of keys) {
+    try {
+      const response = await fetch(`${base}/models/${model}:predict`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': key,
+        },
+        body: JSON.stringify({
+          instances: [{ prompt: String(prompt || '').slice(0, 1000) }],
+          parameters: {
+            sampleCount,
+            aspectRatio,
+            outputMimeType: 'image/jpeg',
+          },
+        }),
+        signal: AbortSignal.timeout(60_000),
+      });
+
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(`Gemini Imagen error (${response.status}): ${detail.slice(0, 160)}`);
+      }
+
+      const data = await response.json();
+      const predictions = Array.isArray(data?.predictions) ? data.predictions : [];
+      const images = predictions
+        .map((p) => (p.bytesBase64Encoded ? Buffer.from(p.bytesBase64Encoded, 'base64') : null))
+        .filter(Boolean);
+
+      if (!images.length) throw new Error('Gemini ne koi image return nahi ki.');
+      return images;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('Gemini image generation fail.');
+}
+
 async function generateGeminiVideo(prompt, options = {}) {
   const keys = geminiKeyCandidates(options);
   if (!keys.length) throw new Error('Gemini API key nahi hai — Settings me "Gemini / Google AI" key daalo.');
@@ -9512,8 +9967,10 @@ function mediaProviderState(req = null) {
     image: IMAGE_PROVIDERS.map((item) => ({
       ...item,
       configured:
-        item.id === 'bing'
-          ? Boolean(BING_SUPPORTED || bingCookie)
+        item.id === 'gemini'
+          ? hasGemini
+          : item.id === 'bing'
+            ? Boolean(BING_SUPPORTED || bingCookie)
           : item.id === 'cloudflare'
             ? Boolean(cloudflareAccount && cloudflareToken)
             : item.id === 'stock'
@@ -10701,6 +11158,7 @@ async function ffmpegExecutable(kind = 'ffmpeg') {
     path.join(__dirname, 'runtime', exe),
     path.join(__dirname, 'installer', 'staging', 'runtime', exe),
     path.join(__dirname, 'installer', 'packages', 'ffmpeg', exe),
+    path.join(process.env.LOCALAPPDATA || '', 'Nova AI', 'runtime', exe),
   ].filter(Boolean);
   let found = null;
   for (const candidate of candidates) {
@@ -11009,6 +11467,35 @@ async function probeAudioDuration(inputPath) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+async function probeAudioMetadata(inputPath) {
+  const bin = await ffmpegExecutable('ffprobe');
+  if (!bin || !inputPath) return { duration: 0, title: '', artist: '', album: '', genre: '', lyrics: '', tags: {} };
+  const result = await runCommand(bin, [
+    '-v', 'error',
+    '-show_format',
+    '-show_streams',
+    '-of', 'json',
+    inputPath,
+  ], 30_000);
+  let probe = {};
+  try { probe = JSON.parse(String(result.out || '').trim() || '{}'); } catch { probe = {}; }
+  const format = probe.format || {};
+  const tags = format.tags || {};
+  const cleanTag = (key) => {
+    for (const [k, v] of Object.entries(tags)) {
+      if (k.toLowerCase() === key.toLowerCase()) return String(v || '').trim();
+    }
+    return '';
+  };
+  const duration = Number(format.duration) || 0;
+  const title = cleanTag('title') || cleanTag('track') || '';
+  const artist = cleanTag('artist') || cleanTag('album_artist') || cleanTag('composer') || '';
+  const album = cleanTag('album') || '';
+  const genre = cleanTag('genre') || '';
+  const lyrics = cleanTag('lyrics') || cleanTag('unsyncedlyrics') || '';
+  return { duration, title, artist, album, genre, lyrics, tags };
+}
+
 /* ---------------------------- video studio catalog --------------------------- */
 
 const VIDEO_STUDIO_TRANSITIONS = [
@@ -11095,6 +11582,18 @@ async function analyzeStudioMedia(filePath) {
   try { probe = JSON.parse(String(result.out || '').trim() || '{}'); } catch { probe = {}; }
   const video = (probe.streams || []).find((stream) => stream.codec_type === 'video');
   const audio = (probe.streams || []).find((stream) => stream.codec_type === 'audio');
+  const format = probe.format || {};
+  const tags = format.tags || {};
+  const cleanTag = (key) => {
+    for (const [k, v] of Object.entries(tags)) {
+      if (k.toLowerCase() === key.toLowerCase()) return String(v || '').trim();
+    }
+    return '';
+  };
+  const title = cleanTag('title') || cleanTag('track') || '';
+  const artist = cleanTag('artist') || cleanTag('album_artist') || cleanTag('composer') || '';
+  const album = cleanTag('album') || '';
+  const genre = cleanTag('genre') || '';
   return {
     ...info,
     available: true,
@@ -11107,6 +11606,7 @@ async function analyzeStudioMedia(filePath) {
     videoCodec: video?.codec_name || null,
     audioCodec: audio?.codec_name || null,
     sampleRate: Number(audio?.sample_rate) || 0,
+    tags: { title, artist, album, genre },
   };
 }
 
@@ -11134,11 +11634,12 @@ function normalizeStudioAssets(input = []) {
 }
 
 function sceneCountForDuration(durationSeconds, bpm = 0, manual = 0) {
-  if (manual > 0) return Math.min(60, Math.max(6, Math.round(manual)));
-  const secondsPerScene = bpm > 0
-    ? Math.max(5, Math.min(9, (60 / bpm) * 4))
-    : Math.max(5, Math.min(10, durationSeconds / 24));
-  return Math.min(60, Math.max(12, Math.ceil(durationSeconds / secondsPerScene)));
+  if (manual > 0) return Math.min(60, Math.max(2, Math.round(manual)));
+  const sec = Math.max(5, Number(durationSeconds) || 30);
+  // Pacing: Har image 4.0 se 6.0 second screen par ruke taaki viewer scene feel kar sake
+  const secondsPerScene = bpm > 130 ? 3.5 : (bpm > 90 ? 4.2 : 5.0);
+  const count = Math.round(sec / secondsPerScene);
+  return Math.min(60, Math.max(2, count));
 }
 
 async function analyzeSongAudio(inputPath) {
@@ -11244,13 +11745,20 @@ async function analyzeSongAudio(inputPath) {
       }
     });
 
+    const meta = await probeAudioMetadata(inputPath).catch(() => ({}));
+    const finalDuration = Number(duration.toFixed(2)) || Number(meta?.duration) || 0;
     return {
       available: true,
-      duration: Number(duration.toFixed(2)),
+      duration: finalDuration,
       bpm,
       onsetCount: peaks.length,
       zones,
-      suggestedSceneCount: Math.min(60, Math.max(8, Math.round(duration / 12))),
+      suggestedSceneCount: Math.min(60, Math.max(8, Math.round((finalDuration || 60) / 10))),
+      title: meta?.title || '',
+      artist: meta?.artist || '',
+      album: meta?.album || '',
+      genre: meta?.genre || '',
+      metadata: meta,
     };
   } finally {
     await rm(wavPath, { force: true }).catch(() => {});
@@ -12078,7 +12586,9 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     const beat = Array.isArray(job.visualBeats) ? job.visualBeats[index] : null;
     const start = Number(beat?.start);
     const end = Number(beat?.end);
-    return end > start ? end - start : target / count;
+    const dur = end > start ? end - start : target / count;
+    // Har image kam se kam 3.2 seconds ruke — taaki image flashing/strobe na ho
+    return Math.max(3.2, dur);
   });
   const rawTotal = rawDurations.reduce((sum, value) => sum + value, 0) || target;
   const durations = rawDurations.map((value) => (value * target) / rawTotal);
@@ -12141,6 +12651,14 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
       if (!clip?.path) continue;
       // Scene-derived clips base render me already hain — double mat karo.
       if (clip.sceneIndex !== null && clip.sceneIndex !== undefined) continue;
+      // DOUBLE AUDIO BUG FIX: Base inputs (song, narration, bgm) pehle hi add ho chuke hain, dobara add mat karo
+      const clipNorm = String(clip.path).replace(/\\/g, '/');
+      const audioNorm = job.audioPath ? String(job.audioPath).replace(/\\/g, '/') : '';
+      const narrNorm = options.narration ? String(options.narration).replace(/\\/g, '/') : '';
+      const bgmNorm = job.bgmPath ? String(job.bgmPath).replace(/\\/g, '/') : '';
+      if (audioNorm && (clipNorm.endsWith(audioNorm) || audioNorm.endsWith(clipNorm))) continue;
+      if (narrNorm && (clipNorm.endsWith(narrNorm) || narrNorm.endsWith(clipNorm))) continue;
+      if (bgmNorm && (clipNorm.endsWith(bgmNorm) || bgmNorm.endsWith(clipNorm))) continue;
       const start = Math.max(0, Number(clip.start) || 0);
       if (start >= target) continue;
       const duration = Math.max(0.2, Math.min(Number(clip.duration) || 5, target - start));
@@ -12271,7 +12789,9 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const audioStreams = [];
   const audioFx = studioAudioFx(job.audioFx || []);
   if (songIndex !== null) {
-    audioStreams.push(`[${songIndex}:a]${audioFx}volume=${bgmIndex !== null ? 0.5 : 0.62},apad=pad_dur=${target.toFixed(3)}[song]`);
+    const isSongVideo = job.type === 'song' || voiceIndex === null;
+    const songVolume = isSongVideo ? 1.0 : (bgmIndex !== null ? 0.5 : 0.62);
+    audioStreams.push(`[${songIndex}:a]${audioFx}volume=${songVolume},apad=pad_dur=${target.toFixed(3)}[song]`);
   }
   if (voiceIndex !== null) {
     audioStreams.push(
@@ -13244,17 +13764,72 @@ const server = http.createServer(async (req, res) => {
           track.clips.splice(index, 1);
         } else if (action === 'update-clip') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
-          if (!track) return sendJson(res, 404, { error: 'Track not found.' });
-          const clip = track.clips.find((item) => item.id === String(payload.clipId || ''));
-          if (!clip) return sendJson(res, 404, { error: 'Clip not found.' });
-          if (payload.start !== undefined) clip.start = Math.max(0, Number(payload.start) || 0);
-          if (payload.duration !== undefined) clip.duration = Math.max(0.1, Number(payload.duration) || 5);
-          if (payload.label !== undefined) clip.label = String(payload.label).slice(0, 160);
-          if (payload.muted !== undefined) clip.muted = Boolean(payload.muted);
-          if (payload.locked !== undefined) clip.locked = Boolean(payload.locked);
-          if (payload.fx !== undefined) clip.fx = Array.isArray(payload.fx) ? payload.fx.slice(0, 30) : [];
-          if (payload.transition !== undefined) clip.transition = payload.transition ? String(payload.transition).slice(0, 60) : null;
-          extendJobDurationForClip(job, clip);
+          const clip = track ? track.clips.find((item) => item.id === String(payload.clipId || '')) : null;
+          const sceneIndex = payload.sceneIndex !== undefined && payload.sceneIndex !== null
+            ? parseInt(payload.sceneIndex, 10)
+            : (String(payload.clipId || '').match(/^(?:video|image)_(\d+)$/) ? parseInt(String(payload.clipId).match(/^(?:video|image)_(\d+)$/)[1], 10) : null);
+
+          if (clip) {
+            if (payload.start !== undefined) clip.start = Math.max(0, Number(payload.start) || 0);
+            if (payload.duration !== undefined) clip.duration = Math.max(0.1, Number(payload.duration) || 5);
+            if (payload.label !== undefined) clip.label = String(payload.label).slice(0, 160);
+            if (payload.muted !== undefined) clip.muted = Boolean(payload.muted);
+            if (payload.locked !== undefined) clip.locked = Boolean(payload.locked);
+            if (payload.fx !== undefined) clip.fx = Array.isArray(payload.fx) ? payload.fx.slice(0, 30) : [];
+            if (payload.transition !== undefined) clip.transition = payload.transition ? String(payload.transition).slice(0, 60) : null;
+            extendJobDurationForClip(job, clip);
+          }
+
+          if (sceneIndex !== null && !isNaN(sceneIndex) && Array.isArray(job.visualBeats) && sceneIndex < job.visualBeats.length) {
+            const beat = job.visualBeats[sceneIndex] || {};
+            const start = payload.start !== undefined ? Math.max(0, Number(payload.start) || 0) : Number(beat.start || 0);
+            const duration = payload.duration !== undefined ? Math.max(0.1, Number(payload.duration) || 5) : (Number(beat.end || 5) - start);
+            beat.start = start;
+            beat.end = start + duration;
+            job.visualBeats[sceneIndex] = beat;
+            if (beat.end > (Number(job.durationSeconds) || 0)) {
+              job.durationSeconds = Math.ceil(beat.end);
+            }
+          }
+        } else if (action === 'reorder-scenes') {
+          const from = parseInt(payload.fromIndex, 10);
+          const to = parseInt(payload.toIndex, 10);
+          if (!isNaN(from) && !isNaN(to) && from >= 0 && to >= 0) {
+            if (Array.isArray(job.scenes) && from < job.scenes.length && to < job.scenes.length) {
+              const [moved] = job.scenes.splice(from, 1);
+              job.scenes.splice(to, 0, moved);
+            }
+            if (Array.isArray(job.imagePrompts) && from < job.imagePrompts.length && to < job.imagePrompts.length) {
+              const [moved] = job.imagePrompts.splice(from, 1);
+              job.imagePrompts.splice(to, 0, moved);
+            }
+            if (Array.isArray(job.visualBeats) && from < job.visualBeats.length && to < job.visualBeats.length) {
+              const [moved] = job.visualBeats.splice(from, 1);
+              job.visualBeats.splice(to, 0, moved);
+              let cur = 0;
+              job.visualBeats.forEach((b) => {
+                const dur = (b.end && b.start && b.end > b.start) ? (b.end - b.start) : 4;
+                b.start = cur;
+                b.end = cur + dur;
+                cur += dur;
+              });
+            }
+          }
+        } else if (action === 'replace-scene-media') {
+          const idx = parseInt(payload.sceneIndex, 10);
+          if (!isNaN(idx) && Array.isArray(job.scenes) && idx >= 0 && idx < job.scenes.length) {
+            const mediaUrl = String(payload.mediaUrl || '');
+            const kind = String(payload.kind || 'image');
+            if (kind === 'video') {
+              job.scenes[idx].video = mediaUrl;
+              job.scenes[idx].image = null;
+            } else {
+              job.scenes[idx].image = mediaUrl;
+              job.scenes[idx].video = null;
+            }
+            job.scenes[idx].custom = true;
+            job.scenes[idx].status = 'ready';
+          }
         } else if (action === 'update-track') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
           if (!track) return sendJson(res, 404, { error: 'Track not found.' });

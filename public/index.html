@@ -348,6 +348,7 @@
             <textarea id="studioImageText" class="studio-textarea" rows="3" placeholder="Scene description — har line ka apna image banega…"></textarea>
             <label class="mini-field studio-provider-field"><span>Image provider</span><select id="studioImageProvider">
                 <option value="" selected>Studio default</option>
+                <option value="gemini">Gemini Imagen 3 · free API</option>
                 <option value="agnes">Agnes.ai · free API</option>
                 <option value="nvidia">NVIDIA NIM · free</option>
                 <option value="chatgpt">ChatGPT · Nova-AI chat</option>
@@ -505,6 +506,23 @@
           <div class="render-dock">
             <button class="studio-primary" id="studioRender" type="button">Create video <span>→</span></button>
             <p id="studioRenderNote">Story, voice, images, FX and render — handled automatically.</p>
+            <div class="studio-progress-card" id="studioProgressCard">
+              <div class="studio-progress-card-header">
+                <span class="studio-progress-card-title">Video Generation</span>
+                <span class="studio-progress-card-pct" id="studioProgressPct">0%</span>
+              </div>
+              <div class="studio-progress-bar-bg">
+                <div class="studio-progress-bar-fill" id="studioProgress"></div>
+              </div>
+              <div class="studio-progress-card-meta">
+                <span id="studioCountsDock">0 scenes · 0 done</span>
+                <span id="studioEtaDock">~2 min</span>
+              </div>
+              <button class="studio-resume-card-btn" id="studioResumeBtn" hidden type="button">
+                <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+                <span>Resume Generation</span>
+              </button>
+            </div>
           </div>
           </div>
         </aside>
@@ -514,6 +532,7 @@
         <main class="studio-stage">
           <div class="studio-preview" id="studioPreviewWrap">
             <video id="studioPreview" playsinline preload="metadata"></video>
+            <img id="studioPreviewImg" class="studio-preview-img" alt="Timeline live preview" />
             <div class="studio-preview-empty" id="studioPreviewEmpty">
               <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
               <strong>Your video appears here</strong>
@@ -614,9 +633,7 @@
             <span class="timeline-meta" id="studioSave">Autosave on</span>
             <span class="timeline-meta" id="studioExportState"></span>
             <span id="studioSceneCount"></span>
-            <button class="text-btn" id="studioResumeBtn" hidden title="Bache hue scenes se resume karo">Resume</button>
           </div>
-          <div class="timeline-progress"><i id="studioProgress"></i></div>
         </header>
         <div class="timeline-ruler" id="studioRuler"><span>00:00</span><span>00:10</span><span>00:20</span><span>00:30</span><span>00:45</span><span>01:00</span></div>
         <div class="timeline-tracks" id="studioTracks"></div>
