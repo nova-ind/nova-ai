@@ -967,6 +967,8 @@ async function handleImagine(req, res, url) {
   const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count') || 1)));
   // Image-edit models (FLUX.1 Kontext) ke liye source image (workspace URL).
   const sourceUrl = (url.searchParams.get('source') || '').trim().slice(0, 300);
+  // exact=1 → sirf selected model try karo, fallback se doosra model na laga do.
+  const exactModel = url.searchParams.get('exact') === '1';
   // Settings me diya Agnes/NVIDIA key header se aati hai.
   const keys = providerKeysFrom(req);
 
@@ -990,6 +992,7 @@ async function handleImagine(req, res, url) {
       ratio,
       count,
       sourceUrl,
+      exactModel,
       ...keys,
     });
     if (multi) {
@@ -2244,8 +2247,11 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
     chain.push(value);
   };
   push(requested || 'auto');
-  // User ne maanga hai: saare NVIDIA image models unlock/try. Requested pehle, baaki fallback.
-  for (const item of NVIDIA_NIM_IMAGE_MODELS) push(item.id);
+  // exact=1 me sirf wahi model — Qwen maango to Qwen hi chalega ya clear error.
+  if (!options.exactModel) {
+    // Saare NVIDIA image models unlock/try. Requested pehle, baaki fallback.
+    for (const item of NVIDIA_NIM_IMAGE_MODELS) push(item.id);
+  }
   if (!chain.length) chain.push(requested || 'black-forest-labs/flux-3-image-klein');
 
   let lastError = null;
