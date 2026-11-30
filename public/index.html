@@ -319,6 +319,11 @@
               <small>or click to browse</small>
             </button>
             <input id="studioFiles" type="file" multiple hidden accept="image/*,video/*,audio/*,.mp3,.wav,.m4a,.mp4,.mov,.webm" />
+            <div class="studio-audio-action">
+              <button class="studio-audio-video-btn" id="studioAudioVideoBtn" type="button">🎵 Audio → Video</button>
+              <input id="studioAudioVideoInput" type="file" hidden accept="audio/*,.mp3,.wav,.m4a,.aac" />
+              <span class="studio-audio-action-note" id="studioAudioVideoNote">MP3/WAV uplod karo — poori file timeline me aur video usi exact length ka banega.</span>
+            </div>
             <div class="studio-media-list" id="studioMediaList"></div>
           </section>
 
@@ -409,6 +414,14 @@
               </select></label>
               <label>Format<select id="studioRatio"><option value="16:9">16:9 wide</option><option value="9:16">9:16 reels</option></select></label>
             </div>
+            <div class="studio-face-row" id="studioFaceRow">
+              <button class="studio-face-btn" id="studioFaceBtn" type="button">📷 Reference face</button>
+              <img id="studioFacePreview" alt="Reference face" hidden />
+              <span id="studioFaceName">Same chehra har scene me</span>
+              <button class="text-btn" id="studioFaceClear" type="button" hidden>Clear</button>
+              <input id="studioFaceInput" type="file" accept="image/*" hidden />
+            </div>
+            <p class="help" id="studioFaceNote">Upload one clear front-facing image — usi chehre ko har scene me lock kar dega.</p>
             <div class="field-row">
               <label>Voice<select id="studioVoice">
                 <option value="auto">Natural</option>

@@ -1369,6 +1369,62 @@ const STUDIO_MOOD_LIBRARY = [
   },
 ];
 
+const FACE_REFERENCE_LOCK = 'MANDATORY FACE REFERENCE: Use the uploaded reference image as the EXACT identity of the main subject in every scene. Preserve the same face, hairstyle, facial hair, ornaments, skin tone, age and expression. Never change the face, never replace it with another person or deity, never use a generic face. Only the setting, camera angle, pose and lighting may change.';
+
+// Uploaded reference sirf tabhi chalega jab wo Nova workspace ke andar ho.
+function resolveJobImagePath(imagePath) {
+  const clean = String(imagePath || '').trim();
+  if (!clean) return null;
+  let absolute = null;
+  if (clean.startsWith('/workspace/')) {
+    absolute = path.resolve(WORKSPACE, clean.slice('/workspace/'.length).replace(/\\/g, '/'));
+  } else {
+    absolute = path.isAbsolute(clean) ? path.resolve(clean) : path.resolve(WORKSPACE, clean);
+  }
+  return pathInAllowedFolders(absolute) ? absolute : null;
+}
+
+function normalizeJobImagePath(imagePath) {
+  const absolute = resolveJobImagePath(imagePath);
+  return absolute ? path.relative(WORKSPACE, absolute).replace(/\\/g, '/') : null;
+}
+
+// Hosted NIM image-edit API uploaded image nahi leta (sirf example_id). Isliye
+// face lock locally FFmpeg se lagao: reference ka chehra har nayi scene image par
+// same crop + soft circular mask ke saath overlay hota hai. Chehra exact wahi rehta hai.
+async function compositeFaceReference(imageBytes, faceAbs, sceneIndex = 0) {
+  const ffmpeg = await ffmpegExecutable('ffmpeg');
+  if (!ffmpeg || !faceAbs || !validImageBytes(imageBytes)) return imageBytes;
+  const tmpDir = path.join(WORKSPACE, '.face-lock-tmp');
+  await mkdir(tmpDir, { recursive: true });
+  const ext = imageBytes[0] === 0x89 && imageBytes.toString('ascii', 1, 4) === 'PNG' ? 'png'
+    : (imageBytes.toString('ascii', 0, 4) === 'RIFF' && imageBytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : 'jpg');
+  const stamp = `${Date.now()}_${sceneIndex}_${Math.random().toString(36).slice(2, 7)}`;
+  const sourceFile = path.join(tmpDir, `scene_${stamp}.${ext}`);
+  const outputFile = path.join(tmpDir, `face_${stamp}.jpg`);
+  const faceFilter = '[1:v]crop=iw*0.46:ih*0.52:(iw-iw*0.46)/2:ih*0.04,scale=300:-1,format=rgba,'
+    + "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*clip((min(W,H)/2-hypot(X-W/2,Y-H/2))/8,0,1)'[face];"
+    + '[0:v][face]overlay=(W-w)/2:(H-h)*0.12:format=auto,format=yuv420p';
+  try {
+    await writeFile(sourceFile, imageBytes);
+    const result = spawnSync(ffmpeg, [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', sourceFile, '-i', faceAbs,
+      '-filter_complex', faceFilter,
+      '-frames:v', '1', '-update', '1', '-q:v', '2', outputFile,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 90_000 });
+    if (result.status !== 0) {
+      throw new Error(`Face overlay fail: ${String(result.stderr || '').slice(0, 180)}`);
+    }
+    const outputBytes = await readFile(outputFile);
+    if (!validImageBytes(outputBytes)) throw new Error('Face overlay image invalid aayi.');
+    return outputBytes;
+  } finally {
+    await rm(sourceFile, { force: true }).catch(() => {});
+    await rm(outputFile, { force: true }).catch(() => {});
+  }
+}
+
 function studioVisualIdentity(job) {
   const source = [
     job?.mood,
@@ -1390,19 +1446,30 @@ function studioVisualIdentity(job) {
 
 async function applyStudioVisualIdentity(job) {
   const identity = studioVisualIdentity(job);
-  if (!identity.lock) return identity;
-  const existing = String(job.characterBible || '').trim();
-  const marker = identity.lock.slice(0, 60).toLowerCase();
-  if (!existing.toLowerCase().includes(marker)) {
-    job.characterBible = [identity.lock, existing].filter(Boolean).join(' ').slice(0, 1400);
+  const facePath = resolveJobImagePath(job.faceReferencePath);
+  if (facePath) {
+    job.faceReferencePath = path.relative(WORKSPACE, facePath).replace(/\\/g, '/');
   }
-  if (job.mood !== identity.id || job.visualIdentity !== identity.lock) {
+  const locks = [identity.lock, facePath ? FACE_REFERENCE_LOCK : ''].filter(Boolean);
+  if (!locks.length) return identity;
+  const combined = locks.join(' ');
+  const existing = String(job.characterBible || '').trim();
+  const marker = combined.slice(0, 60).toLowerCase();
+  if (!existing.toLowerCase().includes(marker)) {
+    job.characterBible = [combined, existing].filter(Boolean).join(' ').slice(0, 1800);
+  }
+  const step = facePath
+    ? `Face reference lock: har scene me uploaded image wala hi chehra rahega${identity.lock ? ` · ${identity.label}` : ''}…`
+    : `Mood lock: ${identity.label} — har scene me yahi subject/style rahega…`;
+  if (job.mood !== identity.id || job.visualIdentity !== combined
+      || (facePath && !job.faceLockApplied)) {
     await updateMediaJob(job, {
       mood: identity.id,
       moodLabel: identity.label,
-      visualIdentity: identity.lock,
+      visualIdentity: combined,
       characterBible: job.characterBible,
-      step: `Mood lock: ${identity.label} — har scene me yahi subject/style rahega…`,
+      faceLockApplied: Boolean(facePath),
+      step,
     });
   }
   return identity;
@@ -1753,9 +1820,12 @@ async function generateVisualBeatsWithModel(job, captions, creds, onProgress = n
     'Each image prompt: 25-55 English words, exactly one coherent scene, matching the exact subject/action/emotion of that part of the line. Add shot language: wide establishing shot, medium shot or close-up detail, plus lighting, mood and lens feel. For cinematic/song videos it must read like a 35mm film still, never a poster or collage. Never split panel, text or watermark.',
     'Every recurring character must keep the exact same age, face, hair, clothes and body proportions in every prompt.',
     'If a visual identity lock is supplied, every single image prompt must contain that exact subject/style. Never replace it with generic people, random scenery, a poster, a collage or a different character/deity.',
+    job?.faceReferencePath
+      ? 'A face reference image is attached to this job. Every image prompt must explicitly keep the SAME face as that reference and only change setting, angle, pose and light. Never describe a different face.'
+      : '',
     'Return ONLY valid JSON: {"characterBible":"...","lineImages":[{"line":1,"images":["prompt 1","prompt 2"]}]}',
     'lineImages must contain exactly one entry per narration line, in order. Do not add, skip, reorder or merge lines.',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
   const user = [
     `Selected mood: ${String(job?.moodLabel || job?.mood || 'auto')}.`,
     knownBible ? `MANDATORY visual identity lock: ${knownBible}` : '',
@@ -2005,6 +2075,22 @@ function ensureStudioTrackList(job) {
       hidden: false,
       clips: [],
     });
+  }
+  // Uploaded audio poori file ke taur par A1 track me — sirf 5s placeholder nahi.
+  const audioTrack = tracks.find((track) => track.type === 'audio');
+  if (audioTrack && job.audioPath) {
+    const already = (audioTrack.clips || []).some((clip) => clip?.path === job.audioPath);
+    if (!already) {
+      audioTrack.clips.push({
+        id: `audio_upload_${Date.now().toString(36)}`,
+        kind: 'audio',
+        label: job.audioName || path.basename(job.audioPath),
+        path: job.audioPath,
+        start: 0,
+        duration: Math.max(1, Number(job.audioDurationSeconds) || Number(job.durationSeconds) || 5),
+        uploaded: true,
+      });
+    }
   }
   job.trackList = tracks;
   return tracks;
@@ -2415,7 +2501,9 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
     body = {
       prompt: String(prompt || '').slice(0, 4000),
       image: await resolveNvidiaEditImage(prompt, ratio, options, key),
-      aspect_ratio: ratio === '9:16' ? '9:16' : ratio === '1:1' ? '1:1' : '16:9',
+      // Kontext source image ke saath 'match_input_image' hi valid hai — 16:9/9:16
+      // is model ke allowed ratio set me nahi hote (422). Chehra/frame wahi rehta hai.
+      aspect_ratio: 'match_input_image',
       cfg_scale: spec.cfgScale || 3.5,
       steps: spec.steps || 30,
     };
@@ -2880,6 +2968,15 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
   const provider = job.imageProvider || DEFAULT_IMAGE_PROVIDER;
   const list = Array.isArray(prompts) ? prompts.map((item) => String(item || '').trim()).filter(Boolean) : [];
   if (!list.length) throw new Error('Image prompts nahi mile — pehle story likhna zaroori hai.');
+  // Uploaded face reference ko locally har scene par overlay karna hai — provider
+  // change karne ki zarurat nahi, chehra pixel-level same rehta hai.
+  const facePath = resolveJobImagePath(job.faceReferencePath);
+  const forceFaceReference = Boolean(facePath);
+  if (forceFaceReference) {
+    await updateMediaJob(job, {
+      step: 'Face reference lock ON — uploaded chehra har nayi scene me same rahega…',
+    }).catch(() => {});
+  }
   const pool = [];
   const usedHashes = new Set();
   // FLUX.1 Kontext (image-edit) ke liye pichli scene ka saved image — source banega.
@@ -2937,6 +3034,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     const baseName = `scene-${String(index + 1).padStart(2, '0')}`;
     let file = null;
     let chosen = null;
+    let reusedFromFile = false;
     // Retry par pehle se bani image reuse karo — itni mehnat dobara na ho.
     if (directory) {
       for (const ext of ['jpg', 'png', 'webp']) {
@@ -2950,6 +3048,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           usedHashes.add(hash);
           chosen = bytes;
           file = candidate;
+          reusedFromFile = true;
           break;
         } catch { /* file nahi hai ya corrupt — dobara banayein */ }
       }
@@ -2976,6 +3075,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
       if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
       const text = variants[Math.min(attempt, variants.length - 1)];
       try {
+        reusedFromFile = false;
         chosen = await requestUnique(text, activeProvider, index);
       } catch (err) {
         chosen = null;
@@ -2995,7 +3095,12 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     }
     if (!chosen) {
       const reason = String(lastProviderError?.message || '').trim();
-      throw new Error(`Scene ${index + 1}/${list.length} ki unique image nahi bani.${reason ? ` ${reason}` : ' Bing/login check karke dobara try karein.'}`);
+      throw new Error(`Scene ${index + 1}/${list.length} ki unique image nahi bani.${reason ? ` ${reason}` : ' Image provider/login check karke dobara try karein.'}`);
+    }
+    // Nayi image mili ho to usi par uploaded reference ka chehra overlay karo.
+    // Saved images par dobara overlay nahi — resume par double face na ho.
+    if (facePath && !reusedFromFile) {
+      chosen = await compositeFaceReference(chosen, facePath, index);
     }
     // Extension asli bytes se match karo (ChatGPT PNG deta hai) — warna browser/FFmpeg confuse hota hai.
     if (directory) {
@@ -3137,6 +3242,7 @@ async function createMediaJob(payload = {}) {
   }
 
   const audioDuration = audioPath ? await probeAudioDuration(audioPath) : 0;
+  const audioName = audioPath ? path.basename(audioPath) : null;
   const storyAudioDuration = storyAudioAbs ? await probeAudioDuration(storyAudioAbs) : 0;
   const sourceVideoDuration = sourceAssets
     .filter((asset) => asset.kind === 'video')
@@ -3177,6 +3283,7 @@ async function createMediaJob(payload = {}) {
     ratio,
     style,
     mood: String(payload.mood || 'auto').slice(0, 40),
+    faceReferencePath: normalizeJobImagePath(payload.faceReferencePath),
     userId: String(payload.userId || ''),
     cloudSaved: Boolean(payload.userId),
     fx: fx.length ? fx : inferMediaFx(prompt),
@@ -3192,6 +3299,9 @@ async function createMediaJob(payload = {}) {
     durationSeconds,
     clipSeconds: Math.min(10, Math.max(2, Number(payload.clipSeconds) || 5)),
     audioPath,
+    // Uploaded audio ki asli file + poori length — timeline clip isi se banta hai.
+    audioName,
+    audioDurationSeconds: Math.max(0, Math.round(audioDuration * 100) / 100),
     storyAudioPath,
     storyAudioText: studio ? String(payload.storyText || '').slice(0, 20_000) : '',
     lyrics: String(payload.lyrics || '').slice(0, 12_000),
@@ -3272,6 +3382,8 @@ async function createStudioImageJob(payload = {}) {
     prompt: text.slice(0, 20_000),
     ratio: payload.ratio === '9:16' ? '9:16' : '16:9',
     style: String(payload.style || 'cinematic').slice(0, 60),
+    mood: String(payload.mood || 'auto').slice(0, 40),
+    faceReferencePath: normalizeJobImagePath(payload.faceReferencePath),
     userId: String(payload.userId || ''),
     cloudSaved: Boolean(payload.userId),
     fx: [],
@@ -3342,6 +3454,8 @@ async function createStudioImageJob(payload = {}) {
 // Har image bante hi scene/timeline me save — user ek ek karke images dekh sakta hai.
 async function runStudioImageJob(job) {
   try {
+    // Face/mood lock visual prompts se pehle lagao — resume par bhi yahi rahega.
+    await applyStudioVisualIdentity(job);
     await updateMediaJob(job, {
       status: 'assets',
       stage: 'assets',

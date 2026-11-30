@@ -23,6 +23,7 @@ const studioState = {
   selection: new Set(),
   clipboard: readJson('nova.studio.clipboard.v1', []),
   lastSelected: null,
+  faceReference: readJson('nova.studio.faceReference.v1', null),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -83,6 +84,9 @@ const els = {
   studioUpload: $('studioUpload'),
   studioDrop: $('studioDrop'),
   studioFiles: $('studioFiles'),
+  studioAudioVideoBtn: $('studioAudioVideoBtn'),
+  studioAudioVideoInput: $('studioAudioVideoInput'),
+  studioAudioVideoNote: $('studioAudioVideoNote'),
   studioMediaList: $('studioMediaList'),
   studioPrompt: $('studioPrompt'),
   studioTtsText: $('studioTtsText'),
@@ -143,6 +147,12 @@ const els = {
   studioCategory: $('studioCategory'),
   studioDuration: $('studioDuration'),
   studioMood: $('studioMood'),
+  studioFaceBtn: $('studioFaceBtn'),
+  studioFaceInput: $('studioFaceInput'),
+  studioFacePreview: $('studioFacePreview'),
+  studioFaceName: $('studioFaceName'),
+  studioFaceClear: $('studioFaceClear'),
+  studioFaceNote: $('studioFaceNote'),
   studioRatio: $('studioRatio'),
   studioVoice: $('studioVoice'),
   studioNarration: $('studioNarration'),
@@ -3859,6 +3869,7 @@ function openStudio() {
   loadArenaStatus();
   studioState.jobId = studioState.jobId || (mediaJobs.find((job) => job.studio)?.id || null);
   loadStudioCatalog();
+  renderStudioFaceReference();
   renderStudioAssets();
   renderStudioMusicList();
   renderStudioDashboard();
@@ -4198,6 +4209,95 @@ function detectStudioMoodFromText(text) {
   if (/drill|rap|hip hop|energetic|party|dance|energy|ड्रिल|रैप|ऊर्जा|नृत्य/.test(value)) return 'energy';
   if (/comedy|funny|meme|humour|humor|हास्य|कॉमेडी|मज़ा/.test(value)) return 'comedy';
   return '';
+}
+
+function saveStudioFaceReference(face) {
+  studioState.faceReference = face || null;
+  try {
+    if (face) localStorage.setItem('nova.studio.faceReference.v1', JSON.stringify(face));
+    else localStorage.removeItem('nova.studio.faceReference.v1');
+  } catch { /* storage full */ }
+  renderStudioFaceReference();
+}
+
+function renderStudioFaceReference() {
+  const face = studioState.faceReference;
+  if (els.studioFacePreview) {
+    els.studioFacePreview.hidden = !face;
+    els.studioFacePreview.src = face?.url || (face?.path ? `/api/file?path=${encodeURIComponent(face.path)}` : '');
+  }
+  if (els.studioFaceName) els.studioFaceName.textContent = face ? face.name || 'Reference locked' : 'Same chehra har scene me';
+  if (els.studioFaceClear) els.studioFaceClear.hidden = !face;
+  if (els.studioFaceNote) {
+    els.studioFaceNote.textContent = face
+      ? 'Face lock ON — har nayi scene image isi reference se banegi, chehra nahi badlega.'
+      : 'Upload one clear front-facing image — usi chehre ko har scene me lock kar dega.';
+  }
+}
+
+async function uploadStudioFaceReference(file) {
+  if (!file || !/^image\//i.test(file.type || '') && !/\.(png|jpe?g|webp)$/i.test(file.name || '')) {
+    toast('Reference ke liye image file chuno (PNG/JPG/WebP).');
+    return;
+  }
+  const response = await fetch('/api/media-upload', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-file-name': encodeURIComponent(file.name || 'face-reference.png'),
+    },
+    body: file,
+  });
+  const uploaded = await response.json().catch(() => ({}));
+  if (!response.ok || !uploaded.path) throw new Error(uploaded.error || 'Reference upload nahi hua');
+  saveStudioFaceReference({
+    path: uploaded.path,
+    url: uploaded.url || `/workspace/${String(uploaded.path).replace(/\\/g, '/')}`,
+    name: uploaded.name || file.name,
+  });
+  if (els.studioMood?.value === 'auto') {
+    const detected = detectStudioMoodFromText(file.name);
+    if (detected) els.studioMood.value = detected;
+  }
+  toast('Face reference locked — ab har scene me yahi chehra rahega.');
+}
+
+// Audio → Video: upload, mood/prompt auto-set, aur turant render.
+// Poori audio file same clip ke taur par timeline me dikhti hai (server ffprobe duration).
+async function startAudioToVideo(file) {
+  if (!file) return;
+  if (studioAssetKind(file) !== 'audio') {
+    toast('Audio → Video ke liye MP3/WAV audio file chuno.');
+    return;
+  }
+  const existing = studioState.assets.find((asset) => asset.kind === 'audio'
+    && asset.name === file.name && asset.size === file.size);
+  const asset = existing || await uploadStudioAsset(file, 'voice');
+  if (!existing) {
+    renderStudioAssets();
+    renderStudioMusicList();
+  }
+  const cleanName = String(asset.name || file.name)
+    .replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  if (els.studioPrompt && !els.studioPrompt.value.trim()) {
+    els.studioPrompt.value = `Create a cinematic music video from the uploaded audio track "${cleanName || 'song'}". One unique visual beat per audio section.`;
+  }
+  // Story text khaali rakho — server ise song video samjhega aur uploaded audio hi use karega.
+  if (els.studioTtsText) els.studioTtsText.value = '';
+  if (els.studioMood && els.studioMood.value === 'auto') {
+    const detected = detectStudioMoodFromText(cleanName);
+    if (detected) els.studioMood.value = detected;
+  }
+  const seconds = Number(asset.duration) || 0;
+  const lengthLabel = seconds ? `${seconds.toFixed(1)}s` : 'full length';
+  if (els.studioAudioVideoNote) {
+    els.studioAudioVideoNote.textContent = `${asset.name || file.name} · ${lengthLabel} — poori audio timeline me.`;
+  }
+  if (els.studioRenderNote) {
+    els.studioRenderNote.textContent = `Audio → Video: ${lengthLabel} ki poori file audio track me hai, video usi length ka banega.`;
+  }
+  toast(`Audio → Video shuru: ${asset.name || file.name} (${lengthLabel})`);
+  await renderStudioVideo();
 }
 
 async function importStudioFiles(files) {
@@ -4735,6 +4835,8 @@ async function generateStudioImages() {
         storyAudioPath: studioState.storyAudio?.path || null,
         ratio: els.studioRatio?.value || '16:9',
         style: /cartoon|anime|comic/.test(els.studioCategory?.value || '') ? 'cartoon' : 'cinematic',
+        mood: els.studioMood?.value || 'auto',
+        faceReferencePath: studioState.faceReference?.path || null,
         imageProvider: provider,
         imageModel: settings.mediaModels.image,
         voice: els.studioVoice?.value || 'auto',
@@ -4813,6 +4915,7 @@ function studioPayload() {
     category,
     type,
     mood: els.studioMood?.value || 'auto',
+    faceReferencePath: studioState.faceReference?.path || null,
     style: /cartoon|anime|comic/.test(category) ? 'cartoon' : 'cinematic',
     // Studio prompt me "15 मिनट" likha hai to AI usi length ka video banaye.
     // MP3 upload ho to server ffprobe se uski asli length khud le lega.
@@ -5145,12 +5248,14 @@ function renderStudioAudioTrack(job) {
   wave.append(bar);
   const label = document.createElement('span');
   label.className = 'audio-label';
-  label.textContent = job.narrationPath ? 'Narration' : (job.audioPath ? 'Uploaded audio' : 'Ambient');
+  label.textContent = job.narrationPath
+    ? 'Narration'
+    : (job.audioPath ? (job.audioName || 'Uploaded audio') : 'Ambient');
   track.replaceChildren(audio, wave, label);
   studioState.audio = audio;
   studioState.audioPath = srcPath;
   studioState.audioBar = bar;
-  const duration = Number(job.durationSeconds) || 60;
+  const duration = Number(job.audioDurationSeconds) || Number(job.durationSeconds) || 60;
   audio.addEventListener('timeupdate', () => {
     bar.style.width = `${Math.round((Number(audio.currentTime || 0) / duration) * 100)}%`;
     if (!els.studioPreview?.src) updateStudioPlayhead();
@@ -5302,12 +5407,14 @@ function studioTrackClips(job, track, isPrimary = true) {
     clips.push({ ...clip });
   }
   if (isPrimary && track.type === 'audio') {
+    // TrackList me already saved uploads (poori file ke duration ke saath) dobara mat dikhao.
+    const savedPaths = new Set((track.clips || []).map((clip) => clip?.path).filter(Boolean));
     const sources = [
       { path: job.narrationPath, label: 'Narration' },
-      { path: job.audioPath, label: 'Voice / Audio' },
+      { path: job.audioPath, label: job.audioName || 'Voice / Audio', duration: job.audioDurationSeconds || duration },
       { path: job.ambientPath, label: 'Ambient' },
       { path: job.bgmPath, label: 'BGM' },
-    ].filter((item) => item.path);
+    ].filter((item) => item.path && !savedPaths.has(item.path));
     sources.forEach((source, sourceIndex) => {
       clips.push({
         id: `a_${sourceIndex}`,
@@ -5315,7 +5422,7 @@ function studioTrackClips(job, track, isPrimary = true) {
         label: source.label,
         path: source.path,
         start: 0,
-        duration,
+        duration: Number(source.duration) || duration,
       });
     });
   }
@@ -5404,6 +5511,10 @@ function renderStudioTracks(job) {
       node.dataset.start = String(clip.start || 0);
       node.dataset.duration = String(clip.duration || 0);
       node.title = `${clip.label} · ${formatStudioClock(clip.duration || 0)}`;
+      // Audio clip ki chaudai uski poori length ke hisaab se — chhota 5s clip na dikhe.
+      if (clip.kind === 'audio') {
+        node.style.minWidth = `${Math.max(120, Math.min(520, Math.round((Number(clip.duration) || 1) * 4)))}px`;
+      }
       if (clip.path && (clip.kind === 'image' || clip.kind === 'video')) {
         const thumb = document.createElement(clip.kind === 'image' ? 'img' : 'video');
         thumb.src = `/api/file?path=${encodeURIComponent(clip.path)}`;
@@ -7717,6 +7828,31 @@ els.studioFiles.addEventListener('change', () => {
   importStudioFiles(els.studioFiles.files);
   els.studioFiles.value = '';
 });
+els.studioAudioVideoBtn?.addEventListener('click', () => els.studioAudioVideoInput?.click());
+els.studioAudioVideoInput?.addEventListener('change', async () => {
+  const file = els.studioAudioVideoInput.files?.[0];
+  els.studioAudioVideoInput.value = '';
+  if (!file) return;
+  try {
+    await startAudioToVideo(file);
+  } catch (err) {
+    const message = err?.message || 'Audio → Video nahi chal paaya';
+    if (els.studioAudioVideoNote) els.studioAudioVideoNote.textContent = message;
+    toast(message);
+  }
+});
+els.studioFaceBtn?.addEventListener('click', () => els.studioFaceInput?.click());
+els.studioFaceInput?.addEventListener('change', async () => {
+  const file = els.studioFaceInput.files?.[0];
+  els.studioFaceInput.value = '';
+  if (!file) return;
+  try {
+    await uploadStudioFaceReference(file);
+  } catch (err) {
+    toast(err.message || 'Face reference upload nahi hua');
+  }
+});
+els.studioFaceClear?.addEventListener('click', () => saveStudioFaceReference(null));
 const studioDropZone = els.studio?.querySelector('.studio-left');
 if (studioDropZone) {
   studioDropZone.addEventListener('dragover', (event) => event.preventDefault());
