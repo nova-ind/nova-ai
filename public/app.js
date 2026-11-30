@@ -23,8 +23,10 @@ const studioState = {
   selection: new Set(),
   clipboard: readJson('nova.studio.clipboard.v1', []),
   lastSelected: null,
-  faceReference: readJson('nova.studio.faceReference.v1', null),
 };
+
+// Purana face-reference feature hata diya gaya — stale saved value kabhi apply na ho.
+try { localStorage.removeItem('nova.studio.faceReference.v1'); } catch { /* storage unavailable */ }
 
 const $ = (id) => document.getElementById(id);
 
@@ -147,12 +149,6 @@ const els = {
   studioCategory: $('studioCategory'),
   studioDuration: $('studioDuration'),
   studioMood: $('studioMood'),
-  studioFaceBtn: $('studioFaceBtn'),
-  studioFaceInput: $('studioFaceInput'),
-  studioFacePreview: $('studioFacePreview'),
-  studioFaceName: $('studioFaceName'),
-  studioFaceClear: $('studioFaceClear'),
-  studioFaceNote: $('studioFaceNote'),
   studioRatio: $('studioRatio'),
   studioVoice: $('studioVoice'),
   studioNarration: $('studioNarration'),
@@ -2226,6 +2222,11 @@ async function sendSimpleGreeting(chat, text) {
 }
 
 async function handleUserTurn(chat, text, audio) {
+  // User ne khud Imagine/Video button dabaya ho to text detection us mode ko override
+  // nahi karega (master prompt me "command/script/prompt" likha ho to bhi image hi bane).
+  const explicitImageMode = Boolean(settings.modes.imagine);
+  const explicitVideoMode = Boolean(settings.modes.video);
+
   // Studio layout voice commands — local me apply hote hain, API call nahi.
   if (await handleStudioVoiceCommand(chat, text)) return;
 
@@ -2242,12 +2243,20 @@ async function handleUserTurn(chat, text, audio) {
   const wantsImage = wantsImageRequest(text);
   const wantsVideo = wantsVideoRequest(text);
   const wantsCoding = wantsCodingRequest(text) || wantsAgentOpsRequest(text);
-  const wantsAgent = wantsCoding && !wantsVideo && !wantsImage;
-  if (asksForText && (settings.modes.video || settings.modes.imagine)) {
+  const wantsAgent = !explicitImageMode && !explicitVideoMode
+    && wantsCoding && !wantsVideo && !wantsImage;
+  if (asksForText && !explicitImageMode && !explicitVideoMode
+      && (settings.modes.video || settings.modes.imagine)) {
     settings.modes.video = false;
     settings.modes.imagine = false;
     saveSettings();
     renderModes();
+  }
+
+  // Imagine button ON hai to master prompt/chat text kis bhi tarah ho, image hi banega.
+  if (explicitImageMode) {
+    await generateImage(chat, text || 'A creative interpretation of the attached image');
+    return;
   }
 
   // "Is song ki video bno" / "story video banao" — seedha pehle images, phir FFmpeg assembly.
@@ -2919,9 +2928,13 @@ async function generateImage(chat, prompt) {
   const lastImageUrl = (() => {
     for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
       const message = chat.messages[index];
-      if (message.kind !== 'image') continue;
-      const url = Array.isArray(message.images) && message.images.length ? message.images[0] : message.url;
-      if (url && String(url).startsWith('/workspace/')) return String(url);
+      const candidates = [
+        ...(Array.isArray(message.images) ? message.images.slice().reverse() : []),
+        message.url,
+      ].filter(Boolean);
+      for (const url of candidates) {
+        if (String(url).startsWith('/workspace/')) return String(url);
+      }
     }
     return '';
   })();
@@ -3869,7 +3882,6 @@ function openStudio() {
   loadArenaStatus();
   studioState.jobId = studioState.jobId || (mediaJobs.find((job) => job.studio)?.id || null);
   loadStudioCatalog();
-  renderStudioFaceReference();
   renderStudioAssets();
   renderStudioMusicList();
   renderStudioDashboard();
@@ -4209,57 +4221,6 @@ function detectStudioMoodFromText(text) {
   if (/drill|rap|hip hop|energetic|party|dance|energy|ड्रिल|रैप|ऊर्जा|नृत्य/.test(value)) return 'energy';
   if (/comedy|funny|meme|humour|humor|हास्य|कॉमेडी|मज़ा/.test(value)) return 'comedy';
   return '';
-}
-
-function saveStudioFaceReference(face) {
-  studioState.faceReference = face || null;
-  try {
-    if (face) localStorage.setItem('nova.studio.faceReference.v1', JSON.stringify(face));
-    else localStorage.removeItem('nova.studio.faceReference.v1');
-  } catch { /* storage full */ }
-  renderStudioFaceReference();
-}
-
-function renderStudioFaceReference() {
-  const face = studioState.faceReference;
-  if (els.studioFacePreview) {
-    els.studioFacePreview.hidden = !face;
-    els.studioFacePreview.src = face?.url || (face?.path ? `/api/file?path=${encodeURIComponent(face.path)}` : '');
-  }
-  if (els.studioFaceName) els.studioFaceName.textContent = face ? face.name || 'Reference locked' : 'Same chehra har scene me';
-  if (els.studioFaceClear) els.studioFaceClear.hidden = !face;
-  if (els.studioFaceNote) {
-    els.studioFaceNote.textContent = face
-      ? 'Face lock ON — har nayi scene image isi reference se banegi, chehra nahi badlega.'
-      : 'Upload one clear front-facing image — usi chehre ko har scene me lock kar dega.';
-  }
-}
-
-async function uploadStudioFaceReference(file) {
-  if (!file || !/^image\//i.test(file.type || '') && !/\.(png|jpe?g|webp)$/i.test(file.name || '')) {
-    toast('Reference ke liye image file chuno (PNG/JPG/WebP).');
-    return;
-  }
-  const response = await fetch('/api/media-upload', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/octet-stream',
-      'x-file-name': encodeURIComponent(file.name || 'face-reference.png'),
-    },
-    body: file,
-  });
-  const uploaded = await response.json().catch(() => ({}));
-  if (!response.ok || !uploaded.path) throw new Error(uploaded.error || 'Reference upload nahi hua');
-  saveStudioFaceReference({
-    path: uploaded.path,
-    url: uploaded.url || `/workspace/${String(uploaded.path).replace(/\\/g, '/')}`,
-    name: uploaded.name || file.name,
-  });
-  if (els.studioMood?.value === 'auto') {
-    const detected = detectStudioMoodFromText(file.name);
-    if (detected) els.studioMood.value = detected;
-  }
-  toast('Face reference locked — ab har scene me yahi chehra rahega.');
 }
 
 // Audio → Video: upload, mood/prompt auto-set, aur turant render.
@@ -4836,7 +4797,6 @@ async function generateStudioImages() {
         ratio: els.studioRatio?.value || '16:9',
         style: /cartoon|anime|comic/.test(els.studioCategory?.value || '') ? 'cartoon' : 'cinematic',
         mood: els.studioMood?.value || 'auto',
-        faceReferencePath: studioState.faceReference?.path || null,
         imageProvider: provider,
         imageModel: settings.mediaModels.image,
         voice: els.studioVoice?.value || 'auto',
@@ -4915,7 +4875,6 @@ function studioPayload() {
     category,
     type,
     mood: els.studioMood?.value || 'auto',
-    faceReferencePath: studioState.faceReference?.path || null,
     style: /cartoon|anime|comic/.test(category) ? 'cartoon' : 'cinematic',
     // Studio prompt me "15 मिनट" likha hai to AI usi length ka video banaye.
     // MP3 upload ho to server ffprobe se uski asli length khud le lega.
@@ -7841,18 +7800,6 @@ els.studioAudioVideoInput?.addEventListener('change', async () => {
     toast(message);
   }
 });
-els.studioFaceBtn?.addEventListener('click', () => els.studioFaceInput?.click());
-els.studioFaceInput?.addEventListener('change', async () => {
-  const file = els.studioFaceInput.files?.[0];
-  els.studioFaceInput.value = '';
-  if (!file) return;
-  try {
-    await uploadStudioFaceReference(file);
-  } catch (err) {
-    toast(err.message || 'Face reference upload nahi hua');
-  }
-});
-els.studioFaceClear?.addEventListener('click', () => saveStudioFaceReference(null));
 const studioDropZone = els.studio?.querySelector('.studio-left');
 if (studioDropZone) {
   studioDropZone.addEventListener('dragover', (event) => event.preventDefault());

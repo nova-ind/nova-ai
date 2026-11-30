@@ -3,7 +3,7 @@ import https from 'node:https';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import tls from 'node:tls';
-import { openSync, closeSync, readFileSync } from 'node:fs';
+import { createWriteStream, openSync, closeSync, readFileSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat, rm, copyFile, rename, access } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +54,8 @@ loadEnvFile();
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const WORKSPACE = path.join(__dirname, 'workspace');
+const IDENTITY_DIR = path.join(PUBLIC_DIR, 'assets', 'identity');
+const BHOLENATH_IDENTITY_FILE = path.join(PUBLIC_DIR, 'data', 'bholenath-identity.json');
 const SCHEDULES_FILE = path.join(WORKSPACE, 'schedules.json');
 const FOLDERS_FILE = path.join(WORKSPACE, 'allowed-folders.json');
 const MEDIA_JOBS_FILE = path.join(WORKSPACE, 'media-jobs.json');
@@ -475,6 +477,43 @@ function readBinaryBody(req, limit = 80 * 1024 * 1024) {
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
+  });
+}
+
+// Badi video/audio file ko RAM me nahi, seedha disk par stream karo — 2 GB tak
+// upload chalta hai (pehle 80 MB par fail hota tha).
+function streamBinaryBodyToFile(req, destination, limit = 2 * 1024 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let settled = false;
+    const out = createWriteStream(destination);
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      try { req.destroy(); } catch { /* already closed */ }
+      rm(destination, { force: true }).catch(() => {});
+      reject(error);
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > limit) {
+        fail(Object.assign(new Error('File too large (max 2 GB)'), { status: 413 }));
+        return;
+      }
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once('drain', () => req.resume());
+      }
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      out.end(() => resolve(size));
+    });
+    req.on('error', fail);
+    out.on('error', fail);
   });
 }
 
@@ -962,11 +1001,23 @@ async function handleImagine(req, res, url) {
   const ratio = url.searchParams.get('ratio') === '9:16' || url.searchParams.get('ratio') === '1:1'
     ? url.searchParams.get('ratio')
     : '16:9';
-  const finalPrompt = `${prompt}${style}`;
   const multi = url.searchParams.get('multi') === '1';
   const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count') || 1)));
   // Image-edit models (FLUX.1 Kontext) ke liye source image (workspace URL).
   const sourceUrl = (url.searchParams.get('source') || '').trim().slice(0, 300);
+  // Bholenath/Shiva = prompt-only identity lock. Koi source image/overlay nahi.
+  const bholenathLock = detectBholenathLock({
+    prompt,
+    style: /cartoon|anime|comic/i.test(prompt) ? 'cartoon' : 'cinematic',
+  });
+  const masterLock = bholenathLock
+    ? bholenathPromptForStyle(bholenathLock.config, bholenathLock.style)
+    : '';
+  const sceneBudget = masterLock ? Math.max(40, 800 - masterLock.length - style.length - 24) : 700;
+  const finalPrompt = masterLock
+    ? `${masterLock}\nSCENE: ${prompt.slice(0, sceneBudget)}${style}`.slice(0, 800)
+    : `${prompt.slice(0, 700)}${style}`;
+  const faceRefUrl = bholenathLock ? '' : sourceUrl;
   // exact=1 → sirf selected model try karo, fallback se doosra model na laga do.
   const exactModel = url.searchParams.get('exact') === '1';
   // Settings me diya Agnes/NVIDIA key header se aati hai.
@@ -975,7 +1026,14 @@ async function handleImagine(req, res, url) {
   // Arena.ai / ChatGPT slow hain — job bana ke app ko polling karwao
   // (lamba HTTP request app ke fetch ko tod deta tha).
   if (SLOW_IMAGE_PROVIDERS.has(provider)) {
-    const job = startImagineJob({ prompt: finalPrompt, provider, model, ratio, count });
+    const job = startImagineJob({
+      prompt: finalPrompt,
+      provider,
+      model,
+      ratio,
+      count,
+      sourceUrl: faceRefUrl,
+    });
     rememberProviderKeys(job.id, keys);
     return sendJson(res, 202, {
       jobId: job.id,
@@ -991,7 +1049,7 @@ async function handleImagine(req, res, url) {
       model,
       ratio,
       count,
-      sourceUrl,
+      sourceUrl: faceRefUrl,
       exactModel,
       ...keys,
     });
@@ -1093,6 +1151,7 @@ async function runImagineJob(job) {
       model: job.model,
       ratio: job.ratio,
       count: job.count || 1,
+      sourceUrl: job.sourceUrl || '',
     });
     const directory = path.join(WORKSPACE, 'media-jobs', 'imagine', job.id);
     await mkdir(directory, { recursive: true });
@@ -1115,7 +1174,7 @@ async function runImagineJob(job) {
   }
 }
 
-function startImagineJob({ prompt, provider, model, ratio, count }) {
+function startImagineJob({ prompt, provider, model, ratio, count, sourceUrl = '' }) {
   const id = `im_${Date.now()}_${randomBytes(3).toString('hex')}`;
   const job = {
     id,
@@ -1126,6 +1185,7 @@ function startImagineJob({ prompt, provider, model, ratio, count }) {
     ratio,
     count: Math.max(1, Math.min(12, Number(count) || 1)),
     prompt,
+    sourceUrl,
     images: [],
     error: '',
     createdAt: Date.now(),
@@ -1371,11 +1431,29 @@ const STUDIO_MOOD_LIBRARY = [
 
 const FACE_REFERENCE_LOCK = 'MANDATORY FACE REFERENCE: Use the uploaded reference image as the EXACT identity of the main subject in every scene. Preserve the same face, hairstyle, facial hair, ornaments, skin tone, age and expression. Never change the face, never replace it with another person or deity, never use a generic face. Only the setting, camera angle, pose and lighting may change.';
 
-// Uploaded reference sirf tabhi chalega jab wo Nova workspace ke andar ho.
+// Bholenath ka default identity lock source me bundled hai — har naye job par available.
+let bholenathIdentityCache = undefined;
+function loadBholenathIdentity() {
+  if (bholenathIdentityCache !== undefined) return bholenathIdentityCache;
+  try {
+    const config = JSON.parse(readFileSync(BHOLENATH_IDENTITY_FILE, 'utf8')
+      .replace(/^\uFEFF/, ''));
+    bholenathIdentityCache = config?.masterPrompt ? config : null;
+  } catch {
+    bholenathIdentityCache = null;
+  }
+  return bholenathIdentityCache;
+}
+
+// Uploaded/default reference sirf workspace ya bundled identity folder se chalega.
 function resolveJobImagePath(imagePath) {
   const clean = String(imagePath || '').trim();
   if (!clean) return null;
   let absolute = null;
+  if (clean.startsWith('/identity/')) {
+    absolute = path.resolve(IDENTITY_DIR, clean.slice('/identity/'.length).replace(/\\/g, '/'));
+    return absolute.startsWith(IDENTITY_DIR + path.sep) ? absolute : null;
+  }
   if (clean.startsWith('/workspace/')) {
     absolute = path.resolve(WORKSPACE, clean.slice('/workspace/'.length).replace(/\\/g, '/'));
   } else {
@@ -1386,43 +1464,63 @@ function resolveJobImagePath(imagePath) {
 
 function normalizeJobImagePath(imagePath) {
   const absolute = resolveJobImagePath(imagePath);
-  return absolute ? path.relative(WORKSPACE, absolute).replace(/\\/g, '/') : null;
+  if (!absolute) return null;
+  if (absolute.startsWith(IDENTITY_DIR + path.sep)) {
+    return `/identity/${path.basename(absolute)}`;
+  }
+  return path.relative(WORKSPACE, absolute).replace(/\\/g, '/');
 }
 
-// Hosted NIM image-edit API uploaded image nahi leta (sirf example_id). Isliye
-// face lock locally FFmpeg se lagao: reference ka chehra har nayi scene image par
-// same crop + soft circular mask ke saath overlay hota hai. Chehra exact wahi rehta hai.
-async function compositeFaceReference(imageBytes, faceAbs, sceneIndex = 0) {
-  const ffmpeg = await ffmpegExecutable('ffmpeg');
-  if (!ffmpeg || !faceAbs || !validImageBytes(imageBytes)) return imageBytes;
-  const tmpDir = path.join(WORKSPACE, '.face-lock-tmp');
-  await mkdir(tmpDir, { recursive: true });
-  const ext = imageBytes[0] === 0x89 && imageBytes.toString('ascii', 1, 4) === 'PNG' ? 'png'
-    : (imageBytes.toString('ascii', 0, 4) === 'RIFF' && imageBytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : 'jpg');
-  const stamp = `${Date.now()}_${sceneIndex}_${Math.random().toString(36).slice(2, 7)}`;
-  const sourceFile = path.join(tmpDir, `scene_${stamp}.${ext}`);
-  const outputFile = path.join(tmpDir, `face_${stamp}.jpg`);
-  const faceFilter = '[1:v]crop=iw*0.46:ih*0.52:(iw-iw*0.46)/2:ih*0.04,scale=300:-1,format=rgba,'
-    + "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*clip((min(W,H)/2-hypot(X-W/2,Y-H/2))/8,0,1)'[face];"
-    + '[0:v][face]overlay=(W-w)/2:(H-h)*0.12:format=auto,format=yuv420p';
-  try {
-    await writeFile(sourceFile, imageBytes);
-    const result = spawnSync(ffmpeg, [
-      '-y', '-hide_banner', '-loglevel', 'error',
-      '-i', sourceFile, '-i', faceAbs,
-      '-filter_complex', faceFilter,
-      '-frames:v', '1', '-update', '1', '-q:v', '2', outputFile,
-    ], { encoding: 'utf8', windowsHide: true, timeout: 90_000 });
-    if (result.status !== 0) {
-      throw new Error(`Face overlay fail: ${String(result.stderr || '').slice(0, 180)}`);
-    }
-    const outputBytes = await readFile(outputFile);
-    if (!validImageBytes(outputBytes)) throw new Error('Face overlay image invalid aayi.');
-    return outputBytes;
-  } finally {
-    await rm(sourceFile, { force: true }).catch(() => {});
-    await rm(outputFile, { force: true }).catch(() => {});
-  }
+// Bholenath/Shiva wale har job par sirf master prompt lock lagao — koi reference image
+// upload/input nahi. Cartoon ya realistic style prompt se hi decide hota hai.
+function detectBholenathLock(job) {
+  const config = loadBholenathIdentity();
+  if (!config) return null;
+  const source = [
+    job?.prompt,
+    job?.storyAudioText,
+    job?.storyText,
+    job?.lyrics,
+    job?.mood,
+    ...(Array.isArray(job?.sourceAssets) ? job.sourceAssets.map((asset) => asset?.name || '') : []),
+    job?.audioName,
+  ].filter(Boolean).join(' ').toLowerCase();
+  const keywordPattern = new RegExp(config.keywords || 'bholenath', 'i');
+  const excludePattern = new RegExp(config.excludeKeywords || 'a^', 'i');
+  if (!keywordPattern.test(source) || excludePattern.test(source)) return null;
+  const styleSource = [
+    job?.style,
+    job?.type,
+    job?.prompt,
+    ...(Array.isArray(job?.sourceAssets) ? job.sourceAssets.map((asset) => asset?.name || '') : []),
+  ].filter(Boolean).join(' ').toLowerCase();
+  const cartoonPattern = new RegExp(config.cartoonKeywords || 'a^', 'i');
+  const style = (job?.style === 'cartoon' || job?.type === 'cartoon' || cartoonPattern.test(styleSource))
+    ? 'cartoon' : 'realistic';
+  return { config, style };
+}
+
+function bholenathPromptForStyle(config, style) {
+  // NVIDIA NIM hard limit: prompt max 800 chars. Full master prompt config me safe hai;
+  // generation ke liye usi ka compact version bheja jaata hai (poori identity rules ke saath).
+  const realistic = 'IDENTITY LOCK: Lord Shiva/Bholenath, EXACT same youthful divine face every image: oval face, jaw, cheekbones, almond eyes, nose, lips, gentle smile, natural skin. SAME PERSON, never new/different/redesigned face, no age change, no doll/CGI/plastic. Ash-grey-blue glow, Tripund + third eye, matted jata bun, moon, Ganga, rudraksha, tiger skin, Trishul, damru. Keep same face across angles, poses, light and backgrounds. Correct anatomy: 5 fingers/5 toes, no deformed limbs. Photorealistic 35mm divine cinema. Negative: changed face, blurry/distorted face, text, watermark, logo.';
+  if (style !== 'cartoon') return realistic;
+  return realistic
+    .replace('Photorealistic 35mm divine cinema.', 'Premium divine cartoon, clean line art.')
+    .replace(', no doll/CGI/plastic', '')
+    .replace('natural skin.', 'consistent cartoon face.');
+}
+
+function applyDefaultBholenathIdentity(job) {
+  const lock = detectBholenathLock(job);
+  if (!lock) return null;
+  // User ne clear kiya: Bholenath me sirf master prompt — koi reference image input,
+  // koi pasted circular face overlay nahi. Purana faceReferencePath bhi hata dete hain.
+  job.faceReferencePath = null;
+  job.faceLockApplied = false;
+  job.bholenathLock = lock.style;
+  job.bholenathMasterPrompt = bholenathPromptForStyle(lock.config, lock.style);
+  return lock;
 }
 
 function studioVisualIdentity(job) {
@@ -1434,7 +1532,7 @@ function studioVisualIdentity(job) {
     job?.lyrics,
     ...(Array.isArray(job?.sourceAssets) ? job.sourceAssets.map((asset) => asset?.name || '') : []),
   ].filter(Boolean).join(' ').toLowerCase();
-  const requested = String(job?.mood || 'auto').trim().toLowerCase();
+  const requested = job?.bholenathLock ? 'bhakti' : String(job?.mood || 'auto').trim().toLowerCase();
   const explicit = STUDIO_MOOD_LIBRARY.find((item) => item.id === requested && item.id !== 'auto');
   if (explicit) return explicit;
   const detected = STUDIO_MOOD_LIBRARY.find((item) => {
@@ -1446,21 +1544,29 @@ function studioVisualIdentity(job) {
 
 async function applyStudioVisualIdentity(job) {
   const identity = studioVisualIdentity(job);
-  const facePath = resolveJobImagePath(job.faceReferencePath);
+  // Bholenath = prompt-only lock. Koi image overlay nahi, chahe purana face reference
+  // job me saved kyun na ho.
+  if (job.bholenathLock) job.faceReferencePath = null;
+  const facePath = job.bholenathLock ? null : resolveJobImagePath(job.faceReferencePath);
   if (facePath) {
-    job.faceReferencePath = path.relative(WORKSPACE, facePath).replace(/\\/g, '/');
+    job.faceReferencePath = normalizeJobImagePath(job.faceReferencePath);
   }
-  const locks = [identity.lock, facePath ? FACE_REFERENCE_LOCK : ''].filter(Boolean);
+  const masterPrompt = job.bholenathLock
+    ? (job.bholenathMasterPrompt || loadBholenathIdentity()?.masterPrompt || '')
+    : '';
+  const locks = [masterPrompt, identity.lock, facePath ? FACE_REFERENCE_LOCK : ''].filter(Boolean);
   if (!locks.length) return identity;
   const combined = locks.join(' ');
   const existing = String(job.characterBible || '').trim();
   const marker = combined.slice(0, 60).toLowerCase();
   if (!existing.toLowerCase().includes(marker)) {
-    job.characterBible = [combined, existing].filter(Boolean).join(' ').slice(0, 1800);
+    job.characterBible = [combined, existing].filter(Boolean).join(' ').slice(0, masterPrompt ? 6000 : 1800);
   }
-  const step = facePath
-    ? `Face reference lock: har scene me uploaded image wala hi chehra rahega${identity.lock ? ` · ${identity.label}` : ''}…`
-    : `Mood lock: ${identity.label} — har scene me yahi subject/style rahega…`;
+  const step = job.bholenathLock
+    ? `Bholenath ${job.bholenathLock} identity lock ON — yahi chehra puri video me rahega…`
+    : facePath
+      ? `Face reference lock: har scene me uploaded image wala hi chehra rahega${identity.lock ? ` · ${identity.label}` : ''}…`
+      : `Mood lock: ${identity.label} — har scene me yahi subject/style rahega…`;
   if (job.mood !== identity.id || job.visualIdentity !== combined
       || (facePath && !job.faceLockApplied)) {
     await updateMediaJob(job, {
@@ -2490,7 +2596,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   // Catalog me 'locked' likha hai par asli test request se pata chalta hai — koi key open kar sakti hai.
   const [width, height] = ratio === '9:16' ? [768, 1344] : ratio === '1:1' ? [1024, 1024] : [1344, 768];
   let body = {
-    prompt: String(prompt || '').slice(0, 4000),
+    prompt: String(prompt || '').slice(0, 800),
     width,
     height,
     steps: spec.steps || 4,
@@ -2499,7 +2605,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   if (spec.kind === 'flux-kontext') {
     // Image-edit model — source image chahiye (attach / last chat image / auto base image).
     body = {
-      prompt: String(prompt || '').slice(0, 4000),
+      prompt: String(prompt || '').slice(0, 800),
       image: await resolveNvidiaEditImage(prompt, ratio, options, key),
       // Kontext source image ke saath 'match_input_image' hi valid hai — 16:9/9:16
       // is model ke allowed ratio set me nahi hote (422). Chehra/frame wahi rehta hai.
@@ -2629,8 +2735,9 @@ async function resolveNvidiaEditImage(prompt, ratio, options = {}, key = '') {
   if (direct.startsWith('data:image/')) return direct;
   const sourceUrl = String(options?.sourceUrl || '').trim().split('?')[0];
   const sourceCandidates = [];
-  if (sourceUrl.startsWith('/workspace/')) {
-    sourceCandidates.push(path.resolve(WORKSPACE, sourceUrl.slice('/workspace/'.length).replace(/\\/g, '/')));
+  if (sourceUrl.startsWith('/workspace/') || sourceUrl.startsWith('/identity/')) {
+    const resolved = resolveJobImagePath(sourceUrl);
+    if (resolved) sourceCandidates.push(resolved);
   }
   const sourcePath = String(options?.sourcePath || '').trim();
   if (sourcePath) sourceCandidates.push(path.resolve(sourcePath));
@@ -2968,15 +3075,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
   const provider = job.imageProvider || DEFAULT_IMAGE_PROVIDER;
   const list = Array.isArray(prompts) ? prompts.map((item) => String(item || '').trim()).filter(Boolean) : [];
   if (!list.length) throw new Error('Image prompts nahi mile — pehle story likhna zaroori hai.');
-  // Uploaded face reference ko locally har scene par overlay karna hai — provider
-  // change karne ki zarurat nahi, chehra pixel-level same rehta hai.
-  const facePath = resolveJobImagePath(job.faceReferencePath);
-  const forceFaceReference = Boolean(facePath);
-  if (forceFaceReference) {
-    await updateMediaJob(job, {
-      step: 'Face reference lock ON — uploaded chehra har nayi scene me same rahega…',
-    }).catch(() => {});
-  }
+  // Character consistency sirf prompt/characterBible se — koi uploaded image overlay nahi.
   const pool = [];
   const usedHashes = new Set();
   // FLUX.1 Kontext (image-edit) ke liye pichli scene ka saved image — source banega.
@@ -3034,7 +3133,6 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     const baseName = `scene-${String(index + 1).padStart(2, '0')}`;
     let file = null;
     let chosen = null;
-    let reusedFromFile = false;
     // Retry par pehle se bani image reuse karo — itni mehnat dobara na ho.
     if (directory) {
       for (const ext of ['jpg', 'png', 'webp']) {
@@ -3048,7 +3146,6 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           usedHashes.add(hash);
           chosen = bytes;
           file = candidate;
-          reusedFromFile = true;
           break;
         } catch { /* file nahi hai ya corrupt — dobara banayein */ }
       }
@@ -3075,7 +3172,6 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
       if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
       const text = variants[Math.min(attempt, variants.length - 1)];
       try {
-        reusedFromFile = false;
         chosen = await requestUnique(text, activeProvider, index);
       } catch (err) {
         chosen = null;
@@ -3096,11 +3192,6 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
     if (!chosen) {
       const reason = String(lastProviderError?.message || '').trim();
       throw new Error(`Scene ${index + 1}/${list.length} ki unique image nahi bani.${reason ? ` ${reason}` : ' Image provider/login check karke dobara try karein.'}`);
-    }
-    // Nayi image mili ho to usi par uploaded reference ka chehra overlay karo.
-    // Saved images par dobara overlay nahi — resume par double face na ho.
-    if (facePath && !reusedFromFile) {
-      chosen = await compositeFaceReference(chosen, facePath, index);
     }
     // Extension asli bytes se match karo (ChatGPT PNG deta hai) — warna browser/FFmpeg confuse hota hai.
     if (directory) {
@@ -3348,6 +3439,8 @@ async function createMediaJob(payload = {}) {
     updatedAt: Date.now(),
   };
 
+  // Bholenath/Shiva ka master prompt + default reference face har job par auto-lock.
+  applyDefaultBholenathIdentity(job);
   if (studio && sourceAssets.some((asset) => asset.kind === 'image' || asset.kind === 'video')) {
     job.useAiVideo = false;
   }
@@ -3444,6 +3537,8 @@ async function createStudioImageJob(payload = {}) {
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
+  // Bholenath/Shiva image job ke liye bhi wahi permanent face lock.
+  applyDefaultBholenathIdentity(job);
   ensureStudioTrackList(job);
   mediaJobs.unshift(job);
   await saveMediaJobs();
@@ -13071,13 +13166,20 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'POST' && mediaJobMatch[2] === 'render') {
-        const bytes = await readBinaryBody(req);
-        if (!bytes.length) return sendJson(res, 400, { error: 'Empty render.' });
         const directory = path.join(WORKSPACE, 'media-jobs', job.id);
         await mkdir(directory, { recursive: true });
         const extension = String(req.headers['x-media-extension'] || 'webm') === 'mp4' ? 'mp4' : 'webm';
         const file = `final-${Date.now()}.${extension}`;
-        await writeFile(path.join(directory, file), bytes);
+        const target = path.join(directory, file);
+        const maxBytes = 2 * 1024 * 1024 * 1024;
+        if (Number(req.headers['content-length'] || 0) > maxBytes) {
+          return sendJson(res, 413, { error: 'Render bahut bada hai — max 2 GB.' });
+        }
+        const size = await streamBinaryBodyToFile(req, target, maxBytes);
+        if (!size) {
+          await rm(target, { force: true }).catch(() => {});
+          return sendJson(res, 400, { error: 'Empty render.' });
+        }
         await updateMediaJob(job, {
           status: 'done',
           progress: 100,
@@ -13096,18 +13198,26 @@ const server = http.createServer(async (req, res) => {
       } catch {
         name = 'audio.mp3';
       }
-      const bytes = await readBinaryBody(req);
-      if (!bytes.length) return sendJson(res, 400, { error: 'Empty file.' });
+      // Badi video files ke liye disk streaming — 2 GB tak.
+      const maxBytes = 2 * 1024 * 1024 * 1024;
+      const declared = Number(req.headers['content-length'] || 0);
+      if (declared > maxBytes) {
+        return sendJson(res, 413, { error: 'File too large — max 2 GB.' });
+      }
       const directory = path.join(WORKSPACE, 'uploads');
       await mkdir(directory, { recursive: true });
       const file = `${Date.now()}-${safeFileName(name, 'audio.mp3')}`;
       const absolute = path.join(directory, file);
-      await writeFile(absolute, bytes);
+      const size = await streamBinaryBodyToFile(req, absolute, maxBytes);
+      if (!size) {
+        await rm(absolute, { force: true }).catch(() => {});
+        return sendJson(res, 400, { error: 'Empty file.' });
+      }
       return sendJson(res, 201, {
         path: path.relative(WORKSPACE, absolute).replace(/\\/g, '/'),
         url: webPath(absolute),
         name: safeFileName(name, 'audio.mp3'),
-        size: bytes.length,
+        size,
       });
     }
 
