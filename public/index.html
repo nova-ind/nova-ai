@@ -387,10 +387,11 @@
             <div class="field-row">
               <label>Category<select id="studioCategory"></select></label>
               <label>Length<select id="studioDuration">
+                <option value="0" selected>Auto · story/song text se</option>
                 <option value="60">1 min</option>
                 <option value="180">3 min</option>
                 <option value="300">5 min</option>
-                <option value="360" selected>6 min</option>
+                <option value="360">6 min</option>
                 <option value="600">10 min</option>
               </select></label>
             </div>
@@ -404,15 +405,18 @@
               </select></label>
             </div>
             <div class="field-row">
-              <label>Video source<select id="studioVideoMode">
-                <option value="images" selected>Images (zoom + pan)</option>
-                <option value="ai">AI video per scene</option>
+              <label>Video mode<select id="studioVideoMode">
+                <option value="images" selected>🖼️ Image mode · images → full video</option>
+                <option value="ai">🤖 AI Video · har scene ka real AI clip</option>
+                <option value="edit">✂️ Video Editing · upload + timeline FX</option>
               </select></label>
               <label>AI clip provider<select id="studioVideoModeProvider">
-                <option value="arena" selected>Arena.ai · free</option>
+                <option value="ltx" selected>LTX-Video · free · no key</option>
+                <option value="arena">Arena.ai · free login</option>
                 <option value="agnes">Agnes.ai · free API</option>
                 <option value="nvidia">NVIDIA NIM · free</option>
-                <option value="ltx">LTX-Video · free</option>
+                <option value="gemini">Gemini Veo · aapki key</option>
+                <option value="grok">Grok Imagine · aapki key</option>
               </select></label>
             </div>
             <label class="studio-check"><input type="checkbox" id="studioNarration" checked /> Narration</label>
@@ -890,13 +894,24 @@
             </select>
           </div>
           <div class="field">
+            <label for="videoModeSelect">Video creation mode <span class="value">Chat se video banate waqt</span></label>
+            <select id="videoModeSelect">
+              <option value="images" selected>🖼️ Image mode · images se poori video</option>
+              <option value="ai">🤖 AI Video · har scene ka real AI clip (Gemini/Grok/LTX)</option>
+              <option value="edit">✂️ Video Editing · upload + timeline FX</option>
+            </select>
+            <p class="help">Chat me "15 मिनट की story" ya song ki length bolo — duration apne aap detect hoti hai, time select karne ki zarurat nahi. "AI video banao" bolein to real AI clips banenge.</p>
+          </div>
+          <div class="field">
             <label for="videoProviderSelect">Video provider</label>
             <select id="videoProviderSelect">
               <option value="auto">Auto · LTX</option>
+              <option value="ltx">LTX-Video · GitHub/HF · free</option>
+              <option value="arena">Arena.ai · free video arena (login)</option>
               <option value="agnes">Agnes.ai · free API (key chahiye)</option>
               <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
-              <option value="arena">Arena.ai · free video arena (login)</option>
-              <option value="ltx">LTX-Video · GitHub/HF · free</option>
+              <option value="gemini">Gemini Veo · aapki Google AI key</option>
+              <option value="grok">Grok Imagine · aapki xAI key</option>
             </select>
           </div>
         </div>
@@ -945,6 +960,12 @@
           <label for="geminiTokenInput">Gemini API key <span class="value">Optional · natural TTS voice</span></label>
           <input id="geminiTokenInput" type="password" placeholder="Google AI Studio key" spellcheck="false" />
           <p class="help">Optional: Google Gemini TTS (sabse natural) tabhi chalega jab yahan free Google AI Studio key doge. Bina key ke bhi story video Microsoft Edge neural Hindi voice (male/female/child) ke saath banegi. Key sirf is PC ke browser me rehti hai aur chat me kabhi nahi dikhti. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Free key</a></p>
+        </div>
+
+        <div class="field">
+          <label for="grokKeyInput">Grok / xAI API key <span class="value">Optional · AI video clips</span></label>
+          <input id="grokKeyInput" type="password" placeholder="xai-..." spellcheck="false" />
+          <p class="help">AI Video mode me Grok Imagine se real clip banane ke liye. Key sirf is browser me rehti hai aur har request ke header me jaati hai — chat me kabhi nahi dikhti. <a href="https://console.x.ai/" target="_blank" rel="noopener noreferrer">xAI console</a></p>
         </div>
 
         <div class="field-row">

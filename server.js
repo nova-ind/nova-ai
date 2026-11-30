@@ -113,6 +113,8 @@ let cloudflareAccount = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
 let cloudflareToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
 let hfToken = (process.env.HF_TOKEN || '').trim();
 let geminiToken = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+// xAI Grok video — API key browser Settings se aati hai (disk par save nahi).
+let xaiApiKey = (process.env.XAI_API_KEY || process.env.GROK_API_KEY || '').trim();
 // Agnes.ai — free image + video models (OpenAI-style gateway).
 let agnesApiKey = (process.env.AGNES_API_KEY || '').trim();
 // NVIDIA NIM — free trial credits wale hosted image (FLUX) + video (Cosmos 3 Nano) endpoints.
@@ -279,10 +281,12 @@ const IMAGE_PROVIDERS = [
   { id: 'stock', label: 'Free stock images', note: 'Openverse CC0/PDM · copyright-free · no key' },
 ];
 const VIDEO_PROVIDERS = [
+  { id: 'ltx', label: 'LTX-Video · free · no key', note: 'Real AI motion · text→video + image→video' },
+  { id: 'gemini', label: 'Gemini Veo · API key', note: 'Google AI Studio key · 720p clips · 4–8s' },
+  { id: 'grok', label: 'Grok Imagine · API key', note: 'xAI key · up to 15s · 1080p' },
   { id: 'arena', label: 'Arena.ai · free video arena', note: 'Free · 2 clips/day · login once' },
   { id: 'agnes', label: 'Agnes.ai · free API', note: 'Agnes Video 2.5 · free · API key' },
   { id: 'nvidia', label: 'NVIDIA Cosmos 3 Nano · free', note: 'Free trial credits · text/image → video' },
-  { id: 'ltx', label: 'LTX-Video · GitHub/HF', note: 'Free open-source model · no card' },
 ];
 const CDP_PORT = Number(process.env.CDP_PORT || 9222);
 const BROWSER_PROFILE = path.join(WORKSPACE, '.browser-profile');
@@ -921,7 +925,10 @@ const FREE_MEDIA_MODELS = {
     })),
   ],
   video: [
-    { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF space · free · no key', provider: 'ltx', status: 'works' },
+    { id: 'ltx', title: 'LTX-Video', note: 'free · no key · text→video', provider: 'ltx', status: 'works' },
+    { id: 'ltx-image', title: 'LTX-Video Image Motion', note: 'free · no key · har scene ki image ko AI motion', provider: 'ltx', status: 'works' },
+    { id: 'grok-imagine-video-1.5', title: 'Grok Imagine Video', note: 'xAI · aapki key · 15s tak · 1080p', provider: 'grok', status: 'locked' },
+    { id: 'veo-3.1-generate-preview', title: 'Gemini Veo 3.1', note: 'Google AI Studio · aapki key · 720p', provider: 'gemini', status: 'locked' },
     ...AGNES_VIDEO_MODELS.map((id) => ({
       id,
       title: id.replace('agnes-', 'Agnes ').replace(/-/g, ' '),
@@ -1172,11 +1179,22 @@ async function handleMediaKey(req, res) {
 
 async function handleMediaModels(req, res) {
   // Status runtime me update hota hai — jo model kisi key par khul gaya, wo 'works' dikhe.
-  const withStatus = (list) => list.map((item) => (
-    item.provider === 'nvidia' && nvidiaModelStatus.has(item.id)
-      ? { ...item, status: nvidiaModelStatus.get(item.id) }
-      : item
-  ));
+  const keys = providerKeysFrom(req);
+  const hasGemini = Boolean(keys.geminiKey || geminiToken);
+  const hasGrok = Boolean(keys.grokKey || xaiApiKey);
+  const withStatus = (list) => list.map((item) => {
+    if (item.provider === 'nvidia' && nvidiaModelStatus.has(item.id)) {
+      return { ...item, status: nvidiaModelStatus.get(item.id) };
+    }
+    // Browser Settings me key aate hi 🔒 hata kar 'works' dikhao.
+    if (item.provider === 'gemini' && hasGemini) {
+      return { ...item, status: 'works', note: 'aapki Google AI key se chalega · 720p clips' };
+    }
+    if (item.provider === 'grok' && hasGrok) {
+      return { ...item, status: 'works', note: 'aapki xAI key se chalega · 1080p clips' };
+    }
+    return item;
+  });
   return sendJson(res, 200, {
     image: withStatus(MEDIA_MODEL_CATALOG.image),
     video: withStatus(MEDIA_MODEL_CATALOG.video),
@@ -1977,7 +1995,9 @@ async function generateStockImages(prompt, count = 1) {
 function providerKeysFrom(req) {
   const agnes = String(req?.headers?.['x-agnes-key'] || '').trim().slice(0, 300);
   const nvidia = String(req?.headers?.['x-nvidia-key'] || '').trim().slice(0, 300);
-  return { agnesKey: agnes, nvidiaKey: nvidia };
+  const gemini = String(req?.headers?.['x-gemini-key'] || '').trim().slice(0, 300);
+  const grok = String(req?.headers?.['x-grok-key'] || '').trim().slice(0, 300);
+  return { agnesKey: agnes, nvidiaKey: nvidia, geminiKey: gemini, grokKey: grok };
 }
 
 function rememberProviderKeys(jobId, keys) {
@@ -1985,8 +2005,10 @@ function rememberProviderKeys(jobId, keys) {
   const clean = {
     agnesKey: String(keys.agnesKey || '').trim(),
     nvidiaKey: String(keys.nvidiaKey || '').trim(),
+    geminiKey: String(keys.geminiKey || '').trim(),
+    grokKey: String(keys.grokKey || '').trim(),
   };
-  if (!clean.agnesKey && !clean.nvidiaKey) return;
+  if (!clean.agnesKey && !clean.nvidiaKey && !clean.geminiKey && !clean.grokKey) return;
   const existing = mediaProviderKeys.get(jobId) || {};
   mediaProviderKeys.set(jobId, { ...existing, ...clean });
 }
@@ -2525,7 +2547,13 @@ async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'au
     const { images } = await fetchImageResult(prompt, model, provider, ratio, 1, options);
     return images[0];
   }
-  if (provider === 'ltx') return generateLtxVideo(prompt, { duration, ratio });
+  if (provider === 'ltx') return generateLtxVideo(prompt, { duration, ratio, ...options });
+  if (provider === 'gemini') {
+    return generateGeminiVideo(prompt, { ...options, duration, ratio, model, job: options.job || job });
+  }
+  if (provider === 'grok') {
+    return generateGrokVideo(prompt, { ...options, duration, ratio, model, job: options.job || job });
+  }
   if (provider === 'arena') {
     const clips = await generateArenaVideos(prompt, { duration, ratio, job });
     return clips[0];
@@ -2899,13 +2927,13 @@ async function generateVideoSmart(prompt, options = {}) {
   throw lastError || new Error('Koi video provider available nahi hai.');
 }
 
-async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, provider, ratio = '16:9') {
+async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, provider, ratio = '16:9', options = {}) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await fetchMediaBytes(kind, prompt, model, duration, provider, ratio, job);
+      return await fetchMediaBytes(kind, prompt, model, duration, provider, ratio, job, options);
     } catch (err) {
       if (cancelledJobs.has(job?.id)) throw new Error('Video cancelled.');
-      const ltxBusy = /LTX-Video (error: null|queue|stream|download)|queue unavailable|Space down|timed out/i.test(err.message);
+      const ltxBusy = /LTX-Video (error: null|queue|stream|download|image upload)|queue unavailable|Space down|timed out/i.test(err.message);
       if (!ltxBusy || attempt === 2) throw err;
       await updateMediaJob(job, { step: 'LTX free queue busy — dobara try kar rahe hain…' });
       await sleep(6000);
@@ -3797,11 +3825,21 @@ async function runMediaJob(job) {
 
       if (useMotion && !scene.video && !scene.videoError) {
         await updateMediaJob(job, {
-          step: `Scene ${index + 1}/${job.sceneCount}: AI motion clip ban raha hai…`,
+          step: `Scene ${index + 1}/${job.sceneCount}: AI video clip ban raha hai…`,
           progress: 65 + Math.round(((index + 0.7) / job.sceneCount) * 5),
         });
         try {
           const motionPrompt = `${scene.caption}. ${job.style} style, ${(job.fx || []).join(', ')} motion.`;
+          // Image->video: scene ki image LTX/Gemini/Grok ko di jati hai — character same rehta hai.
+          const sceneImageAbs = scene.image
+            ? (path.isAbsolute(scene.image) ? scene.image : path.join(WORKSPACE, scene.image))
+            : '';
+          const clipOptions = {
+            imagePath: sceneImageAbs || undefined,
+            imageName: `scene-${String(index + 1).padStart(2, '0')}.jpg`,
+            geminiKey: jobProviderKeys(job).geminiKey,
+            grokKey: jobProviderKeys(job).grokKey,
+          };
           let bytes = null;
           let usedProvider = job.videoProvider;
           try {
@@ -3813,26 +3851,35 @@ async function runMediaJob(job) {
               job.clipSeconds,
               job.videoProvider,
               job.ratio,
+              clipOptions,
             );
           } catch (firstError) {
-            // Arena daily limit / failure ho to LTX se bana do — pipeline na ruke.
-            if (job.videoProvider === 'arena') {
-              usedProvider = 'ltx';
-              bytes = await fetchMediaBytesWithRetry(
-                job,
-                'video',
-                motionPrompt,
-                job.videoModel,
-                job.clipSeconds,
-                'ltx',
-                job.ratio,
-              );
-              await updateMediaJob(job, {
-                step: `Scene ${index + 1}: Arena.ai clip nahi bani (${String(firstError?.message || firstError).slice(0, 70)}) — LTX se bana rahe hain…`,
-              });
-            } else {
-              throw firstError;
+            // Ek provider fail ho to agla try karo — pipeline na ruke.
+            const fallbacks = job.videoProvider === 'arena' ? ['ltx'] : ['ltx', 'arena'];
+            let fellBack = false;
+            for (const fallback of fallbacks) {
+              try {
+                usedProvider = fallback;
+                bytes = await fetchMediaBytesWithRetry(
+                  job,
+                  'video',
+                  motionPrompt,
+                  job.videoModel,
+                  job.clipSeconds,
+                  fallback,
+                  job.ratio,
+                  clipOptions,
+                );
+                fellBack = true;
+                await updateMediaJob(job, {
+                  step: `Scene ${index + 1}: ${job.videoProvider} clip nahi bani (${String(firstError?.message || firstError).slice(0, 60)}) — ${fallback.toUpperCase()} se bana rahe hain…`,
+                });
+                break;
+              } catch {
+                /* next fallback */
+              }
             }
+            if (!fellBack) throw firstError;
           }
           const file = `scene-${String(index + 1).padStart(2, '0')}.mp4`;
           await writeFile(path.join(directory, file), bytes);
@@ -8398,21 +8445,50 @@ async function generateHuggingFaceImage(prompt, model, ratio = '16:9') {
   );
 }
 
+// LTX-Video (free, no API key) — Gradio space. Text->video aur image->video dono.
+// Image->video se character CONSISTENT rehta hai (scene image animate hoti hai).
+const LTX_SPACE = 'https://lightricks-ltx-video-distilled.hf.space';
+
+// Gradio 5 ka /upload nahi hota — image ko FileData object me bhejo.
+// Live-verified shape: { url: data:<mime>;base64,..., path: null, size: <bytes> }.
+function ltxImageFile(bytes, filename = 'scene.jpg') {
+  const ext = path.extname(String(filename)).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  return { url: `data:${mime};base64,${bytes.toString('base64')}`, path: null, size: bytes.length };
+}
+
 async function generateLtxVideo(prompt, options = {}) {
-  const SPACE = 'https://lightricks-ltx-video-distilled.hf.space';
+  const SPACE = LTX_SPACE;
   const duration = Math.min(8.5, Math.max(0.3, Number(options.duration) || 3));
   const portrait = options.ratio === '9:16';
   const headers = { 'content-type': 'application/json' };
   if (hfToken) headers.authorization = `Bearer ${hfToken}`;
 
+  // Scene image di hai to image->video (character same rehta hai, motion real).
+  let imageFile = null;
+  let imageBytes = options.imageBytes || null;
+  if (!imageBytes && options.imagePath) {
+    try {
+      const abs = path.isAbsolute(String(options.imagePath))
+        ? String(options.imagePath)
+        : path.join(WORKSPACE, String(options.imagePath));
+      imageBytes = await readFile(abs);
+    } catch {
+      imageBytes = null;
+    }
+  }
+  if (imageBytes && imageBytes.length > 512) {
+    imageFile = ltxImageFile(imageBytes, options.imageName || 'scene.jpg');
+  }
+
   const data = [
     String(prompt || '').slice(0, 800),
     'worst quality, blurry, distorted, watermark',
-    '',
+    imageFile,
     '',
     portrait ? 704 : 512,
     portrait ? 512 : 704,
-    'text-to-video',
+    imageFile ? 'image-to-video' : 'text-to-video',
     duration,
     9,
     42,
@@ -8421,7 +8497,8 @@ async function generateLtxVideo(prompt, options = {}) {
     true,
   ];
 
-  const submitted = await fetch(`${SPACE}/gradio_api/call/text_to_video`, {
+  const fn = imageFile ? 'image_to_video' : 'text_to_video';
+  const submitted = await fetch(`${SPACE}/gradio_api/call/${fn}`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ data }),
@@ -8433,7 +8510,7 @@ async function generateLtxVideo(prompt, options = {}) {
   const eventId = (await submitted.json().catch(() => ({}))).event_id;
   if (!eventId) throw new Error('LTX-Video ne job id nahi diya.');
 
-  const stream = await fetch(`${SPACE}/gradio_api/call/text_to_video/${eventId}`, {
+  const stream = await fetch(`${SPACE}/gradio_api/call/${fn}/${eventId}`, {
     headers,
     signal: AbortSignal.timeout(6 * 60_000),
   });
@@ -8472,11 +8549,167 @@ async function generateLtxVideo(prompt, options = {}) {
   return Buffer.from(await videoResponse.arrayBuffer());
 }
 
+/* ------------------------- Gemini Veo + Grok Imagine (AI video) --------------- */
+// Ye "asli AI video" providers hain — jaise Gemini/Grok me clip banti hai.
+// Gemini: POST /v1beta/models/{model}:predictLongRunning -> poll operation -> file download.
+// Grok:   POST /v1/videos/generations -> request_id -> poll /v1/videos/{id} -> video.url.
+function geminiKeyCandidates(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  return [...new Set([
+    String(options?.geminiKey || '').trim(),
+    String(fromJob.geminiKey || '').trim(),
+    String(geminiToken || '').trim(),
+    String(process.env.GEMINI_API_KEY || '').trim(),
+    String(process.env.GOOGLE_API_KEY || '').trim(),
+  ].filter(Boolean))];
+}
+
+function grokKeyCandidates(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  return [...new Set([
+    String(options?.grokKey || '').trim(),
+    String(fromJob.grokKey || '').trim(),
+    String(xaiApiKey || '').trim(),
+    String(process.env.XAI_API_KEY || '').trim(),
+    String(process.env.GROK_API_KEY || '').trim(),
+  ].filter(Boolean))];
+}
+
+async function imageDataUrl(filePath) {
+  const abs = path.isAbsolute(String(filePath)) ? String(filePath) : path.join(WORKSPACE, String(filePath));
+  const bytes = await readFile(abs);
+  const ext = path.extname(abs).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+async function generateGeminiVideo(prompt, options = {}) {
+  const keys = geminiKeyCandidates(options);
+  if (!keys.length) throw new Error('Gemini API key nahi hai — Settings me "Gemini / Google AI" key daalo.');
+  const model = String(options.model || 'veo-3.1-generate-preview').trim() || 'veo-3.1-generate-preview';
+  const base = 'https://generativelanguage.googleapis.com/v1beta';
+  const duration = Math.min(8, Math.max(4, Math.round(Number(options.duration) || 6)));
+  const aspect = options.ratio === '9:16' ? '9:16' : '16:9';
+
+  let lastError = null;
+  for (const key of keys) {
+    try {
+      const instance = { prompt: String(prompt || '').slice(0, 900) };
+      if (options.imagePath) {
+        const dataUrl = await imageDataUrl(options.imagePath);
+        instance.image = { inlineData: { mimeType: dataUrl.slice(5, dataUrl.indexOf(';')), data: dataUrl.slice(dataUrl.indexOf(',') + 1) } };
+      }
+      const submitted = await fetch(`${base}/models/${model}:predictLongRunning`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          instances: [instance],
+          parameters: { aspectRatio: aspect, durationSeconds: String(duration), resolution: '720p', personGeneration: 'allow_all' },
+        }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const body = await submitted.json().catch(() => ({}));
+      if (!submitted.ok) {
+        const msg = body?.error?.message || `Gemini ${submitted.status}`;
+        if (submitted.status === 401 || submitted.status === 403) { lastError = new Error(msg); continue; }
+        throw new Error(msg);
+      }
+      const operation = String(body?.name || '').trim();
+      if (!operation) throw new Error('Gemini ne operation id nahi diya.');
+      let videoUri = '';
+      for (let i = 0; i < 90; i += 1) {
+        await sleep(i < 3 ? 4000 : 8000);
+        const poll = await fetch(`${base}/${operation}`, {
+          headers: { 'x-goog-api-key': key },
+          signal: AbortSignal.timeout(30_000),
+        });
+        const data = await poll.json().catch(() => ({}));
+        if (data?.error) throw new Error(data.error?.message || 'Gemini video generation fail.');
+        if (data?.done) {
+          videoUri = data?.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri || '';
+          break;
+        }
+      }
+      if (!videoUri) throw new Error('Gemini video time out ho gaya.');
+      const file = await fetch(videoUri, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(180_000) });
+      if (!file.ok) throw new Error(`Gemini video download fail (${file.status}).`);
+      return Buffer.from(await file.arrayBuffer());
+    } catch (err) {
+      lastError = err;
+      if (err?.novaAuthFail) continue;
+      throw err;
+    }
+  }
+  throw lastError || new Error('Gemini ne video nahi di.');
+}
+
+async function generateGrokVideo(prompt, options = {}) {
+  const keys = grokKeyCandidates(options);
+  if (!keys.length) throw new Error('xAI (Grok) API key nahi hai — Settings me "Grok / xAI" key daalo.');
+  const model = String(options.model || 'grok-imagine-video-1.5').trim() || 'grok-imagine-video-1.5';
+  const duration = Math.min(15, Math.max(1, Math.round(Number(options.duration) || 6)));
+  const aspect = options.ratio === '9:16' ? '9:16' : '16:9';
+
+  let lastError = null;
+  for (const key of keys) {
+    try {
+      const body = {
+        model,
+        prompt: String(prompt || '').slice(0, 900),
+        duration,
+        aspect_ratio: aspect,
+        resolution: '720p',
+      };
+      if (options.imagePath) {
+        body.image = { url: await imageDataUrl(options.imagePath) };
+      }
+      const submitted = await fetch('https://api.x.ai/v1/videos/generations', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const data = await submitted.json().catch(() => ({}));
+      if (!submitted.ok) {
+        const msg = data?.error?.message || `Grok ${submitted.status}`;
+        if (submitted.status === 401 || submitted.status === 403) { lastError = new Error(msg); continue; }
+        throw new Error(msg);
+      }
+      const requestId = String(data?.request_id || '').trim();
+      if (!requestId) throw new Error('Grok ne request id nahi diya.');
+      let videoUrl = '';
+      for (let i = 0; i < 90; i += 1) {
+        await sleep(i < 3 ? 4000 : 8000);
+        const poll = await fetch(`https://api.x.ai/v1/videos/${requestId}`, {
+          headers: { authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(30_000),
+        });
+        const status = await poll.json().catch(() => ({}));
+        if (status?.status === 'done') { videoUrl = String(status?.video?.url || ''); break; }
+        if (status?.status === 'failed' || status?.status === 'expired') {
+          throw new Error(status?.error?.message || `Grok video ${status.status}.`);
+        }
+      }
+      if (!videoUrl) throw new Error('Grok video time out ho gaya.');
+      const file = await fetch(videoUrl, { signal: AbortSignal.timeout(180_000) });
+      if (!file.ok) throw new Error(`Grok video download fail (${file.status}).`);
+      return Buffer.from(await file.arrayBuffer());
+    } catch (err) {
+      lastError = err;
+      if (err?.novaAuthFail) continue;
+      throw err;
+    }
+  }
+  throw lastError || new Error('Grok ne video nahi di.');
+}
+
 function mediaProviderState(req = null) {
   // Settings me abhi type ki key bhi count ho (browser header se aati hai).
   const reqKeys = providerKeysFrom(req);
   const hasAgnes = Boolean(agnesApiKey || reqKeys.agnesKey);
   const hasNvidia = Boolean(nvidiaApiKey || reqKeys.nvidiaKey);
+  const hasGemini = Boolean(reqKeys.geminiKey || geminiToken);
+  const hasGrok = Boolean(reqKeys.grokKey || xaiApiKey);
   return {
     defaults: { image: DEFAULT_IMAGE_PROVIDER, video: DEFAULT_VIDEO_PROVIDER },
     image: IMAGE_PROVIDERS.map((item) => ({
@@ -8507,7 +8740,11 @@ function mediaProviderState(req = null) {
             ? hasAgnes
             : item.id === 'nvidia'
               ? hasNvidia
-              : true,
+              : item.id === 'gemini'
+                ? hasGemini
+                : item.id === 'grok'
+                  ? hasGrok
+                  : true,
     })),
     credentials: {
       bing: Boolean(BING_SUPPORTED || bingCookie),
@@ -8519,6 +8756,8 @@ function mediaProviderState(req = null) {
       arena: Boolean(arenaState.loggedIn),
       agnes: hasAgnes,
       nvidia: hasNvidia,
+      gemini: hasGemini,
+      grok: hasGrok,
       imageWorker: imageWorkerConnected(),
     },
     // NVIDIA free hosted endpoints — kaunsa model is key par live hai.
@@ -8601,6 +8840,7 @@ async function handleMediaCredentials(req, res) {
     if (!kind || kind === 'pollinations') mediaKey = '';
     if (!kind || kind === 'huggingface') hfToken = '';
     if (!kind || kind === 'gemini') geminiToken = '';
+    if (!kind || kind === 'grok') xaiApiKey = '';
     if (!kind || kind === 'agnes') agnesApiKey = '';
     if (!kind || kind === 'nvidia') nvidiaApiKey = '';
     if (!kind || kind === 'bing') {
@@ -8616,6 +8856,7 @@ async function handleMediaCredentials(req, res) {
   if (body.cloudflareToken) cloudflareToken = String(body.cloudflareToken).trim().slice(0, 300);
   if (body.hfToken) hfToken = String(body.hfToken).trim().slice(0, 300);
   if (body.geminiToken) geminiToken = String(body.geminiToken).trim().slice(0, 300);
+  if (body.grokKey) xaiApiKey = String(body.grokKey).trim().slice(0, 300);
   if (body.agnesKey) agnesApiKey = String(body.agnesKey).trim().slice(0, 300);
   if (body.nvidiaToken) nvidiaApiKey = String(body.nvidiaToken).trim().slice(0, 300);
   if (body.key) mediaKey = String(body.key).trim().slice(0, 300);

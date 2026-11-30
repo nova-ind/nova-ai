@@ -265,12 +265,14 @@ const els = {
   imageProviderSelect: $('imageProviderSelect'),
   imageRatioSelect: $('imageRatioSelect'),
   videoProviderSelect: $('videoProviderSelect'),
+  videoModeSelect: $('videoModeSelect'),
   cfAccountInput: $('cfAccountInput'),
   cfTokenInput: $('cfTokenInput'),
   testCloudflareBtn: $('testCloudflareBtn'),
   cloudflareTestResult: $('cloudflareTestResult'),
   hfTokenInput: $('hfTokenInput'),
   geminiTokenInput: $('geminiTokenInput'),
+  grokKeyInput: $('grokKeyInput'),
   agnesKeyInput: $('agnesKeyInput'),
   nvidiaTokenInput: $('nvidiaTokenInput'),
   imageModelSelect: $('imageModelSelect'),
@@ -343,11 +345,21 @@ const MEDIA_FALLBACK = {
     { id: 'black-forest-labs/flux.1-schnell', title: 'FLUX.1 Schnell', note: 'NVIDIA NIM · free · fastest (~4s)', provider: 'nvidia', status: 'works' },
     { id: 'black-forest-labs/flux-3-image-klein', title: 'FLUX 3 Image Klein', note: 'NVIDIA NIM · free · ~5s', provider: 'nvidia', status: 'works' },
     { id: 'black-forest-labs/flux.2-klein-4b', title: 'FLUX.2 Klein 4B', note: 'NVIDIA NIM · free · ~4s', provider: 'nvidia', status: 'works' },
+    { id: 'qwen/qwen-image', title: 'Qwen-Image', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'qwen/qwen-image-edit', title: 'Qwen-Image-Edit', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'nvidia/qwen-image-edit-nvpcb-ovsl2sl', title: 'Qwen Image Edit NVPCB', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'stabilityai/stable-diffusion-3.5-large', title: 'SD 3.5 Large', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'nvidia/cosmos3-nano', title: 'Cosmos 3 Nano (image)', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
   ],
   video: [
-    { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF space · free · no key', provider: 'ltx', status: 'works' },
+    { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF space · free · no key · text→video', provider: 'ltx', status: 'works' },
+    { id: 'ltx-image', title: 'LTX-Video Image Motion', note: 'free · no key · har scene ki image ko AI motion', provider: 'ltx', status: 'works' },
+    { id: 'grok-imagine-video-1.5', title: 'Grok Imagine Video', note: 'xAI · aapki key · 1080p clips', provider: 'grok', status: 'locked' },
+    { id: 'veo-3.1-generate-preview', title: 'Gemini Veo 3.1', note: 'Google AI Studio · aapki key · 720p', provider: 'gemini', status: 'locked' },
     { id: 'agnes-video-v2.5', title: 'Agnes video v2.5', note: 'Agnes.ai · free API · async task', provider: 'agnes', status: 'works' },
-    { id: 'nvidia/cosmos3-nano', title: 'Cosmos 3 Nano', note: 'NVIDIA NIM · text→video · key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'nvidia/cosmos3-nano', title: 'Cosmos 3 Nano', note: 'NVIDIA NIM · text→video · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'wan-ai/wan2.2-animate-2-14b', title: 'Wan 2.2 Animate', note: 'NVIDIA NIM · image→video · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'arena', title: 'Arena.ai Max', note: 'free credits · login once', provider: 'arena', status: 'works' },
   ],
 };
 
@@ -363,9 +375,11 @@ const DEFAULT_SETTINGS = {
   providerModels: {},
   mediaModels: { image: 'auto', video: 'ltx' },
   mediaCredentials: {
-    cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '',
+    cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '', grokKey: '',
     agnesKey: '', nvidiaToken: '',
   },
+  // Chat se video banate waqt kaunsa mode chalega: images | ai | edit.
+  videoCreationMode: 'images',
   imageProvider: 'auto',
   imageProviderManual: false,
   imageRatio: '16:9',
@@ -416,6 +430,11 @@ let needsSettingsSave = false;
 // Purana 1-minute default ab kabhi 6-min story ko chhota nahi karega.
 if (!storedSettings.videoLengthSeconds || Number(settings.videoLengthSeconds) === 60) {
   settings.videoLengthSeconds = 360;
+  needsSettingsSave = true;
+}
+// Purane saved settings me ye field nahi tha — default Image mode.
+if (!['images', 'ai', 'edit'].includes(String(settings.videoCreationMode || ''))) {
+  settings.videoCreationMode = 'images';
   needsSettingsSave = true;
 }
 if (!settings.apiKeys[settings.provider] && settings.apiKey) {
@@ -1208,6 +1227,7 @@ function jobCard(message) {
     video.controls = true;
     video.playsInline = true;
     video.preload = 'metadata';
+    video.dataset.jobId = job.id || '';
     video.src = url;
     card.append(video, playerControls(video, job.id));
 
@@ -1557,8 +1577,47 @@ function buildMessage(message, index, isLast) {
   return wrap;
 }
 
+// Chat re-render ke baad bhi video wahin se play kare — seek position/pause state bachta hai.
+function captureChatVideos() {
+  const states = new Map();
+  for (const video of els.messages.querySelectorAll('video[data-job-id]')) {
+    const id = String(video.dataset.jobId || '');
+    if (!id || states.has(id)) continue;
+    states.set(id, {
+      src: video.currentSrc || video.src || '',
+      time: Number(video.currentTime) || 0,
+      paused: video.paused,
+      muted: video.muted,
+      volume: Number.isFinite(video.volume) ? video.volume : 1,
+    });
+  }
+  return states;
+}
+
+function restoreChatVideos(states) {
+  if (!states || !states.size) return;
+  for (const video of els.messages.querySelectorAll('video[data-job-id]')) {
+    const state = states.get(String(video.dataset.jobId || ''));
+    if (!state) continue;
+    try {
+      video.muted = state.muted;
+      video.volume = state.volume;
+      const seek = () => {
+        const duration = Number(video.duration) || 0;
+        if (state.time > 0) video.currentTime = duration > 0 ? Math.min(state.time, Math.max(0, duration - 0.1)) : state.time;
+        if (!state.paused && video.paused) video.play().catch(() => {});
+      };
+      if (video.readyState >= 1) seek();
+      else video.addEventListener('loadedmetadata', seek, { once: true });
+    } catch {
+      /* ignore unsupported playback state */
+    }
+  }
+}
+
 function renderMessages() {
   const stick = els.chat.scrollHeight - els.chat.scrollTop - els.chat.clientHeight < 200;
+  const videoStates = captureChatVideos();
   const chat = activeChat();
   const messages = chat ? chat.messages : [];
   els.welcome.hidden = messages.length > 0;
@@ -1566,6 +1625,7 @@ function renderMessages() {
   messages.forEach((message, index) => {
     els.messages.append(buildMessage(message, index, index === messages.length - 1));
   });
+  restoreChatVideos(videoStates);
   if (stick) els.chat.scrollTop = els.chat.scrollHeight;
 }
 
@@ -2135,9 +2195,36 @@ async function send(rawText) {
   await handleUserTurn(chat, text, audio);
 }
 
+// Sirf namaste/hello wale messages — inhe kabhi agent/coding/video mode me mat bhejo.
+function isSimpleGreeting(text) {
+  const value = String(text || '').toLowerCase().replace(/[\s!?।.]+/g, ' ').trim();
+  return /^(hi|hii|hlo|hello|hey|yo|sup|namaste|namaskar|salaam|good (morning|afternoon|evening)|kaise ho|kya hal|sab theek)( (bhai|bro|ji))?$/.test(value);
+}
+
+async function sendSimpleGreeting(chat, text) {
+  const value = String(text || '').toLowerCase();
+  const reply = /namaste|namaskar/.test(value)
+    ? 'Namaste! Bataiye, aaj kya banana hai?'
+    : /kaise ho|kya hal|sab theek/.test(value)
+      ? 'Main theek hoon, batao tum kaise ho? Kya banega aaj?'
+      : 'Namaste! Main yahan hoon — story, song ya video, kya banana hai?';
+  chat.messages.push({ role: 'assistant', content: reply, modes: {}, pending: false, ts: Date.now() });
+  touch(chat);
+  renderMessages();
+  scrollToBottom(true);
+}
+
 async function handleUserTurn(chat, text, audio) {
   // Studio layout voice commands — local me apply hote hain, API call nahi.
   if (await handleStudioVoiceCommand(chat, text)) return;
+
+  // "hlo" jaise chhote messages ka jawab seedha, short aur bina tools ke.
+  const lastUser = [...chat.messages].reverse().find((item) => item.role === 'user');
+  const hasMedia = Boolean(audio || lastUser?.images?.length || lastUser?.files?.length);
+  if (isSimpleGreeting(text) && !hasMedia) {
+    await sendSimpleGreeting(chat, text);
+    return;
+  }
 
   // User prompt/idea/caption maang raha hai to media mode ignore karo — video mat banao.
   const asksForText = /\b(prompt|prompts|idea|ideas|caption|captions|script|likh|likho)\b/i.test(text || '');
@@ -2154,14 +2241,19 @@ async function handleUserTurn(chat, text, audio) {
 
   // "Is song ki video bno" / "story video banao" — seedha pehle images, phir FFmpeg assembly.
   if (wantsVideo) {
-    // Chhota clip + direct API provider (Agnes/NVIDIA/LTX) → seedha usi API se video.
-    const videoProvider = String(settings.videoProvider || 'auto');
+    const mode = detectVideoMode(text) || String(settings.videoCreationMode || 'images');
+    const videoProvider = resolveVideoProviderForMode(text, mode);
+    // Chhota clip + direct API provider → seedha usi API se video (poor story pipeline nahi).
     const directProvider = ['agnes', 'nvidia', 'ltx'].includes(videoProvider);
-    if (directProvider && wantsDirectClip(text)) {
+    if (mode !== 'ai' && directProvider && wantsDirectClip(text)) {
       await generateVideo(chat, text);
       return;
     }
-    await startVideoJob(chat, text || 'A cinematic video', audio);
+    if (mode === 'edit') {
+      toast('Video Editing mode — Studio khul gaya, wahan timeline se edit karein.');
+      openStudio();
+    }
+    await startVideoJob(chat, text || 'A cinematic video', audio, mode, videoProvider);
     return;
   }
 
@@ -2183,7 +2275,8 @@ async function handleUserTurn(chat, text, audio) {
   }
 
   if (settings.modes.video) {
-    await startVideoJob(chat, text || 'A cinematic music video from the uploaded song', audio);
+    const mode = detectVideoMode(text) || String(settings.videoCreationMode || 'images');
+    await startVideoJob(chat, text || 'A cinematic music video from the uploaded song', audio, mode);
     // Video mode one-shot hai — agla prompt chat maange to dobara video na ban jaye.
     settings.modes.video = false;
     saveSettings();
@@ -2207,6 +2300,33 @@ async function drainQueuedTurns() {
   touch(chat);
   renderMessages();
   await handleUserTurn(chat, next.text, next.audio);
+}
+
+// Chat text se mode: "ai video" = real clip per scene, "image mode" = images se video.
+function detectVideoMode(text) {
+  const value = String(text || '').toLowerCase();
+  if (/\b(ai video|ai clip|ai se video|ai se banao|gemini|veo|grok|xai|real ai|ai generated|ai motion|ltx movie)\b/.test(value)) return 'ai';
+  if (/\b(video editing|video edit|edit.*video|timeline|trim karo|cut karo)\b/.test(value)) return 'edit';
+  if (/\b(image mode|images se|image se|photos se|photo se|img se|images se video)\b/.test(value)) return 'images';
+  return '';
+}
+
+function resolveVideoProviderForMode(text, mode) {
+  const value = String(text || '').toLowerCase();
+  if (mode !== 'ai') return String(settings.videoProvider || 'auto');
+  if (/\b(grok|xai)\b/.test(value)) return 'grok';
+  if (/\b(gemini|veo|google ai)\b/.test(value)) return 'gemini';
+  const picked = String(settings.videoProvider || 'auto');
+  return picked === 'auto' ? 'ltx' : picked;
+}
+
+function resolveVideoModelForMode(mode, provider) {
+  if (mode !== 'ai') return settings.mediaModels.video;
+  if (provider === 'gemini') return 'veo-3.1-generate-preview';
+  if (provider === 'grok') return 'grok-imagine-video-1.5';
+  // AI Video mode me scene ki image se motion — character same rehta hai.
+  if (provider === 'ltx' && settings.mediaModels.video === 'ltx') return 'ltx-image';
+  return settings.mediaModels.video;
 }
 
 function wantsVideoRequest(text) {
@@ -4632,6 +4752,9 @@ function studioPayload() {
   const voiceText = { male: 'male', female: 'female', child: 'child', auto: '' }[voice] || '';
   const voiceAsset = studioState.assets.find((asset) => asset.role === 'voice');
   if (voiceAsset) els.studioNarration.checked = true;
+  const studioMode = ['images', 'ai', 'edit'].includes(String(els.studioVideoMode?.value || ''))
+    ? String(els.studioVideoMode.value) : 'images';
+  const aiProvider = String(els.studioVideoModeProvider?.value || studioVideoProvider() || 'ltx');
   return {
     prompt: prompt || `Create a professional ${category} video from the uploaded media with cinematic editing.`,
     chatId: activeChat()?.id,
@@ -4657,18 +4780,15 @@ function studioPayload() {
     bpm: Number(els.studioBpm.value) || 0,
     narration: els.studioNarration.checked,
     voice: voiceText,
-    useAiVideo: false,
-    // 'images' = images se video | 'ai' = har scene ka apna AI clip.
-    // Agnes/NVIDIA jaise direct API providers hamesha AI clip mode me chalte hain.
-    videoMode: (els.studioVideoMode?.value === 'ai'
-      || ['agnes', 'nvidia'].includes(String(els.studioVideoModeProvider?.value || studioVideoProvider())))
-      ? 'ai' : 'images',
-    videoProvider: els.studioVideoMode?.value === 'ai'
-      ? (els.studioVideoModeProvider?.value || studioVideoProvider())
-      : studioVideoProvider(),
+    // Image mode = uploaded images se poori video | AI Video = har scene ka real AI clip.
+    useAiVideo: studioMode === 'ai',
+    videoMode: studioMode === 'ai' ? 'ai' : 'images',
+    videoProvider: studioMode === 'ai' ? aiProvider : studioVideoProvider(),
     imageProvider: studioImageProvider(),
     imageModel: settings.mediaModels.image,
-    videoModel: settings.mediaModels.video,
+    videoModel: studioMode === 'ai'
+      ? resolveVideoModelForMode('ai', aiProvider)
+      : settings.mediaModels.video,
   };
 }
 
@@ -5456,13 +5576,53 @@ function upsertJobMessage(chat, job) {
   renderSidebar();
 }
 
+function jobCardSignature(job) {
+  const scenes = Array.isArray(job.scenes)
+    ? job.scenes.map((scene) => `${scene.index || 0}:${scene.status || ''}:${scene.image || ''}:${scene.video || ''}`).join('|')
+    : '';
+  return [
+    job.status || '',
+    Math.round(Number(job.progress) || 0),
+    job.step || '',
+    job.error || '',
+    job.output || '',
+    job.outputUrl || '',
+    job.sceneCount || 0,
+    scenes,
+  ].join('::');
+}
+
 function patchJobCard(job) {
   const found = findJobMessage(job.id);
   if (!found || found.chat.id !== activeId) return;
   const index = found.chat.messages.indexOf(found.message);
   const node = els.messages.querySelector(`.msg.ai[data-index="${index}"] .job-card`);
   if (!node) return;
-  node.replaceWith(jobCard(found.message));
+  const signature = jobCardSignature(job);
+  // 3-second poll me same data aata hai — card bilkul mat badlo, warna video reset hota hai.
+  if (node.dataset.signature === signature) return;
+  const fresh = jobCard(found.message);
+  fresh.dataset.signature = signature;
+  // Agar done card kabhi update hua to bhi play position/volume wahi rahe.
+  const videoStates = captureChatVideosFrom(node);
+  node.replaceWith(fresh);
+  restoreChatVideos(videoStates);
+}
+
+function captureChatVideosFrom(oldNode) {
+  const states = new Map();
+  for (const video of oldNode.querySelectorAll('video[data-job-id]')) {
+    const id = String(video.dataset.jobId || '');
+    if (!id || states.has(id)) continue;
+    states.set(id, {
+      src: video.currentSrc || video.src || '',
+      time: Number(video.currentTime) || 0,
+      paused: video.paused,
+      muted: video.muted,
+      volume: Number.isFinite(video.volume) ? video.volume : 1,
+    });
+  }
+  return states;
 }
 
 function applyJobUpdate(job) {
@@ -5665,7 +5825,7 @@ async function uploadAudioBlob(blob, name) {
   return data.path;
 }
 
-async function startVideoJob(chat, prompt, audioAttachment) {
+async function startVideoJob(chat, prompt, audioAttachment, forcedMode = '', forcedProvider = '') {
   let audioPath = null;
   if (audioAttachment?.blob) {
     toast('MP3 upload ho raha hai…');
@@ -5678,7 +5838,11 @@ async function startVideoJob(chat, prompt, audioAttachment) {
 
   if (!audioPath && settings.songPath) audioPath = settings.songPath;
   const type = inferVideoType(prompt, Boolean(audioPath));
-  const videoProvider = settings.videoProvider || DEFAULT_SETTINGS.videoProvider;
+  const mode = ['images', 'ai', 'edit'].includes(String(forcedMode || ''))
+    ? String(forcedMode)
+    : (detectVideoMode(prompt) || String(settings.videoCreationMode || 'images'));
+  const videoProvider = forcedProvider || resolveVideoProviderForMode(prompt, mode);
+  const videoModel = resolveVideoModelForMode(mode, videoProvider);
   let requestedScenes = settings.videoSceneCount === 'auto' ? 0 : (Number(settings.videoSceneCount) || 0);
   // Song upload ya 3+ min story me purana chhota scene count (6/8) kabhi na bhejein.
   if (requestedScenes > 0 && requestedScenes < 20 && (audioPath || (Number(settings.videoLengthSeconds) || 60) >= 180)) {
@@ -5703,13 +5867,13 @@ async function startVideoJob(chat, prompt, audioAttachment) {
     lyrics: settings.lyrics || '',
     narration: settings.narration !== false,
     voice: settings.voice || 'Microsoft Hazel Desktop',
-    useAiVideo: videoProvider === 'auto' || videoProvider === 'ltx' || videoProvider === 'agnes' || videoProvider === 'nvidia',
-    // Agnes/NVIDIA jaise direct API providers ke liye har scene ka apna AI clip.
-    videoMode: (videoProvider === 'agnes' || videoProvider === 'nvidia') ? 'ai' : 'images',
+    // Image mode = images se poori video | AI Video mode = har scene ka real AI clip.
+    useAiVideo: mode === 'ai',
+    videoMode: mode === 'ai' ? 'ai' : 'images',
     imageProvider: settings.imageProvider || DEFAULT_SETTINGS.imageProvider,
     videoProvider,
     imageModel: settings.mediaModels.image,
-    videoModel: settings.mediaModels.video,
+    videoModel,
   };
 
   const response = await fetch('/api/media-jobs', {
@@ -5777,6 +5941,7 @@ async function syncMediaCredentials() {
         cloudflareToken: String(creds.cloudflareToken || ''),
         hfToken: String(creds.hfToken || ''),
         geminiToken: String(creds.geminiToken || ''),
+        grokKey: String(creds.grokKey || ''),
         agnesKey: String(creds.agnesKey || ''),
         nvidiaToken: String(creds.nvidiaToken || ''),
       }),
@@ -5785,6 +5950,8 @@ async function syncMediaCredentials() {
     if (data.mediaProviders) {
       serverConfig.mediaProviders = data.mediaProviders;
     }
+    // Key aate hi 🔒 status turant hata do (dropdown refresh).
+    await loadMediaModels();
     return data;
   } catch {
     return null;
@@ -5836,7 +6003,10 @@ function applyModelProvider(kind, id) {
 
 async function loadMediaModels() {
   try {
-    const response = await fetch('/api/media-models', { signal: AbortSignal.timeout(15000) });
+    const response = await fetch('/api/media-models', {
+      headers: apiHeaders(),
+      signal: AbortSignal.timeout(15000),
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     mediaCatalog = {
@@ -6538,10 +6708,12 @@ function openSettings() {
   els.imageProviderSelect.value = settings.imageProvider || DEFAULT_SETTINGS.imageProvider;
   els.imageRatioSelect.value = settings.imageRatio || DEFAULT_SETTINGS.imageRatio;
   els.videoProviderSelect.value = settings.videoProvider || DEFAULT_SETTINGS.videoProvider;
+  if (els.videoModeSelect) els.videoModeSelect.value = settings.videoCreationMode || 'images';
   els.cfAccountInput.value = settings.mediaCredentials?.cloudflareAccount || '';
   els.cfTokenInput.value = settings.mediaCredentials?.cloudflareToken || '';
   els.hfTokenInput.value = settings.mediaCredentials?.hfToken || '';
   if (els.geminiTokenInput) els.geminiTokenInput.value = settings.mediaCredentials?.geminiToken || '';
+  if (els.grokKeyInput) els.grokKeyInput.value = settings.mediaCredentials?.grokKey || '';
   if (els.agnesKeyInput) els.agnesKeyInput.value = settings.mediaCredentials?.agnesKey || '';
   if (els.nvidiaTokenInput) els.nvidiaTokenInput.value = settings.mediaCredentials?.nvidiaToken || '';
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
@@ -6702,6 +6874,8 @@ function apiHeaders() {
     // Agnes / NVIDIA keys browser se server ko har request me jaati hain.
     'x-agnes-key': String(creds.agnesKey || ''),
     'x-nvidia-key': String(creds.nvidiaToken || ''),
+    'x-gemini-key': String(creds.geminiToken || ''),
+    'x-grok-key': String(creds.grokKey || ''),
   };
 }
 
@@ -7601,11 +7775,18 @@ els.videoProviderSelect.addEventListener('change', () => {
   toast(`Video provider: ${els.videoProviderSelect.selectedOptions[0]?.textContent || settings.videoProvider}`);
 });
 
+els.videoModeSelect?.addEventListener('change', () => {
+  settings.videoCreationMode = els.videoModeSelect.value || 'images';
+  saveSettings();
+  toast(`Video mode: ${els.videoModeSelect.selectedOptions[0]?.textContent || settings.videoCreationMode}`);
+});
+
 for (const [input, field] of [
   [els.cfAccountInput, 'cloudflareAccount'],
   [els.cfTokenInput, 'cloudflareToken'],
   [els.hfTokenInput, 'hfToken'],
   [els.geminiTokenInput, 'geminiToken'],
+  [els.grokKeyInput, 'grokKey'],
   [els.agnesKeyInput, 'agnesKey'],
   [els.nvidiaTokenInput, 'nvidiaToken'],
 ]) {
@@ -7743,11 +7924,13 @@ els.saveSettings.addEventListener('click', async () => {
   settings.imageProvider = els.imageProviderSelect.value || DEFAULT_SETTINGS.imageProvider;
   settings.imageRatio = els.imageRatioSelect.value || DEFAULT_SETTINGS.imageRatio;
   settings.videoProvider = els.videoProviderSelect.value || DEFAULT_SETTINGS.videoProvider;
+  settings.videoCreationMode = els.videoModeSelect?.value || settings.videoCreationMode || 'images';
   settings.mediaCredentials = {
     cloudflareAccount: els.cfAccountInput.value.trim(),
     cloudflareToken: els.cfTokenInput.value.trim(),
     hfToken: els.hfTokenInput.value.trim(),
     geminiToken: els.geminiTokenInput?.value.trim() || '',
+    grokKey: els.grokKeyInput?.value.trim() || '',
     agnesKey: els.agnesKeyInput?.value.trim() || '',
     nvidiaToken: els.nvidiaTokenInput?.value.trim() || '',
   };
