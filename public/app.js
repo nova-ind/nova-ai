@@ -33,6 +33,12 @@ const studioState = {
   playStartOffset: 0,
   songGenre: 'auto',
   regionFeel: 'auto',
+  motionFx: new Set(['auto_cinematic']),
+  textOverlays: [],
+  activeTextStyle: '3d_gold_royal',
+  fxCategory: 'All',
+  transitionCategory: 'All',
+  motionCategory: 'All',
   timelineHistory: { past: [], future: [] },
 };
 
@@ -230,6 +236,31 @@ const els = {
   studioExportResolution: $('studioExportResolution'),
   studioExportQuality: $('studioExportQuality'),
   studioExportState: $('studioExportState'),
+  studioExportMenuBtn: $('studioExportMenuBtn'),
+  studioExportMenu: $('studioExportMenu'),
+  studioProjectMenuBtn: $('studioProjectMenuBtn'),
+  studioProjectMenu: $('studioProjectMenu'),
+  studioUniversalSearch: $('studioUniversalSearch'),
+  studioAiSearchBtn: $('studioAiSearchBtn'),
+  studioSearchClearBtn: $('studioSearchClearBtn'),
+  studioSearchResults: $('studioSearchResults'),
+  studioFxCats: $('studioFxCats'),
+  studioTransitionCats: $('studioTransitionCats'),
+  studioMotionCats: $('studioMotionCats'),
+  studioMotionFx: $('studioMotionFx'),
+  studioMotionCount: $('studioMotionCount'),
+  studioAudioFxCount: $('studioAudioFxCount'),
+  studioTextInput: $('studioTextInput'),
+  studioTextPosition: $('studioTextPosition'),
+  studioTextScale: $('studioTextScale'),
+  studioTextStart: $('studioTextStart'),
+  studioTextDuration: $('studioTextDuration'),
+  studioTextStylesGrid: $('studioTextStylesGrid'),
+  studioAddTextBtn: $('studioAddTextBtn'),
+  studioTextList: $('studioTextList'),
+  studioTextCount: $('studioTextCount'),
+  studioFxOverlayLayer: $('studioFxOverlayLayer'),
+  studioTextOverlayLayer: $('studioTextOverlayLayer'),
   studioLayoutBtn: $('studioLayoutBtn'),
   studioLayoutMenu: $('studioLayoutMenu'),
   studioTogglePanel: $('studioTogglePanel'),
@@ -3708,11 +3739,101 @@ function syncStudioPreviewFrame(currentTime) {
       }
     }
     syncStudioDraftOverlay(activeLabel);
+    syncStudioLiveEffectsPreview(clampedTime);
   } else {
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = false;
     if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
     if (els.studioPreview) els.studioPreview.style.display = 'none';
     syncStudioDraftOverlay('');
+    syncStudioLiveEffectsPreview(clampedTime);
+  }
+}
+
+function build3DCssTextShadow(preset) {
+  const depth = Math.min(6, Math.max(1, Number(preset?.depth) || 4));
+  const shadowCol = preset?.shadow || '#000000';
+  const borderCol = preset?.border && preset.border !== 'none' ? preset.border : '#000000';
+  const parts = [];
+  for (let i = 1; i <= depth; i += 1) {
+    parts.push(`${i * 1.4}px ${i * 1.4}px 0 ${shadowCol}`);
+  }
+  parts.push(`0 0 12px ${shadowCol}`, `-1px -1px 0 ${borderCol}`, `1px -1px 0 ${borderCol}`, `-1px 1px 0 ${borderCol}`, `1px 1px 0 ${borderCol}`);
+  return parts.join(', ');
+}
+
+function syncStudioLiveEffectsPreview(currentTime = 0) {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const job = currentStudioJob();
+  const fxIds = new Set(studioState.fx.size ? [...studioState.fx] : (Array.isArray(job?.fx) ? job.fx : []));
+  const fxList = Array.isArray(catalog.fxCatalog) ? catalog.fxCatalog : [];
+
+  // 1. Live CSS filter grades on video/image preview element
+  const cssParts = [];
+  for (const id of fxIds) {
+    const cfg = fxList.find((item) => item.id === id);
+    if (cfg?.css) cssParts.push(cfg.css);
+  }
+  const cssFilter = cssParts.slice(0, 4).join(' ');
+  if (els.studioPreviewImg) els.studioPreviewImg.style.filter = cssFilter;
+  if (els.studioPreview && els.studioPreview.dataset?.mode !== 'final') {
+    els.studioPreview.style.filter = cssFilter;
+  }
+
+  // 2. Live animated PNG particle / weather / sunray / fire sprite overlays
+  if (els.studioFxOverlayLayer) {
+    const spriteItems = fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 4);
+    const key = spriteItems.map((i) => i.id).join(',');
+    if (els.studioFxOverlayLayer.dataset.key !== key) {
+      els.studioFxOverlayLayer.dataset.key = key;
+      els.studioFxOverlayLayer.replaceChildren();
+      for (const item of spriteItems) {
+        const tile = document.createElement('div');
+        tile.className = 'studio-fx-sprite-tile';
+        tile.style.backgroundImage = `url(/api/video-studio/fx-sprite?id=${encodeURIComponent(item.id)})`;
+        tile.style.opacity = String(Math.max(0.25, Math.min(0.95, Number(item.alpha) || 0.78)));
+        const vy = Number(item.speed?.[1]) || 0;
+        if (vy < -5) tile.style.animationName = 'studioSpriteRise';
+        else if (Math.abs(vy) < 4) tile.style.animationDuration = '22s';
+        els.studioFxOverlayLayer.append(tile);
+      }
+    }
+  }
+
+  // 3. Live 3D Colorful Text overlays active at currentTime
+  if (els.studioTextOverlayLayer) {
+    const overlays = studioState.textOverlays.length
+      ? studioState.textOverlays
+      : (Array.isArray(job?.textOverlays) ? job.textOverlays : []);
+    const active = overlays.filter((o) => {
+      if (!o?.text) return false;
+      const st = Math.max(0, Number(o.start) || 0);
+      const end = st + Math.max(0.4, Number(o.duration) || 4);
+      return currentTime >= st && currentTime <= end;
+    });
+    const textKey = active.map((o) => `${o.id}:${o.text}:${o.style}:${o.position}:${o.scale}`).join('|');
+    if (els.studioTextOverlayLayer.dataset.key !== textKey) {
+      els.studioTextOverlayLayer.dataset.key = textKey;
+      els.studioTextOverlayLayer.replaceChildren();
+      const styles = catalog.textStyles || studioFallbackCatalog().textStyles || [];
+      for (const item of active) {
+        const preset = styles.find((s) => s.id === item.style) || styles[0];
+        const node = document.createElement('div');
+        node.className = 'studio-live-3d-text';
+        node.textContent = item.text;
+        const pos = String(item.position || 'center').toLowerCase();
+        if (pos === 'top') node.style.top = '10%';
+        else if (pos === 'bottom') node.style.bottom = '14%';
+        else if (pos === 'lower-third') { node.style.bottom = '16%'; node.style.left = '6%'; node.style.transform = 'none'; node.style.textAlign = 'left'; }
+        else if (pos === 'corner-badge') { node.style.top = '7%'; node.style.left = '5%'; node.style.transform = 'none'; }
+        else { node.style.top = '50%'; node.style.transform = 'translate(-50%, -50%)'; }
+        const fontSize = Math.round(28 * (Number(preset?.fontScale) || 1) * (Number(item.scale) || 1));
+        node.style.fontSize = `${fontSize}px`;
+        node.style.color = preset?.color || '#ffd700';
+        node.style.textShadow = build3DCssTextShadow(preset);
+        if (preset?.bg && preset.bg !== 'none') node.style.background = preset.bg;
+        els.studioTextOverlayLayer.append(node);
+      }
+    }
   }
 }
 
@@ -4478,6 +4599,27 @@ function fillStudioSelect(select, values, selected) {
   }
 }
 
+function renderStudioCatPills(container, categories, activeCat, onPick) {
+  if (!container) return;
+  container.replaceChildren();
+  for (const cat of categories) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = `studio-cat-pill${cat === activeCat ? ' on' : ''}`;
+    pill.textContent = cat;
+    pill.addEventListener('click', () => onPick(cat));
+    container.append(pill);
+  }
+}
+
+async function syncActiveJobEffectsPatch(patch) {
+  const job = currentStudioJob();
+  if (!job?.id || job.status === 'rendering') return;
+  try {
+    await patchStudioJob(job.id, patch);
+  } catch { /* ignore offline patch error */ }
+}
+
 function studioChips(container, values, selectedSet, group) {
   if (!container) return;
   container.replaceChildren();
@@ -4493,8 +4635,22 @@ function studioChips(container, values, selectedSet, group) {
       if (selectedSet.has(id)) selectedSet.delete(id);
       else selectedSet.add(id);
       chip.classList.toggle('on', selectedSet.has(id));
-      if (group === 'fx') els.studioFxCount.textContent = `${selectedSet.size} selected`;
-      if (group === 'transitions') els.studioTransitionCount.textContent = `${selectedSet.size} selected`;
+      if (group === 'fx') {
+        if (els.studioFxCount) els.studioFxCount.textContent = `${selectedSet.size} selected`;
+        syncStudioLiveEffectsPreview(studioPlayheadTime());
+        syncActiveJobEffectsPatch({ fx: [...selectedSet] });
+      } else if (group === 'transitions') {
+        if (els.studioTransitionCount) els.studioTransitionCount.textContent = `${selectedSet.size} selected`;
+        syncActiveJobEffectsPatch({ transitions: [...selectedSet] });
+      } else if (group === 'motionFx') {
+        if (els.studioMotionCount) els.studioMotionCount.textContent = `${selectedSet.size} selected`;
+        syncActiveJobEffectsPatch({ motionFx: [...selectedSet] });
+      } else if (group === 'audioFx') {
+        if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${selectedSet.size} active`;
+        syncActiveJobEffectsPatch({ audioFx: [...selectedSet] });
+      } else if (group === 'visualizers') {
+        syncActiveJobEffectsPatch({ visualizers: [...selectedSet] });
+      }
     });
     container.append(chip);
   }
@@ -4530,6 +4686,159 @@ function renderStudioPresets(presets) {
   }
 }
 
+function renderStudioFxGrid() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const list = Array.isArray(catalog.fxCatalog) && catalog.fxCatalog.length
+    ? catalog.fxCatalog
+    : (catalog.fx || []).map((id) => ({ id, label: id, cat: 'All' }));
+  const cats = ['All', ...new Set(list.map((item) => item.cat).filter(Boolean))];
+  if (!cats.includes(studioState.fxCategory)) studioState.fxCategory = 'All';
+  renderStudioCatPills(els.studioFxCats, cats, studioState.fxCategory, (cat) => {
+    studioState.fxCategory = cat;
+    renderStudioFxGrid();
+  });
+  const filtered = studioState.fxCategory === 'All'
+    ? list
+    : list.filter((item) => item.cat === studioState.fxCategory);
+  studioChips(els.studioFx, filtered, studioState.fx, 'fx');
+  if (els.studioFxCount) els.studioFxCount.textContent = `${studioState.fx.size} selected`;
+}
+
+function transitionCategoryOf(name) {
+  const s = String(name || '').toLowerCase();
+  if (/fade|dissolve|flash|dream|burn|ripple/.test(s)) return 'Fade & Glow';
+  if (/wipe|slide|smooth|push|kinetic|cover|reveal|petal/.test(s)) return 'Wipe & Slide';
+  if (/zoom|spin|radial|distance|prism|squeeze|pulse/.test(s)) return 'Zoom & Spin';
+  if (/glitch|slice|pixel|vhs|thunder|shutter/.test(s)) return 'Glitch & Snap';
+  if (/circle|iris|curtain|horz|vert|diag|wind|blinds/.test(s)) return 'Iris & Wind';
+  return 'Other';
+}
+
+function renderStudioTransitionsGrid() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const list = catalog.transitions || [];
+  const cats = ['All', 'Fade & Glow', 'Wipe & Slide', 'Zoom & Spin', 'Glitch & Snap', 'Iris & Wind'];
+  renderStudioCatPills(els.studioTransitionCats, cats, studioState.transitionCategory, (cat) => {
+    studioState.transitionCategory = cat;
+    renderStudioTransitionsGrid();
+  });
+  const filtered = studioState.transitionCategory === 'All'
+    ? list
+    : list.filter((name) => transitionCategoryOf(name) === studioState.transitionCategory);
+  studioChips(els.studioTransitions, filtered, studioState.transitions, 'transitions');
+  if (els.studioTransitionCount) els.studioTransitionCount.textContent = `${studioState.transitions.size} selected`;
+}
+
+function renderStudioMotionGrid() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const list = Array.isArray(catalog.motions) ? catalog.motions : [];
+  const cats = ['All', ...new Set(list.map((m) => m.cat).filter(Boolean))];
+  if (!cats.includes(studioState.motionCategory)) studioState.motionCategory = 'All';
+  renderStudioCatPills(els.studioMotionCats, cats, studioState.motionCategory, (cat) => {
+    studioState.motionCategory = cat;
+    renderStudioMotionGrid();
+  });
+  const filtered = studioState.motionCategory === 'All'
+    ? list
+    : list.filter((item) => item.cat === studioState.motionCategory);
+  studioChips(els.studioMotionFx, filtered, studioState.motionFx, 'motionFx');
+  if (els.studioMotionCount) els.studioMotionCount.textContent = `${studioState.motionFx.size} selected`;
+}
+
+function renderStudioTextStudio() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const styles = catalog.textStyles || [];
+  if (els.studioTextStylesGrid) {
+    els.studioTextStylesGrid.replaceChildren();
+    for (const st of styles) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `studio-text-style-btn${studioState.activeTextStyle === st.id ? ' on' : ''}`;
+      btn.textContent = st.label;
+      btn.style.color = st.color;
+      btn.style.textShadow = build3DCssTextShadow(st);
+      btn.addEventListener('click', () => {
+        studioState.activeTextStyle = st.id;
+        renderStudioTextStudio();
+      });
+      els.studioTextStylesGrid.append(btn);
+    }
+  }
+  const job = currentStudioJob();
+  const list = studioState.textOverlays.length
+    ? studioState.textOverlays
+    : (Array.isArray(job?.textOverlays) ? job.textOverlays : []);
+  if (els.studioTextCount) els.studioTextCount.textContent = `${list.length} layers`;
+  if (els.studioTextList) {
+    els.studioTextList.replaceChildren();
+    list.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'studio-media-item';
+      const badge = document.createElement('div');
+      badge.className = 'studio-web-asset-thumb-audio';
+      badge.textContent = '3D';
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = item.text;
+      const sub = document.createElement('span');
+      sub.className = 'sub';
+      sub.textContent = `${formatStudioClock(item.start)} · ${item.duration}s · ${item.position}`;
+      meta.append(name, sub);
+      meta.style.cursor = 'pointer';
+      meta.addEventListener('click', () => studioSeekTo(item.start || 0));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'asset-del';
+      del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19" /></svg>';
+      del.addEventListener('click', () => {
+        const next = list.filter((_, i) => i !== idx);
+        studioState.textOverlays = next;
+        syncActiveJobEffectsPatch({ textOverlays: next });
+        renderStudioTextStudio();
+        syncStudioLiveEffectsPreview(studioPlayheadTime());
+      });
+      row.append(badge, meta, del);
+      els.studioTextList.append(row);
+    });
+  }
+}
+
+function addStudio3DTextLayer() {
+  const text = String(els.studioTextInput?.value || '').trim();
+  if (!text) {
+    toast('3D Title / Lyrics text likho pehle');
+    els.studioTextInput?.focus();
+    return;
+  }
+  const start = Number(els.studioTextStart?.value);
+  const startSec = Number.isFinite(start) && start >= 0 ? start : Math.round(studioPlayheadTime() * 10) / 10;
+  const duration = Math.max(0.5, Number(els.studioTextDuration?.value) || 4);
+  const position = String(els.studioTextPosition?.value || 'center');
+  const scale = Number(els.studioTextScale?.value) || 1;
+  const job = currentStudioJob();
+  const baseList = studioState.textOverlays.length
+    ? [...studioState.textOverlays]
+    : [...(Array.isArray(job?.textOverlays) ? job.textOverlays : [])];
+  baseList.push({
+    id: `txt_${Date.now().toString(36)}`,
+    text,
+    style: studioState.activeTextStyle || '3d_gold_royal',
+    position,
+    start: startSec,
+    duration,
+    scale,
+    anim: 'pop-3d',
+  });
+  studioState.textOverlays = baseList;
+  syncActiveJobEffectsPatch({ textOverlays: baseList });
+  renderStudioTextStudio();
+  studioSeekTo(startSec);
+  syncStudioLiveEffectsPreview(startSec);
+  toast(`✓ 3D Text "${text.slice(0, 20)}" timeline par add!`);
+}
+
 function renderStudioControls() {
   const fallback = studioFallbackCatalog();
   const catalog = studioState.catalog || fallback;
@@ -4545,16 +4854,18 @@ function renderStudioControls() {
   fillStudioSelect(els.studioPreset, catalog.presets || [], studioState.preset);
   renderStudioPresets(catalog.presets || []);
   fillStudioSelect(els.studioTransition, catalog.transitions, 'zoomin');
-  studioChips(els.studioFx, catalog.fx, studioState.fx, 'fx');
-  studioChips(els.studioTransitions, catalog.transitions, studioState.transitions, 'transitions');
+  renderStudioFxGrid();
+  renderStudioTransitionsGrid();
+  renderStudioMotionGrid();
+  renderStudioTextStudio();
   studioChips(els.studioVisualizers, catalog.visualizers, studioState.visualizers, 'visualizers');
-  studioChips(els.studioAudioFx, ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
-  els.studioFxCount.textContent = `${studioState.fx.size} selected`;
-  els.studioTransitionCount.textContent = `${studioState.transitions.size} selected`;
+  studioChips(els.studioAudioFx, catalog.audioFx || ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
+  if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${studioState.audioFx.size} active`;
   if (els.studioTransition.value && !studioState.transitions.has(els.studioTransition.value)) {
     els.studioTransition.value = [...studioState.transitions][0] || catalog.transitions[0];
   }
-  applyStudioPreset(studioState.preset);
+  if (!studioState.syncedJobId) applyStudioPreset(studioState.preset);
+  else syncStudioLiveEffectsPreview(studioPlayheadTime());
 }
 
 function applyStudioPreset(id) {
@@ -4569,11 +4880,202 @@ function applyStudioPreset(id) {
   for (const card of els.studioPresetGrid?.querySelectorAll('.preset-card') || []) {
     card.classList.toggle('on', card.dataset.preset === id);
   }
-  studioChips(els.studioFx, catalog.fx, studioState.fx, 'fx');
-  studioChips(els.studioTransitions, catalog.transitions, studioState.transitions, 'transitions');
+  renderStudioFxGrid();
+  renderStudioTransitionsGrid();
   studioChips(els.studioVisualizers, catalog.visualizers, studioState.visualizers, 'visualizers');
-  els.studioFxCount.textContent = `${studioState.fx.size} selected`;
-  els.studioTransitionCount.textContent = `${studioState.transitions.size} selected`;
+  syncStudioLiveEffectsPreview(studioPlayheadTime());
+}
+
+function runStudioLocalSearch(query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (els.studioSearchClearBtn) els.studioSearchClearBtn.hidden = !q;
+  if (!q) {
+    if (els.studioSearchResults) {
+      els.studioSearchResults.hidden = true;
+      els.studioSearchResults.replaceChildren();
+    }
+    return;
+  }
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const norm = q.replace(/\s+/g, '_');
+  const fxHits = (catalog.fxCatalog || []).filter((f) => f.label.toLowerCase().includes(q) || f.id.includes(norm) || f.cat.toLowerCase().includes(q)).slice(0, 8);
+  const trHits = (catalog.transitions || []).filter((t) => t.toLowerCase().includes(norm) || t.toLowerCase().includes(q)).slice(0, 6);
+  const motHits = (catalog.motions || []).filter((m) => m.label.toLowerCase().includes(q) || m.id.includes(norm)).slice(0, 6);
+  const audHits = (catalog.audioFx || []).filter((a) => (a.label || a).toLowerCase().includes(q) || (a.id || a).includes(norm)).slice(0, 5);
+  const txtHits = (catalog.textStyles || []).filter((t) => t.label.toLowerCase().includes(q) || t.id.includes(norm)).slice(0, 4);
+
+  const box = els.studioSearchResults;
+  if (!box) return;
+  box.replaceChildren();
+  box.hidden = false;
+
+  const appendChipGroup = (title, items, setRef, groupName, onAfter) => {
+    if (!items.length) return;
+    const hdr = document.createElement('div');
+    hdr.className = 'studio-search-section';
+    hdr.textContent = title;
+    const wrap = document.createElement('div');
+    wrap.className = 'studio-chips';
+    studioChips(wrap, items, setRef, groupName);
+    wrap.addEventListener('click', () => { if (onAfter) onAfter(); });
+    box.append(hdr, wrap);
+  };
+
+  appendChipGroup('Particles, Weather & Visual FX', fxHits, studioState.fx, 'fx', renderStudioFxGrid);
+  appendChipGroup('Transitions', trHits, studioState.transitions, 'transitions', renderStudioTransitionsGrid);
+  appendChipGroup('Motion FX', motHits, studioState.motionFx, 'motionFx', renderStudioMotionGrid);
+  appendChipGroup('Audio FX', audHits, studioState.audioFx, 'audioFx');
+  if (txtHits.length) {
+    const hdr = document.createElement('div');
+    hdr.className = 'studio-search-section';
+    hdr.textContent = '3D Colorful Text Styles';
+    const wrap = document.createElement('div');
+    wrap.className = 'studio-chips';
+    txtHits.forEach((st) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'studio-chip';
+      btn.textContent = st.label;
+      btn.addEventListener('click', () => {
+        studioState.activeTextStyle = st.id;
+        selectStudioPane('text');
+        renderStudioTextStudio();
+        els.studioTextInput?.focus();
+      });
+      wrap.append(btn);
+    });
+    box.append(hdr, wrap);
+  }
+  if (!fxHits.length && !trHits.length && !motHits.length && !audHits.length && !txtHits.length) {
+    const empty = document.createElement('p');
+    empty.className = 'help';
+    empty.textContent = `"${query}" local library me nahi mila — "AI Find" dabayein, internet se free download milega!`;
+    box.append(empty);
+  }
+}
+
+async function runStudioAiWebSearch() {
+  const q = String(els.studioUniversalSearch?.value || '').trim();
+  if (!q) {
+    toast('Search bar me kuch likhein — jaise gold dust, rain sound, sunset');
+    els.studioUniversalSearch?.focus();
+    return;
+  }
+  runStudioLocalSearch(q);
+  const box = els.studioSearchResults;
+  if (!box) return;
+  box.hidden = false;
+  const loader = document.createElement('div');
+  loader.className = 'studio-search-section';
+  loader.textContent = `🔍 AI "${q}" free web library me dhoondh raha hai…`;
+  box.append(loader);
+  if (els.studioAiSearchBtn) {
+    els.studioAiSearchBtn.disabled = true;
+    els.studioAiSearchBtn.textContent = 'Finding…';
+  }
+  try {
+    const res = await fetch('/api/video-studio/asset-search', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ query: q, kind: 'all' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    loader.remove();
+    const webList = Array.isArray(data.results) ? data.results : [];
+    const hdr = document.createElement('div');
+    hdr.className = 'studio-search-section';
+    hdr.textContent = `🌐 Free Cloud Assets (${webList.length} found) — Click Download & Use`;
+    box.append(hdr);
+    if (!webList.length) {
+      const hint = document.createElement('p');
+      hint.className = 'help';
+      hint.textContent = 'Web par match nahi mila — alag English keyword try karein (e.g. gold dust, rain, fire).';
+      box.append(hint);
+      return;
+    }
+    for (const item of webList) {
+      const card = document.createElement('div');
+      card.className = 'studio-web-asset-card';
+      if (item.kind === 'image' && item.previewUrl) {
+        const img = document.createElement('img');
+        img.src = item.previewUrl;
+        img.alt = item.title;
+        card.append(img);
+      } else {
+        const thumb = document.createElement('div');
+        thumb.className = 'studio-web-asset-thumb-audio';
+        thumb.textContent = item.kind === 'audio' ? '🎵' : item.kind === 'video' ? '🎬' : '🖼️';
+        card.append(thumb);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'studio-web-asset-meta';
+      const title = document.createElement('strong');
+      title.textContent = item.title;
+      const sub = document.createElement('small');
+      sub.textContent = `${item.kind.toUpperCase()} · ${item.source}`;
+      meta.append(title, sub);
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'mini-tool mini-tool--accent';
+      dlBtn.textContent = '⬇ Use';
+      dlBtn.addEventListener('click', () => downloadAndUseWebAsset(item, dlBtn));
+      card.append(meta, dlBtn);
+      box.append(card);
+    }
+  } catch (err) {
+    loader.textContent = err?.message || 'Web search fail';
+  } finally {
+    if (els.studioAiSearchBtn) {
+      els.studioAiSearchBtn.disabled = false;
+      els.studioAiSearchBtn.textContent = 'AI Find';
+    }
+  }
+}
+
+async function downloadAndUseWebAsset(item, btn) {
+  if (!item?.downloadUrl) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  try {
+    const res = await fetch('/api/video-studio/asset-download', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify(item),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.path) throw new Error(data.error || 'Download fail');
+    const asset = {
+      id: `web_${Date.now().toString(36)}`,
+      path: data.path,
+      name: data.name || item.title,
+      kind: data.kind || item.kind || 'image',
+      role: data.kind === 'audio' ? 'bgm' : 'scene',
+      duration: Number(data.duration) || (data.kind === 'audio' ? 15 : 5),
+      size: data.size || 0,
+    };
+    studioState.assets.push(asset);
+    renderStudioAssets();
+    renderStudioMusicList();
+    const job = currentStudioJob();
+    if (job?.id) {
+      const tracks = studioTrackList(job);
+      const targetTrack = tracks.find((t) => t.type === asset.kind) || tracks[0];
+      if (targetTrack) {
+        await studioTrackAction(job.id, 'add-clip', {
+          trackId: targetTrack.id,
+          kind: asset.kind,
+          label: asset.name,
+          path: asset.path,
+          start: Math.max(0, Math.round(studioPlayheadTime() * 10) / 10),
+          duration: Math.max(2, asset.duration || 5),
+        });
+      }
+    }
+    if (btn) btn.textContent = '✓ Added';
+    toast(`✓ "${asset.name}" fast download hokar Studio me add ho gaya!`);
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇ Use'; }
+    toast(err?.message || 'Download nahi hua');
+  }
 }
 
 function studioAssetKind(file) {
@@ -5831,6 +6333,8 @@ function studioPayload() {
     transitions: [...studioState.transitions],
     visualizers: [...studioState.visualizers],
     audioFx: [...studioState.audioFx],
+    motionFx: [...studioState.motionFx],
+    textOverlays: [...studioState.textOverlays],
     bpm: Number(els.studioBpm.value) || 0,
     narration: uploadedVoice ? false : els.studioNarration.checked,
     voice: voiceText,
@@ -5861,6 +6365,12 @@ async function renderStudioVideo() {
       jobId: reuse.id,
       audioPath: mainAudio?.path || null,
       bgmPath: extraBgm?.path || null,
+      fx: [...studioState.fx],
+      transitions: [...studioState.transitions],
+      visualizers: [...studioState.visualizers],
+      audioFx: [...studioState.audioFx],
+      motionFx: [...studioState.motionFx],
+      textOverlays: [...studioState.textOverlays],
     }
     : studioPayload();
   if (!payload) return;
@@ -6131,6 +6641,25 @@ function attachClipTrimHandlers(node, track, clip, job) {
   setupHandle(rightHandle, false);
 }
 
+function syncStudioEffectsFromJob(job) {
+  if (!job?.id) return;
+  studioState.syncedJobId = job.id;
+  if (Array.isArray(job.fx) && job.fx.length) studioState.fx = new Set(job.fx);
+  if (Array.isArray(job.transitions) && job.transitions.length) studioState.transitions = new Set(job.transitions);
+  if (Array.isArray(job.motionFx) && job.motionFx.length) studioState.motionFx = new Set(job.motionFx);
+  if (Array.isArray(job.audioFx)) studioState.audioFx = new Set(job.audioFx);
+  if (Array.isArray(job.visualizers) && job.visualizers.length) studioState.visualizers = new Set(job.visualizers);
+  studioState.textOverlays = Array.isArray(job.textOverlays) ? [...job.textOverlays] : [];
+  renderStudioFxGrid();
+  renderStudioTransitionsGrid();
+  renderStudioMotionGrid();
+  renderStudioTextStudio();
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  studioChips(els.studioAudioFx, catalog.audioFx || ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
+  if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${studioState.audioFx.size} active`;
+  syncStudioLiveEffectsPreview(studioPlayheadTime());
+}
+
 function renderStudioDashboard() {
   if (!els.studio || els.studio.hidden) return;
   const jobs = mediaJobs.filter((job) => job.studio || job.id === studioState.jobId);
@@ -6160,6 +6689,7 @@ function renderStudioDashboard() {
     return;
   }
   studioState.jobId = job.id;
+  if (studioState.syncedJobId !== job.id) syncStudioEffectsFromJob(job);
   renderStudioProjectSelect(jobs, job);
   syncStudioUndoButtons();
   const scenes = job.scenes || [];
@@ -9119,10 +9649,52 @@ els.studioTransition.addEventListener('change', () => {
   const value = els.studioTransition.value;
   if (value) {
     studioState.transitions = new Set([value, ...studioState.transitions]);
-    els.studioTransitionCount.textContent = `${studioState.transitions.size} selected`;
-    const catalog = studioState.catalog || studioFallbackCatalog();
-    studioChips(els.studioTransitions, catalog.transitions, studioState.transitions, 'transitions');
+    renderStudioTransitionsGrid();
+    syncActiveJobEffectsPatch({ transitions: [...studioState.transitions] });
   }
+});
+function syncStudioExportMenuButton() {
+  if (!els.studioExportMenuBtn) return;
+  const fmt = els.studioExportFormat?.value === 'mp3' ? 'MP3' : 'Video';
+  const res = String(els.studioExportResolution?.value || '720p').toUpperCase();
+  els.studioExportMenuBtn.textContent = fmt === 'MP3' ? 'MP3 ▾' : `${fmt} · ${res} ▾`;
+}
+els.studioExportMenuBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const next = !els.studioExportMenu.hidden;
+  if (els.studioProjectMenu) els.studioProjectMenu.hidden = true;
+  if (els.studioLayoutMenu) els.studioLayoutMenu.hidden = true;
+  els.studioExportMenu.hidden = next;
+});
+els.studioProjectMenuBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const next = !els.studioProjectMenu.hidden;
+  if (els.studioExportMenu) els.studioExportMenu.hidden = true;
+  if (els.studioLayoutMenu) els.studioLayoutMenu.hidden = true;
+  els.studioProjectMenu.hidden = next;
+});
+document.addEventListener('click', (e) => {
+  if (els.studioExportMenu && !els.studioExportMenu.hidden && !e.target.closest('#studioExportMenu, #studioExportMenuBtn')) {
+    els.studioExportMenu.hidden = true;
+  }
+  if (els.studioProjectMenu && !els.studioProjectMenu.hidden && !e.target.closest('#studioProjectMenu, #studioProjectMenuBtn')) {
+    els.studioProjectMenu.hidden = true;
+  }
+});
+els.studioExportFormat?.addEventListener('change', syncStudioExportMenuButton);
+els.studioExportResolution?.addEventListener('change', syncStudioExportMenuButton);
+els.studioAddTextBtn?.addEventListener('click', addStudio3DTextLayer);
+els.studioUniversalSearch?.addEventListener('input', () => runStudioLocalSearch(els.studioUniversalSearch.value));
+els.studioUniversalSearch?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    runStudioAiWebSearch();
+  }
+});
+els.studioAiSearchBtn?.addEventListener('click', runStudioAiWebSearch);
+els.studioSearchClearBtn?.addEventListener('click', () => {
+  if (els.studioUniversalSearch) els.studioUniversalSearch.value = '';
+  runStudioLocalSearch('');
 });
 els.studioRender.addEventListener('click', renderStudioVideo);
 els.studioResumeBtn.addEventListener('click', resumeStudioJob);
@@ -9139,6 +9711,8 @@ els.studioProjectSelect?.addEventListener('change', () => {
   if (!id || id === studioState.jobId) return;
   clearStudioEditingClip();
   studioState.jobId = id;
+  const targetJob = mediaJobs.find((j) => j.id === id);
+  if (targetJob) syncStudioEffectsFromJob(targetJob);
   renderStudioDashboard();
   syncStudioPreviewFrame(0);
 });

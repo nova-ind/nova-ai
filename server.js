@@ -10,6 +10,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './lib/store.js';
 import {
+  STUDIO_FX_CATALOG,
+  STUDIO_TRANSITIONS_CATALOG,
+  STUDIO_MOTIONS_CATALOG,
+  STUDIO_TEXT_STYLES,
+  STUDIO_AUDIO_FX_CATALOG,
+  resolveXfadeTransition,
+  buildMotionZoompanExpr,
+  buildExtendedAudioFxChain,
+  ensureFxSpriteAsset,
+  buildExtendedFxFilters,
+  resolveWindowsFontPath,
+  build3DTextOverlayFilters,
+  searchFreeWebAssets,
+  downloadSafeStudioAsset,
+} from './lib/studio-fx.js';
+import {
   buildGoogleAuthUrl,
   clearSessionCookie,
   clearStateCookie,
@@ -2612,8 +2628,12 @@ async function applyStudioTimelinePayload(job, payload = {}) {
       setAudioClip(relative, path.basename(absolute), duration || Number(job.durationSeconds) || 5, [job.bgmPath]);
     }
   }
+  for (const key of ['fx', 'transitions', 'visualizers', 'audioFx', 'motionFx']) {
+    if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+  }
+  if (Array.isArray(payload.textOverlays)) patch.textOverlays = payload.textOverlays.slice(0, 24);
   if (!Object.keys(patch).length) return false;
-  patch.trackList = tracks;
+  if (patch.audioPath || patch.bgmPath) patch.trackList = tracks;
   await updateMediaJob(job, patch);
   return true;
 }
@@ -4135,7 +4155,7 @@ async function createMediaJob(payload = {}) {
   const style = String(payload.style || inferMediaStyle(prompt, type)).slice(0, 60);
   const requestedVideoMode = String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images';
   const studio = payload.studio === true;
-  const limitFx = studio ? 24 : 8;
+  const limitFx = studio ? 50 : 12;
   const fx = (Array.isArray(payload.fx) ? payload.fx : String(payload.fx || '').split(','))
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
@@ -4147,11 +4167,27 @@ async function createMediaJob(payload = {}) {
   const visualizers = (Array.isArray(payload.visualizers) ? payload.visualizers : String(payload.visualizers || '').split(','))
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
-    .slice(0, 10);
+    .slice(0, 12);
   const audioFx = (Array.isArray(payload.audioFx) ? payload.audioFx : String(payload.audioFx || '').split(','))
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
-    .slice(0, 8);
+    .slice(0, 32);
+  const motionFx = (Array.isArray(payload.motionFx) ? payload.motionFx : String(payload.motionFx || '').split(','))
+    .map((item) => String(item).trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 40);
+  const textOverlays = Array.isArray(payload.textOverlays)
+    ? payload.textOverlays.slice(0, 24).map((t) => ({
+        id: String(t?.id || `txt_${Math.random().toString(36).slice(2, 7)}`).slice(0, 40),
+        text: String(t?.text || '').slice(0, 120),
+        style: String(t?.style || '3d_gold_royal').slice(0, 40),
+        position: String(t?.position || 'center').slice(0, 30),
+        start: Math.max(0, Number(t?.start) || 0),
+        duration: Math.max(0.4, Math.min(120, Number(t?.duration) || 4)),
+        scale: Math.max(0.5, Math.min(2.5, Number(t?.scale) || 1)),
+        anim: String(t?.anim || 'pop-3d').slice(0, 30),
+      })).filter((t) => t.text.trim())
+    : [];
   const sourceAssets = studio ? normalizeStudioAssets(payload.sourceAssets) : [];
   let bgmPath = null;
   let bgmAbs = null;
@@ -4236,6 +4272,8 @@ async function createMediaJob(payload = {}) {
     transitions: transitions.length ? transitions : inferTransitions(prompt),
     visualizers,
     audioFx,
+    motionFx: motionFx.length ? motionFx : ['auto_cinematic'],
+    textOverlays,
     studio,
     sourceAssets,
     bgmPath,
@@ -12971,23 +13009,9 @@ async function probeAudioMetadata(inputPath) {
 
 /* ---------------------------- video studio catalog --------------------------- */
 
-const VIDEO_STUDIO_TRANSITIONS = [
-  'fade', 'fadeblack', 'fadewhite', 'fadefast', 'fadeslow', 'fadegrays', 'dissolve',
-  'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'wipetl', 'wipetr', 'wipebl', 'wipebr',
-  'slideleft', 'slideright', 'slideup', 'slidedown', 'smoothleft', 'smoothright',
-  'smoothup', 'smoothdown', 'circleopen', 'circleclose', 'circlecrop', 'rectcrop',
-  'horzopen', 'horzclose', 'vertopen', 'vertclose', 'diagtl', 'diagtr', 'diagbl', 'diagbr',
-  'hlslice', 'hrslice', 'vuslice', 'vdslice', 'hlwind', 'hrwind', 'vuwind', 'vdwind',
-  'hblur', 'pixelize', 'distance', 'radial', 'squeezeh', 'squeezev', 'zoomin',
-  'coverleft', 'coverright', 'coverup', 'coverdown', 'revealleft', 'revealright',
-  'revealup', 'revealdown',
-];
+const VIDEO_STUDIO_TRANSITIONS = STUDIO_TRANSITIONS_CATALOG;
 
-const VIDEO_STUDIO_FX = [
-  'cinematic', 'vibrant', 'noir', 'vintage', 'glow', 'dreamy', 'neon', 'glitch',
-  'filmgrain', 'sharpen', 'softblur', 'mirror', 'chromatic', 'dramatic', 'matrix',
-  'sunset', 'cool', 'vhs', 'pixelate', 'shake', 'vignette', 'fade', 'fastcut', 'slowmo',
-];
+const VIDEO_STUDIO_FX = STUDIO_FX_CATALOG.map((item) => item.id);
 
 const VIDEO_STUDIO_VISUALIZERS = [
   { id: 'bounce', label: 'Beat bounce' },
@@ -13031,7 +13055,11 @@ const VIDEO_STUDIO_EXPORT_QUALITY = {
 function videoStudioCatalog() {
   return {
     fx: VIDEO_STUDIO_FX,
+    fxCatalog: STUDIO_FX_CATALOG,
     transitions: VIDEO_STUDIO_TRANSITIONS,
+    motions: STUDIO_MOTIONS_CATALOG,
+    textStyles: STUDIO_TEXT_STYLES,
+    audioFx: STUDIO_AUDIO_FX_CATALOG,
     visualizers: VIDEO_STUDIO_VISUALIZERS,
     presets: VIDEO_STUDIO_PRESETS,
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
@@ -13952,7 +13980,10 @@ function studioFxFilters(job, sceneIndex, startLabel) {
   }
   if (fx.has('slowmo')) apply('tblend=all_mode=average');
   if (fx.has('fastcut')) apply('select=not(mod(n\\,2)),setpts=N/FRAME_RATE/TB');
-  return { filters, current, count: sequence };
+  const extended = buildExtendedFxFilters(job, sceneIndex, current);
+  filters.push(...extended.filters);
+  current = extended.current;
+  return { filters, current, count: sequence + (extended.seq || 0) };
 }
 
 function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
@@ -14015,14 +14046,7 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
 }
 
 function studioAudioFx(fxList = []) {
-  const fx = new Set(fxList);
-  const chains = [];
-  if (fx.has('denoise')) chains.push('afftdn');
-  if (fx.has('echo') || fx.has('reverb')) chains.push('aecho=0.8:0.88:60:0.3');
-  if (fx.has('crusher')) chains.push('acrusher=0.5:8:0.6');
-  if (fx.has('crystalizer')) chains.push('crystalizer=2');
-  if (fx.has('compress') || fx.has('punch')) chains.push('acompressor=threshold=-18dB:ratio=3:attack=10:release=120');
-  return chains.length ? `${chains.join(',')},` : '';
+  return buildExtendedAudioFxChain(fxList);
 }
 
 async function assembleVideoWithFfmpeg(job, directory, options = {}) {
@@ -14080,6 +14104,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const bpm = Number(job.bpm) || Number(job.analysis?.bpm) || 120;
   const beatSeconds = studioBeatSeconds(bpm);
   const bounceFrames = Math.max(4, Math.round(fps * beatSeconds));
+  await mkdir(directory, { recursive: true });
   const output = path.join(directory, 'final.mp4');
 
   const args = [];
@@ -14164,21 +14189,28 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
   }
 
+  // Particle / Weather / Sunray PNG sprite overlays (real translucent RGBA sheets, max 4 simultaneous)
+  const spriteOverlays = [];
+  if (job.studio && !simple && !plain) {
+    const activeFxSet = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
+    const matchedSprites = STUDIO_FX_CATALOG.filter((item) => item.sprite && activeFxSet.has(item.id)).slice(0, 4);
+    for (const item of matchedSprites) {
+      try {
+        const spritePath = await ensureFxSpriteAsset(WORKSPACE, item.sprite, width, height);
+        const index = audioIndex++;
+        args.push('-loop', '1', '-framerate', String(fps), '-t', target.toFixed(3), '-i', spritePath);
+        spriteOverlays.push({ index, item });
+      } catch { /* skip broken sprite cleanly */ }
+    }
+  }
+
   const filters = [];
+  const motionList = Array.isArray(job.motionFx) && job.motionFx.length ? job.motionFx : ['auto_cinematic'];
+  const bounceOn = Boolean(job.studio && (job.visualizers || []).includes('bounce'));
   for (let index = 0; index < count; index += 1) {
     const frames = Math.max(2, Math.round(durations[index] * fps));
-    const motion = index % 4;
-    const zoomIn = `1+0.15*on/${frames}`;
-    const zoomOut = `max(1.0,1.15-0.15*on/${frames})`;
-    const baseZoom = motion === 1 || motion === 3 ? zoomOut : zoomIn;
-    const bounceZoom = `1.02+0.045*abs(sin(2*PI*on/${bounceFrames}))`;
-    const z = job.studio && (job.visualizers || []).includes('bounce') ? bounceZoom : baseZoom;
-    const centerX = 'iw/2-(iw/zoom/2)';
-    const centerY = 'ih/2-(ih/zoom/2)';
-    const x = motion === 2
-      ? `(iw-iw/zoom)*on/${frames}`
-      : (motion === 3 ? `(iw-iw/zoom)*(1-on/${frames})` : centerX);
-    const y = motion >= 2 ? '(ih-ih/zoom)/2' : centerY;
+    const motionId = motionList[index % motionList.length];
+    const { z, x, y } = buildMotionZoompanExpr(motionId, index, frames, bounceFrames, bounceOn);
     const label = `s${index}base`;
     const baseChain = `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
       + `crop=${width}:${height},setsar=1`;
@@ -14222,13 +14254,12 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   } else {
     for (let index = 1; index < count; index += 1) {
       const label = `x${index}`;
-      const name = transitionNames[(index - 1) % transitionNames.length];
-      // xfade ka offset accumulated stream ke ANDAR hona chahiye. Offset ko bilkul
-      // stream ke end par rakhne se (jaise 20s par 20s) FFmpeg sirf pehla input deta hai
-      // aur video 20s par kat jaati thi — isi wajah se har video adhoori banti thi.
-      const offset = Math.max(0, accumulated - transition);
+      const rawName = transitionNames[(index - 1) % transitionNames.length];
+      const resolved = resolveXfadeTransition(rawName, transition);
+      const xDur = Math.min(resolved.duration, Math.max(0.2, durations[index] * 0.45), Math.max(0.2, accumulated * 0.45));
+      const offset = Math.max(0, accumulated - xDur);
       filters.push(
-        `[${current}][${scenes[index].renderLabel}]xfade=transition=${name}:duration=${transition.toFixed(3)}`
+        `[${current}][${scenes[index].renderLabel}]xfade=transition=${resolved.xfade}:duration=${xDur.toFixed(3)}`
         + `:offset=${offset.toFixed(3)}[${label}]`,
       );
       current = label;
@@ -14263,6 +14294,48 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     );
     current = mergedLabel;
   });
+
+  // Composite animated particle / weather / sunray / fire / dust overlays seamlessly
+  spriteOverlays.forEach((sp, pos) => {
+    const { index: spIdx, item } = sp;
+    const speedY = Number(item.speed?.[1]) || 0;
+    const speedX = Number(item.speed?.[0]) || 0;
+    const alpha = Math.max(0.2, Math.min(0.95, Number(item.alpha) || 0.78));
+    const spBase = `sprb_${pos}`;
+    const spOut = `spro_${pos}`;
+    if (Math.abs(speedY) >= 4) {
+      const yExpr = speedY > 0
+        ? `${height}-mod(t*${Math.abs(speedY).toFixed(1)},${height})`
+        : `mod(t*${Math.abs(speedY).toFixed(1)},${height})`;
+      filters.push(
+        `[${spIdx}:v]scale=${width}:${height},format=rgba,colorchannelmixer=aa=${alpha.toFixed(2)},`
+        + `split[spA_${pos}][spB_${pos}];[spA_${pos}][spB_${pos}]vstack,`
+        + `crop=w=${width}:h=${height}:x=0:y='${yExpr}'[${spBase}]`,
+      );
+    } else if (Math.abs(speedX) >= 4) {
+      const xExpr = speedX > 0
+        ? `${width}-mod(t*${Math.abs(speedX).toFixed(1)},${width})`
+        : `mod(t*${Math.abs(speedX).toFixed(1)},${width})`;
+      filters.push(
+        `[${spIdx}:v]scale=${width}:${height},format=rgba,colorchannelmixer=aa=${alpha.toFixed(2)},`
+        + `split[spA_${pos}][spB_${pos}];[spA_${pos}][spB_${pos}]hstack,`
+        + `crop=w=${width}:h=${height}:x='${xExpr}':y=0[${spBase}]`,
+      );
+    } else {
+      filters.push(`[${spIdx}:v]scale=${width}:${height},format=rgba,colorchannelmixer=aa=${alpha.toFixed(2)}[${spBase}]`);
+    }
+    filters.push(`[${current}][${spBase}]overlay=x=0:y=0:shortest=1[${spOut}]`);
+    current = spOut;
+  });
+
+  // 3D Colorful Text & Title Overlays
+  if (job.studio && !simple && !plain && Array.isArray(job.textOverlays) && job.textOverlays.length) {
+    const fontPath = await resolveWindowsFontPath();
+    const txtRes = build3DTextOverlayFilters(job.textOverlays, current, width, height, fontPath);
+    filters.push(...txtRes.filters);
+    current = txtRes.current;
+  }
+
   const padToTarget = Math.max(0, target - accumulated + 0.5);
   filters.push(
     `[${current}]tpad=stop_mode=clone:stop_duration=${padToTarget.toFixed(3)},`
@@ -15404,6 +15477,62 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/asset-search') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON body.' });
+      }
+      try {
+        return sendJson(res, 200, await searchFreeWebAssets(payload.query || '', payload.kind || 'all'));
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Asset search fail.' });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/asset-download') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON body.' });
+      }
+      try {
+        const downloaded = await downloadSafeStudioAsset(WORKSPACE, payload);
+        let probe = {};
+        try {
+          probe = await analyzeStudioMedia(downloaded.absPath);
+        } catch { /* fallback if image */ }
+        return sendJson(res, 201, {
+          ...downloaded,
+          duration: Number(probe.duration) || 0,
+          width: Number(probe.width) || 0,
+          height: Number(probe.height) || 0,
+        });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Asset download fail.' });
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/video-studio/fx-sprite') {
+      const id = String(url.searchParams.get('id') || '').toLowerCase().trim();
+      const cfg = STUDIO_FX_CATALOG.find((item) => item.id === id && item.sprite);
+      if (!cfg) return sendJson(res, 404, { error: 'Sprite FX not found.' });
+      try {
+        const spritePath = await ensureFxSpriteAsset(WORKSPACE, cfg.sprite, 1280, 720);
+        const bytes = await readFile(spritePath);
+        res.writeHead(200, {
+          'content-type': 'image/png',
+          'content-length': bytes.length,
+          'cache-control': 'public, max-age=86400',
+        });
+        return res.end(bytes);
+      } catch (err) {
+        return sendJson(res, 500, { error: err.message || 'Sprite generate fail.' });
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/video-studio/project/export') {
       const jobId = String(url.searchParams.get('jobId') || '');
       const format = String(url.searchParams.get('format') || 'nova');
@@ -15742,8 +15871,20 @@ const server = http.createServer(async (req, res) => {
         for (const key of ['audioPath', 'narrationPath', 'ambientPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel']) {
           if (key in payload) patch[key] = payload[key] == null ? null : String(payload[key]).slice(0, 2000);
         }
-        for (const key of ['fx', 'transitions', 'visualizers', 'audioFx']) {
-          if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 40).map((v) => String(v).slice(0, 60));
+        for (const key of ['fx', 'transitions', 'visualizers', 'audioFx', 'motionFx']) {
+          if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+        }
+        if (Array.isArray(payload.textOverlays)) {
+          patch.textOverlays = payload.textOverlays.slice(0, 24).map((t) => ({
+            id: String(t?.id || `txt_${Math.random().toString(36).slice(2, 7)}`).slice(0, 40),
+            text: String(t?.text || '').slice(0, 120),
+            style: String(t?.style || '3d_gold_royal').slice(0, 40),
+            position: String(t?.position || 'center').slice(0, 30),
+            start: Math.max(0, Number(t?.start) || 0),
+            duration: Math.max(0.4, Math.min(120, Number(t?.duration) || 4)),
+            scale: Math.max(0.5, Math.min(2.5, Number(t?.scale) || 1)),
+            anim: String(t?.anim || 'pop-3d').slice(0, 30),
+          }));
         }
         if ('sceneCount' in payload) {
           patch.sceneCount = Math.max(0, Math.min(500, Number(payload.sceneCount) || 0));
