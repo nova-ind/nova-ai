@@ -106,6 +106,11 @@ const els = {
   studioTtsNote: $('studioTtsNote'),
   studioTtsState: $('studioTtsState'),
   studioImageText: $('studioImageText'),
+  studioScenePromptBar: $('studioScenePromptBar'),
+  studioScenePromptLabel: $('studioScenePromptLabel'),
+  studioScenePromptClear: $('studioScenePromptClear'),
+  studioRegenMode: $('studioRegenMode'),
+  studioRegenSceneBtn: $('studioRegenSceneBtn'),
   studioImageCount: $('studioImageCount'),
   studioImageBtn: $('studioImageBtn'),
   studioImageNote: $('studioImageNote'),
@@ -5267,6 +5272,186 @@ async function generateStudioImages() {
   }
 }
 
+function clearStudioEditingClip() {
+  studioState.editingClip = null;
+  if (els.studioScenePromptBar) els.studioScenePromptBar.hidden = true;
+  if (els.studioRegenSceneBtn) els.studioRegenSceneBtn.hidden = true;
+}
+
+function selectStudioClipForPromptEdit(job, track, clip) {
+  if (!job || !clip) return;
+  if (clip.kind !== 'image' && clip.kind !== 'video') return;
+  const hasScene = clip.sceneIndex !== null && clip.sceneIndex !== undefined && Number.isInteger(Number(clip.sceneIndex));
+  const scene = hasScene ? job.scenes?.[Number(clip.sceneIndex)] : null;
+  const promptText = clip.prompt
+    || scene?.imagePrompt
+    || (hasScene ? job.imagePrompts?.[Number(clip.sceneIndex)] : '')
+    || scene?.caption
+    || clip.label
+    || '';
+  studioState.editingClip = {
+    jobId: job.id,
+    sceneIndex: hasScene ? Number(clip.sceneIndex) : null,
+    trackId: track?.id || null,
+    clipId: clip.id || null,
+    kind: clip.kind,
+    label: clip.label || '',
+    prompt: promptText,
+  };
+  if (els.studioImageText) els.studioImageText.value = promptText;
+  if (els.studioScenePromptBar) els.studioScenePromptBar.hidden = false;
+  if (els.studioScenePromptLabel) {
+    els.studioScenePromptLabel.textContent = hasScene
+      ? `Editing Scene #${Number(clip.sceneIndex) + 1}`
+      : `Editing ${clip.label || 'Clip'}`;
+  }
+  if (els.studioRegenMode) {
+    els.studioRegenMode.value = clip.kind === 'video' ? 'video' : 'image';
+  }
+  if (els.studioRegenSceneBtn) {
+    els.studioRegenSceneBtn.hidden = false;
+    els.studioRegenSceneBtn.textContent = hasScene
+      ? `🔁 Regenerate Scene #${Number(clip.sceneIndex) + 1} (in place)`
+      : '🔁 Regenerate Selected Clip (in place)';
+  }
+  if (els.studioImageNote) {
+    const qaInfo = scene?.qa || clip?.qa;
+    els.studioImageNote.textContent = qaInfo?.summary
+      ? `QA: ${qaInfo.summary} — apni marzi ka prompt likh kar dubara generate kar sakte ho.`
+      : 'Upar scene ka prompt hai — wahi ya apni marzi ka naya prompt likh kar Regenerate dabayein.';
+  }
+  selectStudioPane('images');
+}
+
+async function regenerateSelectedStudioClip(overrideTarget = null, overridePrompt = null, overrideMode = null) {
+  const target = overrideTarget || studioState.editingClip;
+  const job = mediaJobs.find((item) => item.id === (target?.jobId || studioState.jobId)) || currentStudioJob();
+  if (!job || !target) {
+    toast('Pehle timeline par kisi image ya AI video clip par click karein');
+    return null;
+  }
+  const prompt = String(overridePrompt ?? els.studioImageText?.value ?? target.prompt ?? '').trim();
+  const mode = String(overrideMode || els.studioRegenMode?.value || (target.kind === 'video' ? 'video' : 'image')).toLowerCase();
+  if (!prompt || prompt.length < 3) {
+    toast('Scene ke liye prompt likho');
+    els.studioImageText?.focus();
+    return null;
+  }
+  if (els.studioImageText && overridePrompt !== null) {
+    els.studioImageText.value = prompt;
+  }
+  if (els.studioRegenSceneBtn) {
+    els.studioRegenSceneBtn.disabled = true;
+    els.studioRegenSceneBtn.textContent = 'Checking QA & Regenerating…';
+  }
+  if (els.studioImageState) els.studioImageState.textContent = 'QA Checking…';
+  try {
+    const response = await fetch('/api/video-studio/regenerate-scene', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        jobId: job.id,
+        sceneIndex: target.sceneIndex,
+        trackId: target.trackId,
+        clipId: target.clipId,
+        prompt,
+        mode,
+        imageProvider: studioImageProvider(),
+        imageModel: settings.mediaModels.image,
+        videoProvider: studioVideoProvider(),
+        videoModel: settings.mediaModels.video,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Regenerate fail hua');
+    target.prompt = prompt;
+    target.kind = mode;
+    await loadMediaJobs();
+    renderStudioDashboard();
+    syncStudioPreviewFrame(studioPlayheadTime());
+    if (els.studioImageState) els.studioImageState.textContent = 'Verified ✓';
+    const qaNote = data.qa?.summary || 'Safety & anatomy verified';
+    if (els.studioImageNote) els.studioImageNote.textContent = `✓ Updated in timeline (${qaNote}). Pasand na aaye to dubara Regenerate dabayein.`;
+    toast(`✓ Regenerated & verified in timeline!`);
+    return data;
+  } catch (err) {
+    if (els.studioImageState) els.studioImageState.textContent = 'Blocked / Error';
+    if (els.studioImageNote) els.studioImageNote.textContent = err?.message || 'Regenerate nahi hua';
+    toast(err?.message || 'Regenerate fail');
+    return null;
+  } finally {
+    if (els.studioRegenSceneBtn) {
+      els.studioRegenSceneBtn.disabled = false;
+      const hasScene = target.sceneIndex !== null && target.sceneIndex !== undefined;
+      els.studioRegenSceneBtn.textContent = hasScene
+        ? `🔁 Regenerate Scene #${Number(target.sceneIndex) + 1} (in place)`
+        : '🔁 Regenerate Selected Clip (in place)';
+    }
+  }
+}
+
+function openStudioSceneRegenerateModal(job, track, clip) {
+  selectStudioClipForPromptEdit(job, track, clip);
+  const existingModal = document.getElementById('studioSceneRegenModal');
+  if (existingModal) existingModal.remove();
+
+  const hasScene = clip.sceneIndex !== null && clip.sceneIndex !== undefined && Number.isInteger(Number(clip.sceneIndex));
+  const scene = hasScene ? job.scenes?.[Number(clip.sceneIndex)] : null;
+  const mediaPath = scene ? (scene.video || scene.image) : clip.path;
+  const mediaKind = scene ? (scene.video ? 'video' : 'image') : (clip.kind || 'image');
+  const promptText = clip.prompt || scene?.imagePrompt || (hasScene ? job.imagePrompts?.[Number(clip.sceneIndex)] : '') || scene?.caption || clip.label || '';
+  const qaInfo = scene?.qa || clip?.qa;
+
+  const modal = document.createElement('div');
+  modal.id = 'studioSceneRegenModal';
+  modal.className = 'studio-picker-modal';
+  modal.innerHTML = `
+    <div class="studio-picker-card">
+      <div class="studio-picker-head">
+        <strong>🔁 ${hasScene ? `Scene #${Number(clip.sceneIndex) + 1}` : escapeHtml(clip.label || 'Clip')} Regenerate Karein</strong>
+        <button type="button" class="studio-picker-close">&times;</button>
+      </div>
+      ${mediaPath ? (mediaKind === 'video'
+        ? `<video class="studio-regen-modal-preview" src="/api/file?path=${encodeURIComponent(mediaPath)}" controls muted playsinline></video>`
+        : `<img class="studio-regen-modal-preview" src="/api/file?path=${encodeURIComponent(mediaPath)}" alt="Current clip preview" />`) : ''}
+      ${qaInfo ? `<span class="studio-qa-badge">✓ QA Verified · ${escapeHtml(qaInfo.summary || 'Family-safe & clean anatomy')}</span>` : ''}
+      <label class="mini-field">
+        <span>Prompt (wahi rakhein ya apni marzi ka naya likhein)</span>
+        <textarea id="regenModalPromptInput" class="studio-textarea" rows="3"></textarea>
+      </label>
+      <div class="tts-controls">
+        <label class="mini-field"><span>Type</span><select id="regenModalModeSelect">
+          <option value="image" ${mediaKind === 'image' ? 'selected' : ''}>AI Image (QA Checked)</option>
+          <option value="video" ${mediaKind === 'video' ? 'selected' : ''}>AI Video Clip (QA Checked)</option>
+        </select></label>
+        <button type="button" class="studio-regen-btn" id="regenModalSubmitBtn" style="margin-top:0;">🔁 Regenerate Now</button>
+      </div>
+    </div>
+  `;
+  document.body.append(modal);
+
+  const promptBox = modal.querySelector('#regenModalPromptInput');
+  promptBox.value = promptText;
+  const modeBox = modal.querySelector('#regenModalModeSelect');
+  const submitBtn = modal.querySelector('#regenModalSubmitBtn');
+  modal.querySelector('.studio-picker-close').addEventListener('click', () => modal.remove());
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+
+  submitBtn.addEventListener('click', async () => {
+    const newPrompt = promptBox.value.trim();
+    const newMode = modeBox.value;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Checking QA & Regenerating…';
+    const res = await regenerateSelectedStudioClip(studioState.editingClip, newPrompt, newMode);
+    submitBtn.disabled = false;
+    submitBtn.textContent = '🔁 Regenerate Now';
+    if (res?.ok && res.path) {
+      const updatedJob = mediaJobs.find((item) => item.id === job.id) || job;
+      openStudioSceneRegenerateModal(updatedJob, track, { ...clip, path: res.path, kind: newMode, prompt: newPrompt });
+    }
+  });
+}
+
 // User ke text se video duration detect: "15 मिनट", "10 minutes", "90 seconds" → seconds (15..1200).
 function detectRequestedDuration(text) {
   const raw = String(text || '');
@@ -5997,6 +6182,8 @@ function studioTrackClips(job, track, isPrimary = true) {
         id: `${track.type}_${sceneIndex}`,
         kind: track.type,
         label: scene.caption || `${track.type === 'video' ? 'Scene' : 'Image'} ${sceneIndex + 1}`,
+        prompt: scene.imagePrompt || job.imagePrompts?.[sceneIndex] || scene.caption || '',
+        qa: scene.qa || null,
         path,
         start,
         duration: end > start ? end - start : perScene,
@@ -6171,11 +6358,14 @@ function renderStudioTracks(job) {
       const clipStart = Math.max(0, Number(clip.start) || 0);
       const clipDuration = Math.max(0, Number(clip.duration) || 0);
       pendingClips.push({ node, clipStart, clipDuration });
-      // Clip par click = select + playhead us clip ke start par.
+      // Clip par click = select + Image Generator me prompt dikhao + playhead us clip ke start par.
       node.addEventListener('click', (event) => {
-        if (event.target.closest('.clip-del') || event.target.closest('.clip-replace-btn') || event.target.closest('.clip-handle')) return;
+        if (event.target.closest('.clip-del') || event.target.closest('.clip-replace-btn') || event.target.closest('.clip-regen-btn') || event.target.closest('.clip-handle')) return;
         if (node.dataset.index !== undefined) {
           selectStudioClip(track.type, Number(node.dataset.index), event);
+        }
+        if ((clip.kind === 'image' || clip.kind === 'video') && !(event.ctrlKey || event.metaKey || event.shiftKey)) {
+          selectStudioClipForPromptEdit(job, track, clip);
         }
         if (!(event.ctrlKey || event.metaKey || event.shiftKey)) {
           studioSeekTo(clipStart);
@@ -6250,16 +6440,25 @@ function renderStudioTracks(job) {
         node.append(del);
       }
       if (clip.kind === 'image' || clip.kind === 'video') {
+        const regenBtn = document.createElement('button');
+        regenBtn.type = 'button';
+        regenBtn.className = 'clip-regen-btn';
+        regenBtn.title = 'AI se regenerate karein (wahi ya naya prompt)';
+        regenBtn.textContent = '🔁';
+        regenBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openStudioSceneRegenerateModal(job, track, clip);
+        });
         const repBtn = document.createElement('button');
         repBtn.type = 'button';
         repBtn.className = 'clip-replace-btn';
-        repBtn.title = '1-Click me media badlein';
+        repBtn.title = '1-Click me file replace karein';
         repBtn.textContent = '🔄';
         repBtn.addEventListener('click', (event) => {
           event.stopPropagation();
           openStudioSceneMediaPicker(job, clip.sceneIndex, { trackId: track.id, clipId: clip.id, label: clip.label });
         });
-        node.append(repBtn);
+        node.append(regenBtn, repBtn);
       }
       attachClipTrimHandlers(node, track, clip, job);
       canvas.append(node);
@@ -8619,6 +8818,8 @@ els.studioDeleteJobBtn?.addEventListener('click', deleteStudioJob);
 els.studioAgentBtn.addEventListener('click', askStudioAgent);
 els.studioTtsBtn?.addEventListener('click', generateStudioAudio);
 els.studioImageBtn?.addEventListener('click', generateStudioImages);
+els.studioRegenSceneBtn?.addEventListener('click', () => regenerateSelectedStudioClip());
+els.studioScenePromptClear?.addEventListener('click', clearStudioEditingClip);
 els.studioVideoBtn?.addEventListener('click', generateStudioVideoClip);
 els.studioThumbBtn?.addEventListener('click', generateStudioThumbnail);
 els.studioChatGptBtn?.addEventListener('click', chatGptLogin);

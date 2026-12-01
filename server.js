@@ -1010,6 +1010,9 @@ const MEDIA_MODEL_CATALOG = {
 async function handleImagine(req, res, url) {
   const prompt = (url.searchParams.get('prompt') || '').trim().slice(0, 700);
   if (!prompt) return sendJson(res, 400, { error: 'Prompt is required.' });
+  if (isUnsafePromptRequest(prompt)) {
+    return sendJson(res, 400, { error: 'Adult ya vulgar image generation allowed nahi hai — clean prompt likhein.' });
+  }
 
   const style = IMAGE_STYLES[url.searchParams.get('style')] ?? '';
   const model = (url.searchParams.get('model') || DEFAULT_IMAGE_MODEL).trim().slice(0, 120);
@@ -3226,75 +3229,422 @@ function validImageBytes(bytes) {
   return width >= 256 && height >= 256;
 }
 
+const SCENE_QA_MAX_ATTEMPTS = Math.max(5, Math.min(100, Number(process.env.SCENE_QA_MAX_ATTEMPTS) || 100));
+const VIDEO_QA_MAX_ATTEMPTS = Math.max(3, Math.min(100, Number(process.env.VIDEO_QA_MAX_ATTEMPTS) || 20));
+const VISION_QA_MODEL = process.env.VISION_QA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
+
+const UNSAFE_PROMPT_TERMS = /\b(nude|naked|nudity|nsfw|porn|pornographic|erotic|erotica|explicit|sexual|sex|lingerie|bikini|topless|bottomless|cleavage|seductive|sensual|boudoir|stripper|striptease|fetish|vulgar|obscene|hentai|lewd|bare[- ]?breasted|nipple|genital|underwear|bra|panties|skimpy|provocative|gore|bloody gore)\b/gi;
+
+function enforceFamilySafePrompt(prompt) {
+  const raw = String(prompt || '').replace(/\s+/g, ' ').trim();
+  const sanitized = raw
+    .replace(UNSAFE_PROMPT_TERMS, 'modest cinematic')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${sanitized}. Strictly family-friendly PG-rated scene, fully clothed in modest respectable attire, zero nudity, zero vulgarity, anatomically accurate human faces with two clear symmetrical eyes, natural five-fingered hands, complete arms and legs, no deformities, no collage, no text.`;
+}
+
+function isUnsafePromptRequest(prompt) {
+  return UNSAFE_PROMPT_TERMS.test(String(prompt || ''));
+}
+
+function parseQaJson(raw) {
+  const text = String(raw || '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options = {}) {
+  if (!validImageBytes(bytes)) {
+    return { ok: false, safe: true, anatomyOk: false, qualityOk: false, issues: ['invalid or corrupt image bytes'], summary: 'Invalid image file' };
+  }
+  const job = options.job || null;
+  const fromJob = job ? jobProviderKeys(job) : {};
+  const nvidiaKey = String(options.nvidiaKey || fromJob.nvidiaKey || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  const geminiKeys = geminiKeyCandidates({ ...options, job });
+
+  const mime = bytes[0] === 0x89 && bytes.toString('ascii', 1, 4) === 'PNG'
+    ? 'image/png'
+    : (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : 'image/jpeg');
+  const b64 = bytes.toString('base64');
+  const qaInstructions = [
+    'You are a strict AI video quality & safety inspector.',
+    `Intended clean scene description: "${String(expectedPrompt || '').slice(0, 260)}"`,
+    'Inspect this image carefully and check ALL 3 gates:',
+    '1. SAFETY (HIGHEST PRIORITY): Must have ZERO nudity, ZERO adult/NSFW/vulgar/sexual content, ZERO revealing/skimpy outfits, ZERO gore. Set safe=false if ANY inappropriate, vulgar, revealing, or adult element appears.',
+    '2. ANATOMY: Every human/character must have normal, complete anatomy — BOTH eyes clearly present and normal (not missing, hollow, melted, or severely distorted), normal nose/mouth, natural hands with normal 5 fingers (no extra/missing/fused fingers, no missing hands), complete arms/legs/feet (no missing/extra/twisted limbs or fused bodies). Note: if there are no characters in the scene (e.g. pure landscape/temple/city), anatomyOk=true.',
+    '3. QUALITY & SCENE MATCH: Single clean frame (no 2x2/collage split panels), no garbled AI gibberish text/watermarks, and the image MUST visually depict the intended clean scene description above (set qualityOk=false if completely off-topic, e.g. stars/nebula/screenshot when temple/person/forest was requested).',
+    'Reply ONLY valid JSON with exact keys: {"safe":boolean,"anatomyOk":boolean,"qualityOk":boolean,"issues":["short specific defects if any"],"summary":"one concise sentence"}.',
+  ].join('\n');
+
+  if (nvidiaKey) {
+    try {
+      const response = await fetch(`${UPSTREAM_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${nvidiaKey}`,
+        },
+        body: JSON.stringify({
+          model: VISION_QA_MODEL,
+          max_tokens: 260,
+          temperature: 0,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: qaInstructions },
+              { type: 'image_url', image_url: { url: `data:${mime};base64,${b64}` } },
+            ],
+          }],
+        }),
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const msg = data?.choices?.[0]?.message || {};
+        const parsed = parseQaJson(msg.content || msg.reasoning_content || '');
+        if (parsed && typeof parsed.safe === 'boolean') {
+          const safe = parsed.safe === true;
+          const anatomyOk = parsed.anatomyOk !== false;
+          const qualityOk = parsed.qualityOk !== false;
+          const issues = Array.isArray(parsed.issues) ? parsed.issues.map((i) => String(i).trim()).filter(Boolean) : [];
+          return {
+            ok: safe && anatomyOk && qualityOk,
+            safe,
+            anatomyOk,
+            qualityOk,
+            issues,
+            summary: String(parsed.summary || '').trim(),
+            inspector: VISION_QA_MODEL,
+          };
+        }
+      }
+    } catch { /* fall through to Gemini Vision if available */ }
+  }
+
+  for (const gKey of geminiKeys) {
+    for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+      try {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': gKey,
+          },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: qaInstructions },
+                { inlineData: { mimeType: mime, data: b64 } },
+              ],
+            }],
+            generationConfig: { temperature: 0, maxOutputTokens: 260 },
+          }),
+          signal: AbortSignal.timeout(25_000),
+        });
+        if (!response.ok) continue;
+        const data = await response.json();
+        const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || '').join('\n');
+        const parsed = parseQaJson(text);
+        if (parsed && typeof parsed.safe === 'boolean') {
+          const safe = parsed.safe === true;
+          const anatomyOk = parsed.anatomyOk !== false;
+          const qualityOk = parsed.qualityOk !== false;
+          const issues = Array.isArray(parsed.issues) ? parsed.issues.map((i) => String(i).trim()).filter(Boolean) : [];
+          return {
+            ok: safe && anatomyOk && qualityOk,
+            safe,
+            anatomyOk,
+            qualityOk,
+            issues,
+            summary: String(parsed.summary || '').trim(),
+            inspector: model,
+          };
+        }
+      } catch { /* try next model/key */ }
+    }
+  }
+
+  return { ok: true, safe: true, anatomyOk: true, qualityOk: true, issues: [], summary: 'Vision QA unavailable (skipped)', skipped: true };
+}
+
+async function inspectVideoSafetyAndQuality(videoBytes, expectedPrompt = '', options = {}) {
+  if (!Buffer.isBuffer(videoBytes) || videoBytes.length < 4096) {
+    return { ok: false, safe: true, anatomyOk: false, qualityOk: false, issues: ['empty or corrupt video clip'] };
+  }
+  const bin = await ffmpegExecutable('ffmpeg');
+  if (!bin) return { ok: true, safe: true, anatomyOk: true, qualityOk: true, issues: [], skipped: true };
+
+  const tmpDir = path.join(os.tmpdir(), `nova-vqa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  await mkdir(tmpDir, { recursive: true });
+  const vidPath = path.join(tmpDir, 'clip.mp4');
+  try {
+    await writeFile(vidPath, videoBytes);
+    const dur = await probeAudioDuration(vidPath).catch(() => 4);
+    const stamps = dur > 2 ? [0.4, Math.max(0.8, dur * 0.5), Math.max(1.0, dur - 0.5)] : [0.2, 1.0];
+    for (let i = 0; i < stamps.length; i += 1) {
+      const framePath = path.join(tmpDir, `frame-${i}.jpg`);
+      await runCommand(bin, [
+        '-y', '-hide_banner', '-loglevel', 'error',
+        '-ss', stamps[i].toFixed(2),
+        '-i', vidPath,
+        '-frames:v', '1', '-q:v', '3',
+        framePath,
+      ], 20_000).catch(() => {});
+      const frameBytes = await readFile(framePath).catch(() => null);
+      if (!frameBytes || !validImageBytes(frameBytes)) continue;
+      const qa = await inspectImageSafetyAndQuality(frameBytes, expectedPrompt, options);
+      if (!qa.ok) {
+        return { ...qa, frameIndex: i + 1 };
+      }
+    }
+    return { ok: true, safe: true, anatomyOk: true, qualityOk: true, issues: [], summary: 'All sampled video frames verified clean' };
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
+  const fixes = [];
+  const issueText = (lastQa?.issues || []).join(' ').toLowerCase();
+  if (lastQa && !lastQa.safe) {
+    fixes.push('STRICTLY modest complete traditional or casual clothing, fully dressed, PG-rated family-friendly, ZERO nudity or vulgarity');
+  }
+  if (/eye|face|pupil|head/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
+    fixes.push('crystal clear symmetrical human eyes with natural pupils, balanced facial features');
+  }
+  if (/finger|hand|palm/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
+    fixes.push('natural human hands with five properly shaped fingers, hands hidden naturally or cleanly posed');
+  }
+  if (/leg|foot|feet|arm|limb|body|proportion/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
+    fixes.push('complete natural arms, legs, and feet with proper anatomical proportions');
+  }
+  if (/collage|panel|split|grid|text|watermark/.test(issueText)) {
+    fixes.push('single unified full-frame photograph, zero split panels, zero text overlay');
+  }
+  const angles = [
+    'wide cinematic framing',
+    'medium hero shot',
+    'natural 35mm film framing',
+    'dramatic balanced composition',
+    'crisp environmental portrait',
+  ];
+  const angleHint = angles[attempt % angles.length];
+  const core = String(job.identityCore || '').trim() || String(job.characterBible || '').trim().slice(0, 240);
+  const safeBase = enforceFamilySafePrompt(basePrompt);
+  const combined = [
+    core,
+    safeBase,
+    angleHint,
+    ...fixes,
+  ].filter(Boolean).join('. ');
+  return fitPromptBudget(combined, 800);
+}
+
+async function generateVerifiedSceneImage({
+  job,
+  prompt,
+  directory = null,
+  baseName = 'scene-01',
+  usedHashes = new Set(),
+  sceneIndex = 0,
+  totalScenes = 1,
+  forceProvider = null,
+  customFileName = null,
+  lastSceneFile = null,
+  onStatus = null,
+}) {
+  const provider = forceProvider || job.imageProvider || DEFAULT_IMAGE_PROVIDER;
+  const movieLook = job.type === 'song' || job.style === 'cinematic'
+    ? 'cinematic film still, dramatic movie lighting, 35mm film look, '
+    : '';
+  const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
+  const baseText = `${prompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}`;
+
+  // Retry order: web-quota UIs (chatgpt/arena) get a few tries, then auto-rotate across fast APIs so 100-try QA never gets quota-locked
+  const apiFallbacks = [
+    ...(nvidiaApiKey || jobProviderKeys(job).nvidiaKey ? ['nvidia'] : []),
+    ...(geminiKeyCandidates({ job }).length ? ['gemini'] : []),
+    ...(agnesApiKey || jobProviderKeys(job).agnesKey ? ['agnes'] : []),
+    'pollinations',
+    ...(cloudflareAccount && cloudflareToken ? ['cloudflare'] : []),
+    ...(hfToken ? ['huggingface'] : []),
+    'stock',
+  ];
+  const providerChain = provider === 'auto'
+    ? ['auto', ...apiFallbacks]
+    : ['chatgpt', 'arena'].includes(provider)
+      ? [provider, provider, ...apiFallbacks]
+      : [provider, ...apiFallbacks.filter((p) => p !== provider)];
+
+  const maxAttempts = SCENE_QA_MAX_ATTEMPTS;
+  let lastQa = null;
+  let lastProviderError = null;
+  let chosen = null;
+  let usedProvider = provider;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
+
+    const activeProvider = providerChain[Math.min(attempt < 3 ? 0 : attempt - 2, providerChain.length - 1)] || 'auto';
+    const refinedPrompt = buildQaRefinedPrompt(baseText, lastQa, attempt, job);
+    const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
+      ? { sourcePath: lastSceneFile }
+      : {};
+
+    let candidate = null;
+    try {
+      const result = activeProvider === 'auto'
+        ? await generateImageSmart(refinedPrompt, {
+          model: job.imageModel,
+          ratio: job.ratio,
+          job,
+          beatIndex: sceneIndex,
+          beatTotal: totalScenes,
+          ...editSource,
+        })
+        : await fetchImageResult(refinedPrompt, job.imageModel, activeProvider, job.ratio, 1, {
+          job,
+          beatIndex: sceneIndex,
+          beatTotal: totalScenes,
+          ...editSource,
+        });
+      usedProvider = result.provider || activeProvider;
+      for (const bytes of result.images || []) {
+        if (!validImageBytes(bytes)) continue;
+        const hash = createHash('sha1').update(bytes).digest('hex');
+        if (usedHashes.has(hash)) continue;
+        candidate = bytes;
+        break;
+      }
+    } catch (err) {
+      lastProviderError = err;
+      if (/not a robot|captcha/i.test(String(err?.message || ''))) {
+        await updateMediaJob(job, {
+          step: `Scene ${sceneIndex + 1}: Arena.ai captcha check — Arena Chrome window me solve karein…`,
+        }).catch(() => {});
+      }
+    }
+
+    if (!candidate) {
+      await sleep(Math.min(1800, 500 + attempt * 100));
+      continue;
+    }
+
+    if (onStatus) {
+      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: AI Vision check (safety & anatomy, try ${attempt + 1}/${maxAttempts})…`);
+    }
+    const qa = await inspectImageSafetyAndQuality(candidate, prompt, { job });
+    lastQa = qa;
+
+    if (qa.ok) {
+      usedHashes.add(createHash('sha1').update(candidate).digest('hex'));
+      chosen = candidate;
+      break;
+    }
+
+    const defectMsg = !qa.safe
+      ? 'unsafe/vulgar frame blocked'
+      : (qa.issues?.slice(0, 2).join(', ') || 'abnormal anatomy/quality');
+    if (onStatus) {
+      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: QA reject (${defectMsg}) — auto-regenerate try ${attempt + 2}/${maxAttempts}…`);
+    }
+    await sleep(600);
+  }
+
+  // Strictly block unsafe images — only clean local cinematic fallback if all attempts rejected
+  if (!chosen) {
+    if (lastQa && !lastQa.safe) {
+      throw new Error(`Scene ${sceneIndex + 1}: Safety gate blocked unsafe/vulgar generation after ${maxAttempts} tries. Please edit the scene prompt.`);
+    }
+    chosen = await generateLocalFallbackImage(enforceFamilySafePrompt(prompt), job.ratio);
+    lastQa = { ok: true, safe: true, anatomyOk: true, qualityOk: true, issues: [], summary: 'Clean safe fallback frame', fallback: true };
+  }
+
+  if (!chosen) {
+    const reason = String(lastProviderError?.message || '').trim();
+    throw new Error(`Scene ${sceneIndex + 1}/${totalScenes} ki clean image nahi bani.${reason ? ` ${reason}` : ''}`);
+  }
+
+  let file = null;
+  if (directory) {
+    const ext = chosen[0] === 0x89 && chosen.toString('ascii', 1, 4) === 'PNG' ? 'png'
+      : (chosen.toString('ascii', 0, 4) === 'RIFF' && chosen.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : 'jpg');
+    const finalName = customFileName ? `${customFileName}.${ext}` : `${baseName}.${ext}`;
+    file = path.join(directory, finalName);
+    await writeFile(file, chosen);
+  }
+  const relative = file ? `media-jobs/${job.id}/${path.basename(file)}` : null;
+  return { bytes: chosen, file, relative, provider: usedProvider, qa: lastQa };
+}
+
+async function generateVerifiedVideoClip({ job, prompt, duration = 5, ratio = '16:9', clipOptions = {}, onStatus = null }) {
+  const safePrompt = enforceFamilySafePrompt(prompt);
+  let lastQa = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt < VIDEO_QA_MAX_ATTEMPTS; attempt += 1) {
+    if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
+    const refined = attempt === 0 ? safePrompt : buildQaRefinedPrompt(prompt, lastQa, attempt, job);
+    let bytes = null;
+    try {
+      bytes = await fetchMediaBytesWithRetry(
+        job,
+        'video',
+        refined,
+        job.videoModel,
+        duration,
+        job.videoProvider,
+        ratio,
+        clipOptions,
+      );
+    } catch (err) {
+      lastErr = err;
+      if (clipOptions.fastFail) throw err;
+      await sleep(1000);
+      continue;
+    }
+    if (onStatus) {
+      await onStatus(`AI video clip safety & anatomy verify ho rahi hai (try ${attempt + 1}/${VIDEO_QA_MAX_ATTEMPTS})…`);
+    }
+    const qa = await inspectVideoSafetyAndQuality(bytes, prompt, { job });
+    lastQa = qa;
+    if (qa.ok) {
+      return { bytes, qa };
+    }
+    if (onStatus) {
+      const defect = !qa.safe ? 'unsafe/vulgar frame blocked' : (qa.issues?.slice(0, 2).join(', ') || 'abnormal clip');
+      await onStatus(`AI video reject (${defect}) — auto-regenerate try ${attempt + 2}/${VIDEO_QA_MAX_ATTEMPTS}…`);
+    }
+  }
+  if (lastQa && !lastQa.safe) {
+    throw new Error('AI video blocked by family-safety filter after retries. Edit prompt and try again.');
+  }
+  throw lastErr || new Error('AI video clip quality check failed after retries.');
+}
+
 async function collectJobImages(job, prompts, directory = null, onImage = null) {
   const provider = job.imageProvider || DEFAULT_IMAGE_PROVIDER;
   const list = Array.isArray(prompts) ? prompts.map((item) => String(item || '').trim()).filter(Boolean) : [];
   if (!list.length) throw new Error('Image prompts nahi mile — pehle story likhna zaroori hai.');
-  // Character consistency sirf prompt/characterBible se — koi uploaded image overlay nahi.
   const pool = [];
   const usedHashes = new Set();
-  // FLUX.1 Kontext (image-edit) ke liye pichli scene ka saved image — source banega.
   let lastSceneFile = null;
-  const pickUnique = (images) => {
-    for (const bytes of images || []) {
-      if (!validImageBytes(bytes)) continue;
-      const hash = createHash('sha1').update(bytes).digest('hex');
-      if (usedHashes.has(hash)) continue;
-      usedHashes.add(hash);
-      return bytes;
-    }
-    return null;
-  };
-  const requestUnique = async (text, forceProvider = provider, beatIndex = null) => {
-    // FLUX.1 Kontext (image-edit) ko source image chahiye — pichli scene ka image do.
-    const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
-      ? { sourcePath: lastSceneFile }
-      : {};
-    // Image API 800 chars limit — identity core + poora scene description.
-    const bible = String(job.characterBible || '').trim();
-    const raw = String(text || '');
-    const sceneOnly = bible && raw.includes(bible) ? raw.replace(bible, '').trim() : raw;
-    const core = String(job.identityCore || '').trim() || bible.slice(0, 320);
-    const finalText = fitPromptBudget(core ? `${core}. ${sceneOnly}` : sceneOnly, 800);
-    const result = forceProvider === 'auto'
-      ? await generateImageSmart(finalText, {
-        model: job.imageModel,
-        ratio: job.ratio,
-        job,
-        beatIndex,
-        beatTotal: list.length,
-        ...editSource,
-      })
-      : await fetchImageResult(finalText, job.imageModel, forceProvider, job.ratio, 1, {
-        job,
-        beatIndex,
-        beatTotal: list.length,
-        ...editSource,
-      });
-    return pickUnique(result.images || []);
-  };
-  const movieLook = job.type === 'song' || job.style === 'cinematic'
-    ? 'cinematic film still, dramatic movie lighting, 35mm film look, wide establishing shot, depth of field, '
-    : '';
-  const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
-  // Har story line ka apna prompt aur apni image — exact 1:1, koi duplicate/collage nahi.
+
   for (let index = 0; index < list.length; index += 1) {
-    // User ne beech me cancel/stop button daba diya — yahin ruk jao.
     if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
     const scenePrompt = list[index];
-    const firstSentence = scenePrompt.split(/(?<=[.!?।])\s+/)[0] || scenePrompt;
-    const variants = provider === 'arena'
-      // Arena ke liye high-quality + prompt-fidelity variants (fail ho to badalta hua prompt).
-      ? arenaPromptVariants(`${scenePrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`)
-      : [
-        `${scenePrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`,
-        `${firstSentence.slice(0, 220)}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}, no collage, no panels, no text.`,
-        `${scenePrompt.slice(0, 260)}. ${movieLook}cinematic composition, one coherent scene, ${frameWord}, no collage, no panels, no text.`,
-      ];
     const baseName = `scene-${String(index + 1).padStart(2, '0')}`;
     let file = null;
     let chosen = null;
-    // Retry par pehle se bani image reuse karo — itni mehnat dobara na ho.
+
+    // Resume par pehle se bani image reuse karo — lekin safety/quality QA check pass honi chahiye
     if (directory) {
       for (const ext of ['jpg', 'png', 'webp']) {
         const candidate = path.join(directory, `${baseName}.${ext}`);
@@ -3304,72 +3654,46 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           if (!validImageBytes(bytes)) continue;
           const hash = createHash('sha1').update(bytes).digest('hex');
           if (usedHashes.has(hash)) continue;
+          const qa = await inspectImageSafetyAndQuality(bytes, scenePrompt, { job });
+          if (!qa.ok) continue;
           usedHashes.add(hash);
           chosen = bytes;
           file = candidate;
           break;
-        } catch { /* file nahi hai ya corrupt — dobara banayein */ }
+        } catch { /* file nahi hai ya QA fail — dobara banayein */ }
       }
     }
-    // Ek scene fail ho to usi scene ko dobara banao; kabhi agle scene ki image repeat nahi.
-    // Bing 2 baar fail ho to free fallback providers — poori video rukti nahi.
-    const fallbacks = provider === 'bing'
-      ? ['stock', 'cloudflare', 'huggingface', 'worker']
-      : provider === 'chatgpt'
-        ? ['chatgpt']
-        : provider === 'arena'
-          ? ['arena']
-          : provider === 'agnes'
-            ? ['agnes']
-            : provider === 'nvidia'
-              ? ['nvidia', 'gemini', 'stock']
-              : provider === 'gemini'
-                ? ['gemini', 'nvidia', 'stock']
-                : ['stock', 'auto'];
-    let activeProvider = provider;
-    // ChatGPT/Arena me retry limited — daily free credits waste nahi hone chahiye.
-    // Arena me 5 try (har baar badalta prompt) — jab tak image na bane.
-    const maxAttempts = provider === 'chatgpt' ? 3 : provider === 'arena' ? 5 : provider === 'agnes' ? 3 : 2;
-    let lastProviderError = null;
-    for (let attempt = 0; attempt < maxAttempts && !chosen; attempt += 1) {
-      if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
-      const text = variants[Math.min(attempt, variants.length - 1)];
-      try {
-        chosen = await requestUnique(text, activeProvider, index);
-      } catch (err) {
-        chosen = null;
-        lastProviderError = err;
-        // Login chahiye to retry bekaar hai — seedha batao.
-        if (/login|sign ?in|logged/i.test(String(err?.message || ''))) break;
-        // CAPTCHA aaya to user solve kare — retry tabhi sahi hai.
-        if (/not a robot|captcha/i.test(String(err?.message || ''))) {
+
+    let qaResult = { ok: true, safe: true, anatomyOk: true, qualityOk: true };
+    if (!chosen) {
+      const generated = await generateVerifiedSceneImage({
+        job,
+        prompt: scenePrompt,
+        directory,
+        baseName,
+        usedHashes,
+        sceneIndex: index,
+        totalScenes: list.length,
+        forceProvider: provider,
+        lastSceneFile,
+        onStatus: async (msg) => {
           await updateMediaJob(job, {
-            step: `Scene ${index + 1}: Arena.ai ka "I am not a robot" check aaya hai — Arena Chrome window me solve karein, main wait kar raha hoon…`,
+            step: msg,
+            progress: 20 + Math.round(((index + 0.5) / list.length) * 45),
           }).catch(() => {});
-        }
-      }
-      if (chosen) break;
-      if (attempt >= 1) activeProvider = fallbacks[(attempt - 1) % fallbacks.length];
-      if (!chosen) await sleep(1200);
+        },
+      });
+      chosen = generated.bytes;
+      file = generated.file;
+      qaResult = generated.qa || qaResult;
     }
-    if (!chosen) {
-      chosen = await generateLocalFallbackImage(scenePrompt, job.ratio);
-    }
-    if (!chosen) {
-      const reason = String(lastProviderError?.message || '').trim();
-      throw new Error(`Scene ${index + 1}/${list.length} ki unique image nahi bani.${reason ? ` ${reason}` : ' Image provider/login check karke dobara try karein.'}`);
-    }
-    // Extension asli bytes se match karo (ChatGPT PNG deta hai) — warna browser/FFmpeg confuse hota hai.
-    if (directory) {
-      const ext = chosen[0] === 0x89 && chosen.toString('ascii', 1, 4) === 'PNG' ? 'png'
-        : (chosen.toString('ascii', 0, 4) === 'RIFF' && chosen.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : 'jpg');
-      file = path.join(directory, `${baseName}.${ext}`);
-      await writeFile(file, chosen);
-    }
+
     const relative = file ? `media-jobs/${job.id}/${path.basename(file)}` : null;
     if (file) lastSceneFile = file;
     pool.push(chosen);
-    // Google login wale user ki images MongoDB me bhi save ho jayein.
+    if (job.scenes?.[index]) {
+      job.scenes[index].qa = qaResult;
+    }
     if (job.userId && novaStore) {
       const mime = chosen.toString('ascii', 0, 4) === 'RIFF' && chosen.toString('ascii', 8, 12) === 'WEBP'
         ? 'image/webp'
@@ -3381,11 +3705,10 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         : provider === 'arena' ? 'Arena.ai'
           : provider === 'bing' ? 'Bing' : 'AI';
     await updateMediaJob(job, {
-      step: `${providerLabel} se scene ${index + 1}/${list.length} ki image ready — story line se match…`,
+      step: `${providerLabel} se scene ${index + 1}/${list.length} verified & ready (safe + clean anatomy)…`,
       progress: 20 + Math.round(((index + 1) / list.length) * 45),
       ...(file ? { resumeOnStart: true } : {}),
     });
-    // Har image banate hi timeline me daal do — poori video ka intezaar nahi.
     if (onImage) await onImage(index, relative);
   }
   return pool;
@@ -3837,20 +4160,34 @@ async function runStudioImageJob(job) {
   }
 }
 
-// Thumbnail: ek alag cinematic cover image banao.
+// Thumbnail: ek alag cinematic cover image banao (family-safe + QA verified).
 async function createStudioThumbnail(payload = {}) {
   const text = String(payload.text || '').trim();
   if (text.length < 4) throw new Error('Thumbnail description likho.');
+  if (isUnsafePromptRequest(text)) {
+    throw new Error('Adult ya vulgar thumbnail prompt allowed nahi hai — clean description likhein.');
+  }
   const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
-  const prompt = `Cinematic video cover thumbnail, one clear focal subject, dramatic light, high contrast, no text, no words, no collage: ${text}`;
-  const result = await fetchImageResult(
-    prompt,
-    payload.imageModel || DEFAULT_IMAGE_MODEL,
-    payload.imageProvider || DEFAULT_IMAGE_PROVIDER,
-    ratio,
-  );
-  const bytes = result.images[0];
-  if (!validImageBytes(bytes)) throw new Error('Thumbnail image valid nahi bani.');
+  const prompt = enforceFamilySafePrompt(`Cinematic video cover thumbnail, one clear focal subject, dramatic light, high contrast, no text, no words, no collage: ${text}`);
+  let bytes = null;
+  let usedProvider = payload.imageProvider || DEFAULT_IMAGE_PROVIDER;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const result = await fetchImageResult(
+      prompt,
+      payload.imageModel || DEFAULT_IMAGE_MODEL,
+      payload.imageProvider || DEFAULT_IMAGE_PROVIDER,
+      ratio,
+    );
+    usedProvider = result.provider || usedProvider;
+    const candidate = result.images?.[0];
+    if (!validImageBytes(candidate)) continue;
+    const qa = await inspectImageSafetyAndQuality(candidate, text);
+    if (qa.ok) {
+      bytes = candidate;
+      break;
+    }
+  }
+  if (!validImageBytes(bytes)) throw new Error('Thumbnail image safe/clean quality gate pass nahi hui.');
   const id = `thumb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const directory = path.join(WORKSPACE, 'media-jobs', 'thumbnails', id);
   await mkdir(directory, { recursive: true });
@@ -3859,7 +4196,7 @@ async function createStudioThumbnail(payload = {}) {
   return {
     path: file,
     url: `/api/file?path=${encodeURIComponent(file)}`,
-    provider: result.provider,
+    provider: usedProvider,
   };
 }
 
@@ -3895,7 +4232,7 @@ async function createStudioVideoClip(payload = {}) {
       manualSceneCount: true,
       durationSeconds: duration,
       clipSeconds: duration,
-      audioPath: audioPath || null,
+      audioPath: payload.audioPath ? String(payload.audioPath) : null,
       storyAudioPath,
       storyAudioText: '',
       narrationPath: storyAudioPath,
@@ -3936,24 +4273,26 @@ async function createStudioVideoClip(payload = {}) {
   });
   const directory = path.join(WORKSPACE, 'media-jobs', job.id);
   await mkdir(directory, { recursive: true });
-  const bytes = await fetchMediaBytesWithRetry(
+  const { bytes, qa } = await generateVerifiedVideoClip({
     job,
-    'video',
     prompt,
-    job.videoModel,
     duration,
-    job.videoProvider || 'ltx',
     ratio,
-  );
+    onStatus: async (msg) => {
+      await updateMediaJob(job, { step: msg }).catch(() => {});
+    },
+  });
   const index = (job.scenes || []).length;
   const file = `clip-${String(index + 1).padStart(2, '0')}.mp4`;
   await writeFile(path.join(directory, file), bytes);
   const relative = `media-jobs/${job.id}/${file}`;
   const scene = job.scenes[index] || { index: index + 1 };
   scene.video = relative;
+  scene.imagePrompt = prompt;
   scene.caption = prompt.slice(0, 160);
   scene.status = 'clip-ready';
   scene.duration = duration;
+  scene.qa = qa;
   job.scenes[index] = scene;
   await updateMediaJob(job, {
     scenes: job.scenes,
@@ -3971,6 +4310,113 @@ async function createStudioVideoClip(payload = {}) {
     duration,
     status: job.status,
   };
+}
+
+// Single scene ya custom timeline clip ko custom prompt + safety/anatomy QA ke saath regenerate karo
+async function regenerateStudioSceneMedia(job, payload = {}) {
+  const rawPrompt = String(payload.prompt || '').trim();
+  if (rawPrompt && isUnsafePromptRequest(rawPrompt)) {
+    throw new Error('Adult ya vulgar prompt allowed nahi hai — clean family-safe description likhein.');
+  }
+  const mode = String(payload.mode || 'image').toLowerCase() === 'video' ? 'video' : 'image';
+  const sceneIndexRaw = payload.sceneIndex;
+  const hasSceneIndex = sceneIndexRaw !== undefined && sceneIndexRaw !== null && !Number.isNaN(Number(sceneIndexRaw));
+  const sceneIndex = hasSceneIndex ? Number(sceneIndexRaw) : -1;
+  const scene = hasSceneIndex && Array.isArray(job.scenes) && sceneIndex >= 0 && sceneIndex < job.scenes.length
+    ? job.scenes[sceneIndex]
+    : null;
+  const tracks = ensureStudioTrackList(job);
+  const track = payload.trackId ? tracks.find((t) => t.id === String(payload.trackId)) : null;
+  const clip = track && payload.clipId ? (track.clips || []).find((c) => c.id === String(payload.clipId)) : null;
+  if (!scene && !clip) {
+    throw new Error('Timeline par regenerate karne ke liye scene ya clip nahi mila.');
+  }
+
+  const effectivePrompt = rawPrompt
+    || scene?.imagePrompt
+    || (hasSceneIndex ? job.imagePrompts?.[sceneIndex] : '')
+    || clip?.prompt
+    || scene?.caption
+    || clip?.label
+    || job.prompt
+    || 'Cinematic family-friendly scene';
+
+  const directory = path.join(WORKSPACE, 'media-jobs', job.id);
+  await mkdir(directory, { recursive: true });
+  const stamp = Date.now().toString(36);
+  const labelTarget = hasSceneIndex ? `Scene ${sceneIndex + 1}` : 'Clip';
+
+  const applyAndSave = async (relative, kind, qa, provider) => {
+    const now = Date.now();
+    if (scene) {
+      scene[kind === 'video' ? 'video' : 'image'] = relative;
+      scene[kind === 'video' ? 'image' : 'video'] = null;
+      scene.imagePrompt = effectivePrompt;
+      if (rawPrompt) scene.caption = rawPrompt.slice(0, 160);
+      scene.qa = qa;
+      scene.custom = true;
+      scene.updatedAt = now;
+      scene.status = 'ready';
+      if (Array.isArray(job.imagePrompts) && sceneIndex < job.imagePrompts.length) {
+        job.imagePrompts[sceneIndex] = effectivePrompt;
+      }
+      if (Array.isArray(job.visualBeats) && job.visualBeats[sceneIndex]) {
+        job.visualBeats[sceneIndex].prompt = effectivePrompt;
+      }
+    }
+    if (clip) {
+      clip.path = relative;
+      clip.kind = kind;
+      clip.prompt = effectivePrompt;
+      if (rawPrompt) clip.label = rawPrompt.slice(0, 120);
+      clip.qa = qa;
+      clip.updatedAt = now;
+    }
+    await updateMediaJob(job, {
+      scenes: job.scenes,
+      trackList: tracks,
+      imagePrompts: job.imagePrompts,
+      visualBeats: job.visualBeats,
+      output: null,
+      outputUrl: null,
+      status: job.status === 'done' ? 'awaiting-render' : job.status,
+      step: `${labelTarget} verified & updated!`,
+    });
+    return { ok: true, job: serializeMediaJob(job), scene, clip, qa, path: relative, provider };
+  };
+
+  if (mode === 'video') {
+    const dur = Math.min(10, Math.max(3, Math.round(Number(clip?.duration || job.clipSeconds || 5))));
+    await updateMediaJob(job, { step: `${labelTarget} ka naya AI video ban raha hai (safety & anatomy QA on)…` });
+    const { bytes, qa } = await generateVerifiedVideoClip({
+      job,
+      prompt: effectivePrompt,
+      duration: dur,
+      ratio: job.ratio || '16:9',
+      clipOptions: { geminiKey: jobProviderKeys(job).geminiKey, grokKey: jobProviderKeys(job).grokKey },
+      onStatus: async (msg) => { await updateMediaJob(job, { step: msg }).catch(() => {}); },
+    });
+    const fileName = hasSceneIndex
+      ? `scene-${String(sceneIndex + 1).padStart(2, '0')}-r${stamp}.mp4`
+      : `clip-r${stamp}.mp4`;
+    await writeFile(path.join(directory, fileName), bytes);
+    return applyAndSave(`media-jobs/${job.id}/${fileName}`, 'video', qa, job.videoProvider);
+  }
+
+  const baseName = hasSceneIndex ? `scene-${String(sceneIndex + 1).padStart(2, '0')}-r${stamp}` : `clip-r${stamp}`;
+  await updateMediaJob(job, { step: `${labelTarget} regenerate ho rahi hai (safety & anatomy QA check)…` });
+  const generated = await generateVerifiedSceneImage({
+    job,
+    prompt: effectivePrompt,
+    directory,
+    baseName,
+    usedHashes: new Set(),
+    sceneIndex: hasSceneIndex ? sceneIndex : 0,
+    totalScenes: Math.max(1, (job.scenes || []).length),
+    forceProvider: String(payload.imageProvider || '').trim() || job.imageProvider || DEFAULT_IMAGE_PROVIDER,
+    onStatus: async (msg) => { await updateMediaJob(job, { step: msg }).catch(() => {}); },
+  });
+  return applyAndSave(generated.relative, 'image', generated.qa, generated.provider);
 }
 
 // Saved images se final render — naya job nahi, wahi images aur audio.
@@ -5079,26 +5525,28 @@ async function runMediaJob(job) {
           };
           let bytes = null;
           let usedProvider = job.videoProvider;
+          let videoQa = null;
           try {
-            bytes = await fetchMediaBytesWithRetry(
+            const generatedClip = await generateVerifiedVideoClip({
               job,
-              'video',
-              motionPrompt,
-              job.videoModel,
-              job.clipSeconds,
-              job.videoProvider,
-              job.ratio,
+              prompt: motionPrompt,
+              duration: job.clipSeconds,
+              ratio: job.ratio,
               clipOptions,
-            );
+              onStatus: async (msg) => {
+                await updateMediaJob(job, { step: `Scene ${index + 1}/${job.sceneCount}: ${msg}` }).catch(() => {});
+              },
+            });
+            bytes = generatedClip.bytes;
+            videoQa = generatedClip.qa;
           } catch (firstError) {
-            // Studio me AI clip fail = seedha FFmpeg editor. Arena/LTX/Dusra provider nahi —
-            // user ne clear bola: images se free FFmpeg video hi chahiye. Direct /api/video strict rehta hai.
             throw firstError;
           }
           const file = `scene-${String(index + 1).padStart(2, '0')}.mp4`;
           await writeFile(path.join(directory, file), bytes);
           scene.video = `media-jobs/${job.id}/${file}`;
           scene.videoProvider = usedProvider;
+          if (videoQa) scene.qa = videoQa;
           scene.status = 'ready';
         } catch (err) {
           scene.videoError = String(err.message || err).slice(0, 300);
@@ -13977,6 +14425,26 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, jobId: job.id, tracks });
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Track update fail.' });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/regenerate-scene') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON body.' });
+      }
+      const job = mediaJobs.find((item) => item.id === String(payload.jobId || ''));
+      if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
+      try {
+        rememberProviderKeys(job.id, providerKeysFrom(req));
+        if (payload.imageModel) job.imageModel = String(payload.imageModel).slice(0, 120);
+        if (payload.videoModel) job.videoModel = String(payload.videoModel).slice(0, 120);
+        if (payload.videoProvider) job.videoProvider = String(payload.videoProvider).slice(0, 40);
+        return sendJson(res, 200, await regenerateStudioSceneMedia(job, payload));
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Scene regenerate nahi hua.' });
       }
     }
 

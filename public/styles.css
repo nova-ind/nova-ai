@@ -2587,8 +2587,24 @@ video:-webkit-full-screen {
 .scene-replace-btn { position: absolute; top: 4px; right: 4px; z-index: 4; padding: 2px 6px; border: 1px solid #333740; border-radius: 4px; background: rgba(18, 20, 23, 0.88); color: #c0c3ca; font-size: 9px; cursor: pointer; transition: all 0.15s ease; }
 .scene-replace-btn:hover { background: #242933; color: #fff; border-color: #f0c674; }
 .clip-replace-btn { position: absolute; top: 3px; right: 10px; z-index: 4; padding: 1px 5px; border: 1px solid #333740; border-radius: 4px; background: rgba(18, 20, 23, 0.92); color: #d0d3dc; font-size: 9px; cursor: pointer; opacity: 0; transition: opacity 0.15s ease, border-color 0.15s ease; }
-.track-clip:hover .clip-replace-btn { opacity: 1; }
+.clip-regen-btn { position: absolute; top: 3px; right: 32px; z-index: 4; padding: 1px 5px; border: 1px solid #3a4636; border-radius: 4px; background: rgba(18, 26, 20, 0.92); color: #9ee4bc; font-size: 9px; cursor: pointer; opacity: 0; transition: opacity 0.15s ease, border-color 0.15s ease; }
+.track-clip:hover .clip-replace-btn, .track-clip:hover .clip-regen-btn { opacity: 1; }
 .clip-replace-btn:hover { background: #252b36; color: #f0c674; border-color: #f0c674; }
+.clip-regen-btn:hover { background: #1c3222; color: #fff; border-color: #6bc697; }
+
+/* Selected timeline clip prompt bar & regenerate button in Image Generator */
+.studio-scene-prompt-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; padding: 5px 8px; border: 1px solid #3a2e18; border-radius: 8px; background: #1b160d; font-size: 10.5px; color: #f0c674; }
+.studio-scene-prompt-bar[hidden] { display: none !important; }
+.studio-scene-prompt-tag { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.studio-regen-mode { height: 22px; padding: 0 6px; border: 1px solid #3a3e45; border-radius: 5px; background: #101215; color: #e8e9eb; font-size: 10px; }
+.studio-scene-prompt-clear { border: 0; background: transparent; color: #b5864a; font-size: 15px; line-height: 1; cursor: pointer; padding: 0 3px; }
+.studio-scene-prompt-clear:hover { color: #fff; }
+.studio-regen-btn { width: 100%; margin-top: 8px; padding: 8px 12px; border: 1px solid #d4a74a; border-radius: 8px; background: #241c10; color: #f0c674; font-size: 11px; font-weight: 650; cursor: pointer; transition: all 0.18s ease; }
+.studio-regen-btn:hover { background: #362814; border-color: #f0c674; color: #fff; }
+.studio-regen-btn:disabled { opacity: .5; cursor: wait; }
+.studio-regen-btn[hidden] { display: none !important; }
+.studio-regen-modal-preview { width: 100%; max-height: 170px; object-fit: contain; border-radius: 8px; background: #050607; border: 1px solid #262930; }
+.studio-qa-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 99px; background: #122319; border: 1px solid #2b543b; color: #79cda2; font-size: 10px; }
 
 /* 1-Click scene media picker modal */
 .studio-picker-modal { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.75); backdrop-filter: blur(6px); }

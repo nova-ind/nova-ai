@@ -345,6 +345,14 @@
 
           <section class="panel-section studio-pane" data-pane="images">
             <div class="section-head"><span class="eyebrow">Text to image</span><span class="studio-pill" id="studioImageState">Ready</span></div>
+            <div class="studio-scene-prompt-bar" id="studioScenePromptBar" hidden>
+              <span class="studio-scene-prompt-tag" id="studioScenePromptLabel">Editing Scene #1</span>
+              <select id="studioRegenMode" class="studio-regen-mode" title="Generate as Image or AI Video" aria-label="Regenerate mode">
+                <option value="image" selected>Image</option>
+                <option value="video">AI Video</option>
+              </select>
+              <button type="button" class="studio-scene-prompt-clear" id="studioScenePromptClear" title="Clear clip selection">&times;</button>
+            </div>
             <textarea id="studioImageText" class="studio-textarea" rows="3" placeholder="Scene description — har line ka apna image banega…"></textarea>
             <label class="mini-field studio-provider-field"><span>Image provider</span><select id="studioImageProvider">
                 <option value="" selected>Studio default</option>
@@ -376,6 +384,7 @@
               </select></label>
               <button class="tts-btn" id="studioImageBtn" type="button">Generate images</button>
             </div>
+            <button class="studio-regen-btn" id="studioRegenSceneBtn" hidden type="button">🔁 Regenerate Selected Clip (in place)</button>
             <div class="studio-image-progress" id="studioImageProgress" hidden><span class="track"><i id="studioImageProgressBar"></i></span><span id="studioImageProgressText">0 images</span></div>
             <div class="studio-chatgpt-row" id="studioChatGptInfo" hidden><span id="studioChatGptInfoText">—</span><button type="button" id="studioChatGptOpenBtn">Open story chat</button></div>
             <p class="help" id="studioImageNote">Audio ban jaye to yahan scene likh kar images banayein — ek ek karke timeline me aa jayenge.</p>
