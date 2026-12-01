@@ -348,7 +348,7 @@
             <textarea id="studioImageText" class="studio-textarea" rows="3" placeholder="Scene description — har line ka apna image banega…"></textarea>
             <label class="mini-field studio-provider-field"><span>Image provider</span><select id="studioImageProvider">
                 <option value="" selected>Studio default</option>
-                <option value="gemini">Gemini Imagen 3 · free API</option>
+                <option value="gemini">Gemini 2.5 Flash / Imagen · free API</option>
                 <option value="agnes">Agnes.ai · free API</option>
                 <option value="nvidia">NVIDIA NIM · free</option>
                 <option value="chatgpt">ChatGPT · Nova-AI chat</option>
@@ -502,6 +502,7 @@
             <button class="studio-login studio-login-ghost" id="studioArenaOpenBtnVideo" type="button">Open Arena window</button>
             <p class="help" id="studioArenaNoteVideo">Arena.ai video arena free hai — roz ~2 clips, generation slow (10 min tak).</p>
           </section>
+          </div>
 
           <div class="render-dock">
             <button class="studio-primary" id="studioRender" type="button">Create video <span>→</span></button>
@@ -524,7 +525,6 @@
               </button>
             </div>
           </div>
-          </div>
         </aside>
 
         <div class="studio-resizer studio-resizer-x" id="studioPanelResizer" title="Drag to resize panel"><i></i></div>
@@ -533,6 +533,12 @@
           <div class="studio-preview" id="studioPreviewWrap">
             <video id="studioPreview" playsinline preload="metadata"></video>
             <img id="studioPreviewImg" class="studio-preview-img" alt="Timeline live preview" />
+            <div class="studio-draft-controls" id="studioDraftControls" hidden>
+              <button type="button" class="studio-draft-play" id="studioDraftPlayBtn" title="Play / Pause live timeline preview" aria-label="Play or pause preview">
+                <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+              </button>
+              <span class="studio-draft-label" id="studioDraftLabel">Live Preview</span>
+            </div>
             <div class="studio-preview-empty" id="studioPreviewEmpty">
               <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
               <strong>Your video appears here</strong>

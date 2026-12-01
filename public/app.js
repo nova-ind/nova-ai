@@ -163,6 +163,9 @@ const els = {
   studioAgentBtn: $('studioAgentBtn'),
   studioPreview: $('studioPreview'),
   studioPreviewImg: $('studioPreviewImg'),
+  studioDraftControls: $('studioDraftControls'),
+  studioDraftPlayBtn: $('studioDraftPlayBtn'),
+  studioDraftLabel: $('studioDraftLabel'),
   studioPreviewWrap: $('studioPreviewWrap'),
   studioPreviewEmpty: $('studioPreviewEmpty'),
   studioSave: $('studioSave'),
@@ -360,6 +363,8 @@ const PROVIDERS = {
 const MEDIA_FALLBACK = {
   image: [
     { id: 'auto', title: 'Provider default', note: 'Auto · best free provider', provider: 'auto', status: 'works' },
+    { id: 'gemini-2.5-flash-image', title: 'Gemini 2.5 Flash Image', note: 'Google AI Studio · free API · fast', provider: 'gemini', status: 'works' },
+    { id: 'imagen-3.0-generate-002', title: 'Gemini Imagen 3', note: 'Google AI Studio · high quality', provider: 'gemini', status: 'works' },
     { id: 'agnes-image-2.5-flash', title: 'Agnes image 2.5 flash', note: 'Agnes.ai · free API · 1K–4K', provider: 'agnes', status: 'works' },
     { id: 'black-forest-labs/flux.1-schnell', title: 'FLUX.1 Schnell', note: 'NVIDIA NIM · free · fastest (~4s)', provider: 'nvidia', status: 'works' },
     { id: 'black-forest-labs/flux-3-image-klein', title: 'FLUX 3 Image Klein', note: 'NVIDIA NIM · free · ~5s', provider: 'nvidia', status: 'works' },
@@ -3191,6 +3196,9 @@ function applyStudioMute() {
   els.studioTimeline?.closest('.timeline-track')?.classList.toggle('track-muted', Boolean(muted.video));
   els.studioImageTimeline?.closest('.timeline-track')?.classList.toggle('track-muted', Boolean(muted.image));
   document.querySelector('.timeline-track--audio')?.classList.toggle('track-muted', Boolean(muted.audio));
+  document.querySelectorAll('#studioTracks .multi-track--video').forEach((row) => row.classList.toggle('muted', Boolean(muted.video)));
+  document.querySelectorAll('#studioTracks .multi-track--image').forEach((row) => row.classList.toggle('muted', Boolean(muted.image)));
+  document.querySelectorAll('#studioTracks .multi-track--audio').forEach((row) => row.classList.toggle('muted', Boolean(muted.audio)));
   if (els.studioPreview) els.studioPreview.muted = Boolean(muted.video || muted.audio);
   if (studioState.audio) studioState.audio.muted = Boolean(muted.audio);
 }
@@ -3209,22 +3217,22 @@ function renderStudioSplitMarks() {
   const dock = document.querySelector('.timeline-dock');
   if (!dock) return;
   const marks = Array.isArray(studioState.layout?.splitMarks) ? studioState.layout.splitMarks : [];
-  const duration = studioVideoDuration();
+  const duration = studioTimelineDuration();
+  const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(duration);
+  const scroll = Number(studioState.timelineScroll) || 0;
   for (const seconds of marks) {
+    const left = STUDIO_TIMELINE_HEAD_W + seconds * pps - scroll;
+    if (left < STUDIO_TIMELINE_HEAD_W) continue;
     const mark = document.createElement('span');
     mark.className = 'studio-split-mark';
-    mark.style.left = `calc(92px + (100% - 92px) * ${duration ? Math.min(1, seconds / duration) : 0})`;
+    mark.style.left = `${Math.round(left)}px`;
     mark.title = `Split ${formatStudioClock(seconds)}`;
     dock.append(mark);
   }
 }
 
 function splitStudioAtPlayhead() {
-  if (!els.studioPreview?.src) {
-    toast('Pehle video render karein, phir split karein');
-    return;
-  }
-  const seconds = Number(els.studioPreview.currentTime) || 0;
+  const seconds = Math.round(studioPlayheadTime() * 100) / 100;
   const marks = Array.isArray(studioState.layout?.splitMarks) ? [...studioState.layout.splitMarks] : [];
   marks.push(seconds);
   setStudioLayout({ splitMarks: marks.slice(-24) });
@@ -3428,85 +3436,131 @@ function renderStudioRuler(durationSeconds) {
 }
 
 function studioPlayheadTime() {
+  const isFinalMode = els.studioPreview?.dataset?.mode === 'final';
   const preview = Number(els.studioPreview?.currentTime);
-  if (els.studioPreview?.src && Number.isFinite(preview) && preview > 0) return preview;
+  if (isFinalMode && els.studioPreview?.src && Number.isFinite(preview) && preview > 0) return preview;
   const audio = Number(studioState.audio?.currentTime);
-  if (studioState.audio && Number.isFinite(audio) && audio > 0) return audio;
+  if (studioState.audio && !studioState.audio.paused && Number.isFinite(audio)) return audio;
+  if (studioState.playing) return Number(studioState.playClock) || 0;
+  if (studioState.audio && Number.isFinite(audio) && audio > 0 && !Number(studioState.playClock)) return audio;
   return Number(studioState.playClock) || 0;
+}
+
+function syncStudioDraftOverlay(sceneLabel = '') {
+  if (!els.studioDraftControls) return;
+  const job = currentStudioJob();
+  const hasFinalVideo = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
+  const hasVisuals = Boolean((job?.scenes || []).some((s) => s.image || s.video) || (studioState.assets || []).some((a) => a.kind === 'image' || a.kind === 'video'));
+  if (hasFinalVideo || !hasVisuals) {
+    els.studioDraftControls.hidden = true;
+    return;
+  }
+  els.studioDraftControls.hidden = false;
+  const playing = Boolean(studioState.playing || (studioState.audio && !studioState.audio.paused));
+  if (els.studioDraftPlayBtn) {
+    els.studioDraftPlayBtn.innerHTML = playing
+      ? '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+  }
+  if (els.studioDraftLabel) {
+    const t = formatStudioClock(studioState.playClock || 0);
+    const total = formatStudioClock(studioTimelineDuration());
+    els.studioDraftLabel.textContent = `${sceneLabel || 'Live Preview'} · ${t} / ${total}`;
+  }
 }
 
 function syncStudioPreviewFrame(currentTime) {
   const job = currentStudioJob();
-  if (!job) return;
-
-  const hasFinalVideo = Boolean(job.outputUrl && els.studioPreview?.getAttribute('src') === job.outputUrl);
-  if (hasFinalVideo && !els.studioPreview.paused) {
+  const hasFinalVideo = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
+  if (hasFinalVideo) {
     if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
     if (els.studioPreview) els.studioPreview.style.display = 'block';
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
+    if (els.studioDraftControls) els.studioDraftControls.hidden = true;
     return;
   }
 
-  const scenes = Array.isArray(job.scenes) ? job.scenes : [];
+  const scenes = Array.isArray(job?.scenes) ? job.scenes : [];
   const duration = studioTimelineDuration();
-  const clampedTime = Math.max(0, Math.min(duration, currentTime));
+  const clampedTime = Math.max(0, Math.min(duration, Number(currentTime) || 0));
 
   let activeMedia = null;
   let activeKind = 'image';
   let clipStart = 0;
+  let activeLabel = '';
 
-  // 1. Check timeline tracks for active clip at clampedTime
-  const tracks = typeof studioTrackList === 'function' ? studioTrackList(job) : [];
-  const videoTrack = tracks.find((t) => t.type === 'video' && !t.muted);
-  const imageTrack = tracks.find((t) => t.type === 'image' && !t.muted);
+  const globalMuted = studioState.layout?.muted || {};
+  const tracks = job && typeof studioTrackList === 'function' ? studioTrackList(job) : [];
 
-  if (videoTrack) {
-    const vClips = studioTrackClips(job, videoTrack, true);
-    for (const c of vClips) {
+  // 1. Check overlay tracks first (topmost custom visual track clips win at clampedTime)
+  const typeSeen = {};
+  const primaryTracks = [];
+  const overlayTracks = [];
+  for (const t of tracks) {
+    const isPrimary = !typeSeen[t.type];
+    typeSeen[t.type] = true;
+    if (t.hidden || t.muted) continue;
+    if (t.type === 'video' && globalMuted.video) continue;
+    if (t.type === 'image' && globalMuted.image) continue;
+    if (t.type === 'video' || t.type === 'image') {
+      if (isPrimary) primaryTracks.push({ track: t, isPrimary: true });
+      else overlayTracks.push({ track: t, isPrimary: false });
+    }
+  }
+
+  for (const { track, isPrimary } of [...overlayTracks, ...primaryTracks]) {
+    if (activeMedia) break;
+    const clips = studioTrackClips(job, track, isPrimary);
+    for (const c of clips) {
       const start = Number(c.start) || 0;
       const dur = Number(c.duration) || 0;
       if (clampedTime >= start && clampedTime < (start + dur) && c.path) {
         activeMedia = c.path;
-        activeKind = c.kind || 'image';
+        activeKind = c.kind || (track.type === 'video' ? 'video' : 'image');
         clipStart = start;
+        activeLabel = c.label || '';
         break;
       }
     }
   }
 
-  if (!activeMedia && imageTrack) {
-    const iClips = studioTrackClips(job, imageTrack, true);
-    for (const c of iClips) {
-      const start = Number(c.start) || 0;
-      const dur = Number(c.duration) || 0;
-      if (clampedTime >= start && clampedTime < (start + dur) && c.path) {
-        activeMedia = c.path;
-        activeKind = 'image';
-        clipStart = start;
-        break;
-      }
-    }
-  }
-
-  // 2. If no clip matched from tracks, match from job.scenes / visualBeats
-  if (!activeMedia && scenes.length > 0) {
+  // 2. Fallback: match directly from job.scenes / visualBeats
+  if (!activeMedia && scenes.length > 0 && !globalMuted.video && !globalMuted.image) {
     let matchedScene = null;
-    if (job.visualBeats && Array.isArray(job.visualBeats) && job.visualBeats.length === scenes.length) {
+    let matchedIdx = 0;
+    if (Array.isArray(job?.visualBeats) && job.visualBeats.length === scenes.length) {
       for (let i = 0; i < scenes.length; i++) {
         const beat = job.visualBeats[i];
-        if (beat && clampedTime >= beat.start && clampedTime < beat.end) {
+        if (beat && clampedTime >= Number(beat.start || 0) && clampedTime < Number(beat.end || 0)) {
           matchedScene = scenes[i];
+          matchedIdx = i;
+          clipStart = Number(beat.start || 0);
           break;
         }
       }
     }
     if (!matchedScene) {
-      const idx = Math.min(scenes.length - 1, Math.floor((clampedTime / Math.max(1, duration)) * scenes.length));
-      matchedScene = scenes[idx];
+      matchedIdx = Math.min(scenes.length - 1, Math.floor((clampedTime / Math.max(1, duration)) * scenes.length));
+      matchedScene = scenes[matchedIdx];
+      clipStart = (duration / Math.max(1, scenes.length)) * matchedIdx;
     }
     if (matchedScene) {
       activeMedia = matchedScene.video || matchedScene.image;
       activeKind = matchedScene.video ? 'video' : 'image';
+      activeLabel = `Scene ${matchedIdx + 1}`;
+    }
+  }
+
+  // 3. Fallback: if user imported images/videos before creating a job, preview imported assets!
+  if (!activeMedia && !job) {
+    const importedVisuals = (studioState.assets || []).filter((a) => a.kind === 'image' || a.kind === 'video');
+    if (importedVisuals.length) {
+      const idx = Math.min(importedVisuals.length - 1, Math.floor((clampedTime / Math.max(1, duration)) * importedVisuals.length));
+      const asset = importedVisuals[idx];
+      activeMedia = asset.path;
+      activeKind = asset.kind;
+      clipStart = (duration / importedVisuals.length) * idx;
+      activeLabel = asset.name || `Clip ${idx + 1}`;
     }
   }
 
@@ -3520,22 +3574,26 @@ function syncStudioPreviewFrame(currentTime) {
       if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
       if (els.studioPreview) {
         els.studioPreview.style.display = 'block';
+        els.studioPreview.dataset.mode = 'clip';
+        els.studioPreview.muted = true; // Master audio plays via studioState.audio in draft mode
         if (els.studioPreview.getAttribute('src') !== mediaUrl) {
           els.studioPreview.src = mediaUrl;
         }
         const offset = Math.max(0, clampedTime - clipStart);
-        if (Math.abs(els.studioPreview.currentTime - offset) > 0.15) {
+        if (Math.abs((els.studioPreview.currentTime || 0) - offset) > 0.25) {
           try { els.studioPreview.currentTime = offset; } catch {}
         }
         if (studioState.playing && els.studioPreview.paused) {
           els.studioPreview.play().catch(() => {});
+        } else if (!studioState.playing && !els.studioPreview.paused) {
+          els.studioPreview.pause();
         }
       }
     } else {
-      if (els.studioPreview && !els.studioPreview.paused) {
-        els.studioPreview.pause();
+      if (els.studioPreview) {
+        if (!els.studioPreview.paused) els.studioPreview.pause();
+        els.studioPreview.style.display = 'none';
       }
-      if (els.studioPreview) els.studioPreview.style.display = 'none';
       if (els.studioPreviewImg) {
         els.studioPreviewImg.style.display = 'block';
         if (els.studioPreviewImg.getAttribute('src') !== mediaUrl) {
@@ -3543,16 +3601,19 @@ function syncStudioPreviewFrame(currentTime) {
         }
       }
     }
-  } else if (!hasFinalVideo) {
+    syncStudioDraftOverlay(activeLabel);
+  } else {
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = false;
     if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
     if (els.studioPreview) els.studioPreview.style.display = 'none';
+    syncStudioDraftOverlay('');
   }
 }
 
 function updateStudioPlayhead() {
   const duration = studioTimelineDuration();
   const current = Math.max(0, Math.min(duration, studioPlayheadTime()));
+  studioState.playClock = current;
   const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(duration);
   const left = STUDIO_TIMELINE_HEAD_W + current * pps - (studioState.timelineScroll || 0);
   if (els.studioPlayhead) els.studioPlayhead.style.left = `${Math.max(STUDIO_TIMELINE_HEAD_W - 4, left)}px`;
@@ -3569,25 +3630,29 @@ function syncStudioTimelineScroll() {
     if (Math.abs((lane.scrollLeft || 0) - scroll) > 1) lane.scrollLeft = scroll;
   });
   updateStudioPlayhead();
+  renderStudioSplitMarks();
 }
 
 function syncStudioPlayButton() {
   if (!els.studioTimelinePlay) return;
-  const hasVideo = Boolean(els.studioPreview?.getAttribute('src'));
+  const isFinalVideo = els.studioPreview?.dataset?.mode === 'final' && Boolean(els.studioPreview?.getAttribute('src'));
   const playing = studioState.playing
-    || (hasVideo && els.studioPreview && !els.studioPreview.paused)
+    || (isFinalVideo && els.studioPreview && !els.studioPreview.paused)
     || Boolean(studioState.audio && !studioState.audio.paused);
   els.studioTimelinePlay.innerHTML = playing
     ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" /></svg>'
     : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>';
   els.studioTimelinePlay.title = playing ? 'Pause' : 'Play';
+  syncStudioDraftOverlay();
 }
 
 function studioSeekTo(seconds) {
   const duration = studioTimelineDuration();
   const target = studioClamp(seconds, 0, duration);
   studioState.playClock = target;
-  if (els.studioPreview?.src) {
+  studioState.playStartOffset = target;
+  studioState.playStartedAt = performance.now();
+  if (els.studioPreview?.dataset?.mode === 'final' && els.studioPreview?.src) {
     try { els.studioPreview.currentTime = target; } catch { /* not seekable yet */ }
   }
   if (studioState.audio) {
@@ -3605,9 +3670,10 @@ function studioPlaybackLoop() {
   const tick = () => {
     if (!studioState.playing) return;
     const preview = els.studioPreview;
+    const isFinalMode = preview?.dataset?.mode === 'final';
     const audio = studioState.audio;
     let current = studioState.playClock;
-    if (preview?.src && !preview.paused) {
+    if (isFinalMode && preview?.src && !preview.paused) {
       current = Number(preview.currentTime) || current;
     } else if (audio && !audio.paused) {
       current = Number(audio.currentTime) || current;
@@ -3618,6 +3684,8 @@ function studioPlaybackLoop() {
     if (current >= duration) {
       studioState.playClock = duration;
       studioState.playing = false;
+      if (audio && !audio.paused) audio.pause();
+      if (!isFinalMode && preview && !preview.paused) preview.pause();
       updateStudioPlayhead();
       syncStudioPlayButton();
       return;
@@ -3652,7 +3720,7 @@ function startVirtualStudioPlayback() {
 
 async function toggleStudioPlayback() {
   const job = currentStudioJob();
-  const hasRenderedVideo = Boolean(job?.outputUrl && els.studioPreview?.getAttribute('src') === job.outputUrl);
+  const hasRenderedVideo = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
   const hasAudio = Boolean(studioState.audio);
 
   if (studioState.playing) {
@@ -3666,6 +3734,7 @@ async function toggleStudioPlayback() {
     if (hasRenderedVideo) {
       if (els.studioPreview.paused) {
         studioState.audio?.pause();
+        if (els.studioPreview.currentTime >= studioTimelineDuration() - 0.05) els.studioPreview.currentTime = 0;
         await els.studioPreview.play();
         studioState.playClock = Number(els.studioPreview.currentTime) || 0;
         startStudioPlayback();
@@ -3676,7 +3745,7 @@ async function toggleStudioPlayback() {
     } else if (hasAudio) {
       // Draft mode before rendering: play audio synchronized with visual scenes!
       if (studioState.audio.paused) {
-        els.studioPreview?.pause();
+        if (studioState.playClock >= studioTimelineDuration() - 0.05) studioState.playClock = 0;
         studioState.audio.currentTime = Math.min(studioState.playClock, studioState.audio.duration || studioState.playClock);
         await studioState.audio.play();
         startStudioPlayback();
@@ -4040,9 +4109,14 @@ function setupStudioTimeline() {
   els.studioPreview?.addEventListener('play', syncStudioPlayButton);
   els.studioPreview?.addEventListener('pause', syncStudioPlayButton);
   els.studioTimelinePlay?.addEventListener('click', toggleStudioPlayback);
+  els.studioDraftPlayBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleStudioPlayback();
+  });
+  els.studioPreviewImg?.addEventListener('click', toggleStudioPlayback);
   els.studioTimelineHome?.addEventListener('click', () => studioSeekTo(0));
-  els.studioPrevFrame?.addEventListener('click', () => studioSeekTo((Number(els.studioPreview?.currentTime) || 0) - 1 / 30));
-  els.studioNextFrame?.addEventListener('click', () => studioSeekTo((Number(els.studioPreview?.currentTime) || 0) + 1 / 30));
+  els.studioPrevFrame?.addEventListener('click', () => studioSeekTo(studioPlayheadTime() - 1 / 30));
+  els.studioNextFrame?.addEventListener('click', () => studioSeekTo(studioPlayheadTime() + 1 / 30));
   els.studioSplit?.addEventListener('click', splitStudioAtPlayhead);
   els.studioSnap?.addEventListener('click', toggleStudioSnap);
   els.studioZoomOut?.addEventListener('click', () => zoomStudioClips(-1));
@@ -5398,7 +5472,7 @@ async function openStudioChatGptChat() {
   }
 }
 
-function openStudioSceneMediaPicker(job, sceneIndex) {
+function openStudioSceneMediaPicker(job, sceneIndex, customClip = null) {
   const existingPicker = document.getElementById('studioSceneMediaPicker');
   if (existingPicker) existingPicker.remove();
 
@@ -5407,11 +5481,14 @@ function openStudioSceneMediaPicker(job, sceneIndex) {
   modal.className = 'studio-picker-modal';
 
   const assets = (studioState.assets || []).filter((a) => a.kind === 'image' || a.kind === 'video');
+  const titleLabel = Number.isInteger(sceneIndex) && sceneIndex >= 0
+    ? `Scene ${sceneIndex + 1} ka Media Badlein`
+    : `${customClip?.label || 'Clip'} ka Media Badlein`;
 
   modal.innerHTML = `
     <div class="studio-picker-card">
       <div class="studio-picker-head">
-        <strong>Scene ${sceneIndex + 1} ka Media Badlein</strong>
+        <strong>${escapeHtml(titleLabel)}</strong>
         <button type="button" class="studio-picker-close">&times;</button>
       </div>
       <div class="studio-picker-upload">
@@ -5437,6 +5514,18 @@ function openStudioSceneMediaPicker(job, sceneIndex) {
     if (e.target === modal) modal.remove();
   });
 
+  const applyReplacement = async (asset) => {
+    await studioTrackAction(job.id, 'replace-scene-media', {
+      sceneIndex: Number.isInteger(sceneIndex) && sceneIndex >= 0 ? sceneIndex : undefined,
+      trackId: customClip?.trackId || undefined,
+      clipId: customClip?.clipId || undefined,
+      mediaUrl: asset.path,
+      kind: asset.kind,
+    });
+    toast(Number.isInteger(sceneIndex) && sceneIndex >= 0 ? `Scene ${sceneIndex + 1} updated!` : 'Clip media updated!');
+    modal.remove();
+  };
+
   const fileInput = modal.querySelector('#scenePickerFileInput');
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
@@ -5444,13 +5533,8 @@ function openStudioSceneMediaPicker(job, sceneIndex) {
     toast(`Uploading ${file.name}…`);
     try {
       const asset = await uploadStudioAsset(file, 'scene');
-      await studioTrackAction(job.id, 'replace-scene-media', {
-        sceneIndex,
-        mediaUrl: asset.path,
-        kind: asset.kind,
-      });
-      toast(`Scene ${sceneIndex + 1} updated!`);
-      modal.remove();
+      renderStudioAssets();
+      await applyReplacement(asset);
     } catch (err) {
       toast(err.message || 'Media replace failed');
     }
@@ -5468,13 +5552,7 @@ function openStudioSceneMediaPicker(job, sceneIndex) {
     item.append(thumb, name);
     item.addEventListener('click', async () => {
       try {
-        await studioTrackAction(job.id, 'replace-scene-media', {
-          sceneIndex,
-          mediaUrl: asset.path,
-          kind: asset.kind,
-        });
-        toast(`Scene ${sceneIndex + 1} updated!`);
-        modal.remove();
+        await applyReplacement(asset);
       } catch (err) {
         toast(err.message || 'Media replace failed');
       }
@@ -5500,11 +5578,14 @@ function attachClipTrimHandlers(node, track, clip, job) {
     handle.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
+      const wasDraggable = node.draggable;
+      node.draggable = false;
       handle.classList.add('active');
       node.classList.add('trimming');
       const startX = e.clientX;
       const initialStart = Number(clip.start) || 0;
       const initialDuration = Number(clip.duration) || 5;
+      const initialEnd = initialStart + initialDuration;
       const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(studioTimelineDuration());
 
       let currentStart = initialStart;
@@ -5514,18 +5595,20 @@ function attachClipTrimHandlers(node, track, clip, job) {
         const deltaPx = moveEvt.clientX - startX;
         const deltaSec = deltaPx / pps;
         if (isLeft) {
-          const newStart = Math.max(0, initialStart + deltaSec);
-          const newDur = Math.max(0.2, initialDuration - (newStart - initialStart));
+          const maxStart = Math.max(0, initialEnd - 0.3);
+          const newStart = Math.max(0, Math.min(maxStart, initialStart + deltaSec));
+          const newDur = Math.max(0.3, initialEnd - newStart);
           currentStart = Math.round(newStart * 100) / 100;
           currentDuration = Math.round(newDur * 100) / 100;
           node.style.left = `${Math.round(currentStart * pps)}px`;
           node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
         } else {
-          const newDur = Math.max(0.2, initialDuration + deltaSec);
+          const newDur = Math.max(0.3, initialDuration + deltaSec);
           currentDuration = Math.round(newDur * 100) / 100;
           node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
         }
         if (durLabel) durLabel.textContent = formatStudioClock(currentDuration);
+        node.title = `${clip.label} · ${formatStudioClock(currentDuration)}`;
       };
 
       const onPointerUp = async () => {
@@ -5533,13 +5616,17 @@ function attachClipTrimHandlers(node, track, clip, job) {
         window.removeEventListener('pointerup', onPointerUp);
         handle.classList.remove('active');
         node.classList.remove('trimming');
+        node.draggable = wasDraggable;
 
+        if (currentStart === initialStart && currentDuration === initialDuration) return;
         clip.start = currentStart;
         clip.duration = currentDuration;
         await studioTrackAction(job.id, 'update-clip', {
           trackId: track.id,
           clipId: clip.id,
           sceneIndex: clip.sceneIndex,
+          path: clip.path || undefined,
+          label: clip.label || undefined,
           start: currentStart,
           duration: currentDuration,
         });
@@ -5736,9 +5823,11 @@ function renderStudioDashboard() {
       .map(({ index }) => `S${index + 1}`),
   ], 'wait');
 
-  els.studioResumeBtn.hidden = !['error', 'awaiting-render', 'cancelled'].includes(job.status);
+  const canResume = ['error', 'awaiting-render', 'cancelled'].includes(job.status)
+    || (job.status !== 'done' && job.running === false);
+  els.studioResumeBtn.hidden = !canResume;
   // User ke control: chalu video roke (Stop) ya project poori tarah delete kare.
-  const jobActive = ['queued', 'story', 'assets', 'voice', 'rendering'].includes(job.status);
+  const jobActive = ['queued', 'story', 'assets', 'voice', 'rendering'].includes(job.status) && job.running !== false;
   if (els.studioStopBtn) {
     els.studioStopBtn.hidden = !jobActive;
     els.studioStopBtn.textContent = job.status === 'rendering' ? 'Stop render' : 'Stop';
@@ -5750,19 +5839,21 @@ function renderStudioDashboard() {
   // Preview video — current project ka output, warna draft preview mode me timeline frame.
   const previewJob = job.outputUrl ? job : null;
   const previewUrl = previewJob?.outputUrl || '';
-  if (previewUrl && els.studioPreview.dataset.src !== previewUrl) {
+  if (previewUrl && (els.studioPreview.dataset.src !== previewUrl || els.studioPreview.dataset.mode !== 'final')) {
     els.studioPreview.src = previewUrl;
     els.studioPreview.dataset.src = previewUrl;
     els.studioPreview.dataset.job = previewJob.id;
+    els.studioPreview.dataset.mode = 'final';
     els.studioPreviewEmpty.hidden = true;
     if (els.studioPreview.dataset.controls !== '1') {
       els.studioPreview.parentElement.append(playerControls(els.studioPreview, previewJob.id));
       els.studioPreview.dataset.controls = '1';
     }
-  } else if (!previewUrl) {
+  } else if (!previewUrl && els.studioPreview.dataset.mode === 'final') {
     els.studioPreview.removeAttribute('src');
     els.studioPreview.dataset.src = '';
     els.studioPreview.dataset.job = '';
+    els.studioPreview.dataset.mode = '';
   }
   syncStudioPreviewFrame(studioPlayheadTime());
 }
@@ -5918,13 +6009,14 @@ function studioTrackClips(job, track, isPrimary = true) {
       scenes.forEach((scene, sceneIndex) => {
         const beat = job.visualBeats?.[sceneIndex];
         const start = Number.isFinite(Number(beat?.start)) ? Number(beat.start) : perScene * sceneIndex;
+        const end = Number(beat?.end);
         clips.push({
           id: `fx_${sceneIndex}`,
           kind: 'fx',
           label: fx.join(' + '),
           path: null,
           start,
-          duration: perScene,
+          duration: end > start ? end - start : perScene,
           sceneIndex,
         });
       });
@@ -5992,14 +6084,15 @@ function studioTrackIcon(type) {
 function renderStudioTracks(job) {
   const container = els.studioTracks;
   if (!container) return;
+  const preservedScroll = Number(studioState.timelineScroll) || 0;
   container.replaceChildren();
   const tracks = studioTrackList(job);
   if (!tracks.length) return;
   // Ek scale poore timeline par: ruler, har clip aur playhead ek hi pps par.
   const timelineDuration = studioTimelineDuration();
-  studioState.timelineScroll = 0;
   const pendingClips = [];
   const typeSeen = {};
+  const globalMuted = studioState.layout?.muted || {};
   for (const track of tracks) {
     const isPrimary = !typeSeen[track.type];
     typeSeen[track.type] = true;
@@ -6008,7 +6101,7 @@ function renderStudioTracks(job) {
     row.className = `multi-track multi-track--${track.type}`;
     row.dataset.trackId = track.id;
     row.dataset.trackType = track.type;
-    if (track.muted) row.classList.add('muted');
+    if (track.muted || globalMuted[track.type]) row.classList.add('muted');
 
     const head = document.createElement('div');
     head.className = 'multi-track-head';
@@ -6040,8 +6133,9 @@ function renderStudioTracks(job) {
       studioTrackAction(job.id, 'update-track', { trackId: track.id, locked: !track.locked });
     });
     rowTop.append(title, typeTag, muteBtn, lockBtn);
+    const clips = studioTrackClips(job, track, isPrimary);
     const count = document.createElement('small');
-    count.textContent = `${track.clips?.length || 0} clips`;
+    count.textContent = `${clips.length} clips`;
     head.append(rowTop, count);
 
     const lane = document.createElement('div');
@@ -6050,7 +6144,6 @@ function renderStudioTracks(job) {
     const canvas = document.createElement('div');
     canvas.className = 'multi-track-canvas';
     lane.append(canvas);
-    const clips = studioTrackClips(job, track, isPrimary);
     if (!clips.length) {
       const hint = document.createElement('span');
       hint.className = 'studio-hint';
@@ -6065,6 +6158,12 @@ function renderStudioTracks(job) {
       node.dataset.kind = clip.kind;
       node.dataset.trackId = track.id;
       node.dataset.clipId = clip.id;
+      node.dataset.track = track.type;
+      if (clip.sceneIndex !== null && clip.sceneIndex !== undefined) {
+        node.dataset.index = String(clip.sceneIndex);
+      } else if (track.type === 'audio') {
+        node.dataset.index = '0';
+      }
       node.dataset.start = String(clip.start || 0);
       node.dataset.duration = String(clip.duration || 0);
       node.title = `${clip.label} · ${formatStudioClock(clip.duration || 0)}`;
@@ -6072,11 +6171,58 @@ function renderStudioTracks(job) {
       const clipStart = Math.max(0, Number(clip.start) || 0);
       const clipDuration = Math.max(0, Number(clip.duration) || 0);
       pendingClips.push({ node, clipStart, clipDuration });
-      // Clip par click = playhead us clip ke start par.
+      // Clip par click = select + playhead us clip ke start par.
       node.addEventListener('click', (event) => {
-        if (event.target.closest('.clip-del')) return;
-        studioSeekTo(clipStart);
+        if (event.target.closest('.clip-del') || event.target.closest('.clip-replace-btn') || event.target.closest('.clip-handle')) return;
+        if (node.dataset.index !== undefined) {
+          selectStudioClip(track.type, Number(node.dataset.index), event);
+        }
+        if (!(event.ctrlKey || event.metaKey || event.shiftKey)) {
+          studioSeekTo(clipStart);
+        }
       });
+
+      // Drag-and-drop scene reordering directly on timeline track clips (#2 -> #11, #11 -> #4)
+      if ((track.type === 'video' || track.type === 'image') && clip.sceneIndex !== null && clip.sceneIndex !== undefined && !track.locked) {
+        node.draggable = true;
+        node.addEventListener('dragstart', (event) => {
+          if (event.target.closest('.clip-handle')) {
+            event.preventDefault();
+            return;
+          }
+          event.dataTransfer.setData('application/x-nova-scene-index', String(clip.sceneIndex));
+          event.dataTransfer.effectAllowed = 'move';
+          node.classList.add('dragging-clip');
+        });
+        node.addEventListener('dragend', () => {
+          node.classList.remove('dragging-clip');
+          document.querySelectorAll('.track-clip.drag-over').forEach((el) => el.classList.remove('drag-over'));
+        });
+        node.addEventListener('dragover', (event) => {
+          if (event.dataTransfer?.types?.includes('application/x-nova-scene-index')) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = 'move';
+            node.classList.add('drag-over');
+          }
+        });
+        node.addEventListener('dragleave', () => {
+          node.classList.remove('drag-over');
+        });
+        node.addEventListener('drop', async (event) => {
+          const rawIdx = event.dataTransfer?.getData('application/x-nova-scene-index');
+          if (!rawIdx) return;
+          event.preventDefault();
+          event.stopPropagation();
+          node.classList.remove('drag-over');
+          const fromIndex = parseInt(rawIdx, 10);
+          const toIndex = Number(clip.sceneIndex);
+          if (!isNaN(fromIndex) && !isNaN(toIndex) && fromIndex !== toIndex) {
+            await studioTrackAction(job.id, 'reorder-scenes', { fromIndex, toIndex });
+          }
+        });
+      }
+
       if (clip.path && (clip.kind === 'image' || clip.kind === 'video')) {
         const thumb = document.createElement(clip.kind === 'image' ? 'img' : 'video');
         thumb.src = `/api/file?path=${encodeURIComponent(clip.path)}`;
@@ -6103,15 +6249,15 @@ function renderStudioTracks(job) {
         });
         node.append(del);
       }
-      if (clip.sceneIndex !== null && clip.sceneIndex !== undefined) {
+      if (clip.kind === 'image' || clip.kind === 'video') {
         const repBtn = document.createElement('button');
         repBtn.type = 'button';
         repBtn.className = 'clip-replace-btn';
-        repBtn.title = 'Media badlein';
+        repBtn.title = '1-Click me media badlein';
         repBtn.textContent = '🔄';
         repBtn.addEventListener('click', (event) => {
           event.stopPropagation();
-          openStudioSceneMediaPicker(job, clip.sceneIndex);
+          openStudioSceneMediaPicker(job, clip.sceneIndex, { trackId: track.id, clipId: clip.id, label: clip.label });
         });
         node.append(repBtn);
       }
@@ -6133,15 +6279,17 @@ function renderStudioTracks(job) {
 
     // Import panel se drag karke clip drop karo.
     lane.addEventListener('dragover', (event) => {
-      event.preventDefault();
-      row.classList.add('drop-target');
+      if (event.dataTransfer?.types?.includes('application/x-nova-asset')) {
+        event.preventDefault();
+        row.classList.add('drop-target');
+      }
     });
     lane.addEventListener('dragleave', () => row.classList.remove('drop-target'));
     lane.addEventListener('drop', (event) => {
-      event.preventDefault();
-      row.classList.remove('drop-target');
       const raw = event.dataTransfer?.getData('application/x-nova-asset');
       if (!raw) return;
+      event.preventDefault();
+      row.classList.remove('drop-target');
       let asset;
       try { asset = JSON.parse(raw); } catch { return; }
       if (!asset?.path) return;
@@ -6178,6 +6326,9 @@ function renderStudioTracks(job) {
     node.style.left = `${Math.round(clipStart * pps)}px`;
     node.style.width = `${Math.max(26, Math.round(clipDuration * pps))}px`;
   });
+  const firstLane = container.querySelector('.multi-track-lane');
+  const maxScroll = firstLane ? Math.max(0, firstLane.scrollWidth - firstLane.clientWidth) : 0;
+  studioState.timelineScroll = Math.min(preservedScroll, maxScroll);
   syncStudioTimelineScroll();
 }
 

@@ -938,9 +938,16 @@ const IMAGE_STYLES = {
 // App ke andar dikhne wala model list — SIRF free models (paid koi nahi).
 // Har entry me "provider" hai — user model chunte hi provider bhi switch ho jata hai,
 // aur "status" se pata chalta hai model live hai ya key me locked.
+const GEMINI_IMAGE_MODELS = [
+  'gemini-2.5-flash-image',
+  'gemini-2.0-flash-exp-image-generation',
+  'imagen-3.0-generate-002',
+];
 const FREE_MEDIA_MODELS = {
   image: [
     { id: 'auto', title: 'Provider default', note: 'Auto · best free provider', provider: 'auto', status: 'works' },
+    { id: 'gemini-2.5-flash-image', title: 'Gemini 2.5 Flash Image', note: 'Google AI Studio · free API · fast', provider: 'gemini', status: 'works' },
+    { id: 'imagen-3.0-generate-002', title: 'Gemini Imagen 3', note: 'Google AI Studio · high quality', provider: 'gemini', status: 'works' },
     ...AGNES_IMAGE_MODELS.map((id) => ({
       id,
       title: id.replace('agnes-', 'Agnes ').replace(/-/g, ' '),
@@ -2111,6 +2118,14 @@ async function updateMediaJob(job, patch) {
   // Har progress tick + har scene par autosave — app band ho jaye to wahin se resume.
   Object.assign(job, patch, { autosaveAt: Date.now(), updatedAt: Date.now() });
   await saveMediaJobs().catch(() => {});
+}
+
+function serializeMediaJob(job) {
+  if (!job) return job;
+  return {
+    ...job,
+    running: mediaRunning.has(job.id) || ffmpegChildren.has(job.id),
+  };
 }
 
 /* ---------------------- Multi-track timeline model ------------------------- */
@@ -3458,18 +3473,24 @@ async function createMediaJob(payload = {}) {
     .slice(0, 8);
   const sourceAssets = studio ? normalizeStudioAssets(payload.sourceAssets) : [];
   let bgmPath = null;
+  let bgmAbs = null;
   if (studio && payload.bgmPath) {
-    bgmPath = resolveJobAudioPath(payload.bgmPath);
-    if (bgmPath && !path.isAbsolute(String(payload.bgmPath))) {
-      bgmPath = path.relative(WORKSPACE, bgmPath).replace(/\\/g, '/');
+    bgmAbs = resolveJobAudioPath(payload.bgmPath);
+    if (bgmAbs) {
+      bgmPath = path.isAbsolute(String(payload.bgmPath))
+        ? bgmAbs
+        : path.relative(WORKSPACE, bgmAbs).replace(/\\/g, '/');
     }
   }
 
   let audioPath = null;
+  let audioAbs = null;
   if (payload.audioPath) {
-    audioPath = resolveJobAudioPath(payload.audioPath);
-    if (audioPath && !path.isAbsolute(String(payload.audioPath))) {
-      audioPath = path.relative(WORKSPACE, audioPath).replace(/\\/g, '/');
+    audioAbs = resolveJobAudioPath(payload.audioPath);
+    if (audioAbs) {
+      audioPath = path.isAbsolute(String(payload.audioPath))
+        ? audioAbs
+        : path.relative(WORKSPACE, audioAbs).replace(/\\/g, '/');
     }
   }
 
@@ -3483,8 +3504,8 @@ async function createMediaJob(payload = {}) {
     }
   }
 
-  const audioDuration = audioPath ? await probeAudioDuration(audioPath) : 0;
-  const audioName = audioPath ? path.basename(audioPath) : null;
+  const audioDuration = audioAbs ? await probeAudioDuration(audioAbs) : 0;
+  const audioName = audioAbs ? path.basename(audioAbs) : null;
   const storyAudioDuration = storyAudioAbs ? await probeAudioDuration(storyAudioAbs) : 0;
   const sourceVideoDuration = sourceAssets
     .filter((asset) => asset.kind === 'video')
@@ -4987,7 +5008,9 @@ async function runMediaJob(job) {
           scenes: job.scenes,
           stage: 'assets',
           completedScenes: ready,
-          step: `Scene ${index + 1}/${visualBeats.length} ki image ready — voice track ke saath timeline me add ho gayi…`,
+          step: job.type === 'song'
+            ? `Scene ${index + 1}/${visualBeats.length} ki image ready — song track ke saath timeline me add ho gayi…`
+            : `Scene ${index + 1}/${visualBeats.length} ki image ready — voice track ke saath timeline me add ho gayi…`,
           progress: 26 + Math.round(((index + 1) / visualBeats.length) * 39),
         });
       });
@@ -9791,45 +9814,83 @@ async function generateGeminiImages(prompt, count = 1, options = {}) {
   const keys = geminiKeyCandidates(options);
   if (!keys.length) throw new Error('Gemini API key nahi hai — Settings me "Gemini / Google AI" key daalo.');
   const base = 'https://generativelanguage.googleapis.com/v1beta';
-  const model = String(options.model || 'imagen-3.0-generate-002').trim();
+  const rawModel = String(options.model || '').trim();
+  const isGeminiImageModel = /^(gemini-.*image|imagen-)/i.test(rawModel);
+  const candidates = isGeminiImageModel
+    ? [...new Set([rawModel, ...GEMINI_IMAGE_MODELS])]
+    : GEMINI_IMAGE_MODELS;
   const sampleCount = Math.min(4, Math.max(1, Number(count) || 1));
   const aspectRatio = options.ratio === '9:16' ? '9:16' : '16:9';
+  const ratioHint = options.ratio === '9:16' ? 'Vertical 9:16 aspect ratio.' : 'Widescreen 16:9 cinematic aspect ratio.';
 
   let lastError = null;
   for (const key of keys) {
-    try {
-      const response = await fetch(`${base}/models/${model}:predict`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': key,
-        },
-        body: JSON.stringify({
-          instances: [{ prompt: String(prompt || '').slice(0, 1000) }],
-          parameters: {
-            sampleCount,
-            aspectRatio,
-            outputMimeType: 'image/jpeg',
-          },
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
+    for (const model of candidates) {
+      try {
+        if (/^imagen-/i.test(model)) {
+          const response = await fetch(`${base}/models/${model}:predict`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify({
+              instances: [{ prompt: String(prompt || '').slice(0, 1000) }],
+              parameters: {
+                sampleCount,
+                aspectRatio,
+                outputMimeType: 'image/jpeg',
+              },
+            }),
+            signal: AbortSignal.timeout(60_000),
+          });
+          if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(`Gemini Imagen (${model}) error (${response.status}): ${detail.slice(0, 160)}`);
+          }
+          const data = await response.json();
+          const predictions = Array.isArray(data?.predictions) ? data.predictions : [];
+          const images = predictions
+            .map((p) => (p.bytesBase64Encoded ? Buffer.from(p.bytesBase64Encoded, 'base64') : null))
+            .filter(Boolean);
+          if (!images.length) throw new Error(`Gemini (${model}) ne koi image return nahi ki.`);
+          return images;
+        }
 
-      if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(`Gemini Imagen error (${response.status}): ${detail.slice(0, 160)}`);
+        // Native Gemini Image Generation (:generateContent with responseModalities: IMAGE)
+        const images = [];
+        for (let i = 0; i < sampleCount; i += 1) {
+          const response = await fetch(`${base}/models/${model}:generateContent`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: `${String(prompt || '').slice(0, 900)}. ${ratioHint}` }] }],
+              generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+            }),
+            signal: AbortSignal.timeout(60_000),
+          });
+          if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(`Gemini Image (${model}) error (${response.status}): ${detail.slice(0, 160)}`);
+          }
+          const data = await response.json();
+          const parts = data?.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            const b64 = part?.inlineData?.data || part?.inline_data?.data;
+            if (b64) {
+              images.push(Buffer.from(b64, 'base64'));
+              break;
+            }
+          }
+        }
+        if (!images.length) throw new Error(`Gemini (${model}) ne koi image return nahi ki.`);
+        return images;
+      } catch (err) {
+        lastError = err;
       }
-
-      const data = await response.json();
-      const predictions = Array.isArray(data?.predictions) ? data.predictions : [];
-      const images = predictions
-        .map((p) => (p.bytesBase64Encoded ? Buffer.from(p.bytesBase64Encoded, 'base64') : null))
-        .filter(Boolean);
-
-      if (!images.length) throw new Error('Gemini ne koi image return nahi ki.');
-      return images;
-    } catch (err) {
-      lastError = err;
     }
   }
   throw lastError || new Error('Gemini image generation fail.');
@@ -11448,8 +11509,12 @@ async function runFfmpegJob(job) {
 /* ----------------------- song analysis, TTS, assembly -------------------- */
 
 function resolveJobAudioPath(audioPath) {
-  const clean = String(audioPath || '').trim();
+  let clean = String(audioPath || '').trim();
   if (!clean) return null;
+  if (clean.startsWith('/api/file?path=')) {
+    try { clean = decodeURIComponent(clean.slice('/api/file?path='.length)); } catch {}
+  }
+  clean = clean.replace(/\\/g, '/').replace(/^\/+workspace\//i, '').replace(/^workspace\//i, '');
   const abs = path.isAbsolute(clean) ? path.resolve(clean) : path.resolve(WORKSPACE, clean);
   return pathInAllowedFolders(abs) ? abs : null;
 }
@@ -12587,8 +12652,8 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     const start = Number(beat?.start);
     const end = Number(beat?.end);
     const dur = end > start ? end - start : target / count;
-    // Har image kam se kam 3.2 seconds ruke — taaki image flashing/strobe na ho
-    return Math.max(3.2, dur);
+    // User ne khud clip trim kiya ho to 0.3s tak allow karo; auto-beats kam se kam 3.2s ruke
+    return beat?.customTiming ? Math.max(0.3, dur) : Math.max(3.2, dur);
   });
   const rawTotal = rawDurations.reduce((sum, value) => sum + value, 0) || target;
   const durations = rawDurations.map((value) => (value * target) / rawTotal);
@@ -12624,7 +12689,17 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   let audioIndex = count;
   // Sirf valid (non-empty) audio inputs hi ffmpeg ko do — 0-byte wav poora render fail kar deta tha.
   const usableAudio = async (candidate) => (candidate && await fileUsable(candidate, 1024) ? candidate : null);
-  const audioPath = await usableAudio(resolveJobAudioPath(job.audioPath));
+  const timelineTracks = Array.isArray(job.trackList) ? job.trackList : [];
+  const primaryAudioTrack = timelineTracks.find((t) => t?.type === 'audio');
+  const audioNormBase = job.audioPath ? String(job.audioPath).replace(/\\/g, '/') : '';
+  const mainAudioClip = primaryAudioTrack && audioNormBase
+    ? (primaryAudioTrack.clips || []).find((c) => {
+        const cn = String(c?.path || '').replace(/\\/g, '/');
+        return cn && (cn === audioNormBase || cn.endsWith(audioNormBase) || audioNormBase.endsWith(cn));
+      })
+    : null;
+  const mainAudioMuted = Boolean(primaryAudioTrack?.muted || mainAudioClip?.muted);
+  const audioPath = mainAudioMuted ? null : await usableAudio(resolveJobAudioPath(job.audioPath));
   const songIndex = audioPath ? audioIndex++ : null;
   if (audioPath) args.push('-i', audioPath);
   const narrationPath = await usableAudio(options.narration || null);
@@ -12644,7 +12719,6 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   // Video/Image track ka extra clip overlay banta hai, audio track ka clip mix hota hai.
   const extraVisualInputs = [];
   const extraAudioInputs = [];
-  const timelineTracks = Array.isArray(job.trackList) ? job.trackList : [];
   for (const track of timelineTracks) {
     if (!track || track.hidden || track.muted) continue;
     for (const clip of Array.isArray(track.clips) ? track.clips : []) {
@@ -12791,7 +12865,11 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   if (songIndex !== null) {
     const isSongVideo = job.type === 'song' || voiceIndex === null;
     const songVolume = isSongVideo ? 1.0 : (bgmIndex !== null ? 0.5 : 0.62);
-    audioStreams.push(`[${songIndex}:a]${audioFx}volume=${songVolume},apad=pad_dur=${target.toFixed(3)}[song]`);
+    const clipStart = Math.max(0, Number(mainAudioClip?.start) || 0);
+    const clipDur = Number(mainAudioClip?.duration) > 0 ? Math.max(0.2, Number(mainAudioClip.duration)) : 0;
+    const trimPart = clipDur > 0 ? `atrim=0:${clipDur.toFixed(3)},asetpts=PTS-STARTPTS,` : '';
+    const delayPart = clipStart > 0.05 ? `adelay=${Math.round(clipStart * 1000)}:all=1,` : '';
+    audioStreams.push(`[${songIndex}:a]${audioFx}${trimPart}${delayPart}volume=${songVolume},apad=pad_dur=${target.toFixed(3)}[song]`);
   }
   if (voiceIndex !== null) {
     audioStreams.push(
@@ -13764,40 +13842,84 @@ const server = http.createServer(async (req, res) => {
           track.clips.splice(index, 1);
         } else if (action === 'update-clip') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
-          const clip = track ? track.clips.find((item) => item.id === String(payload.clipId || '')) : null;
+          let clip = track ? track.clips.find((item) => item.id === String(payload.clipId || '')) : null;
           const sceneIndex = payload.sceneIndex !== undefined && payload.sceneIndex !== null
             ? parseInt(payload.sceneIndex, 10)
             : (String(payload.clipId || '').match(/^(?:video|image)_(\d+)$/) ? parseInt(String(payload.clipId).match(/^(?:video|image)_(\d+)$/)[1], 10) : null);
 
+          // Synthesized audio clip (e.g. a_0) ko track.clips me materialize karo taaki trim persist ho
+          if (!clip && track && track.type === 'audio' && payload.path) {
+            clip = {
+              id: String(payload.clipId || `audio_${Date.now().toString(36)}`).slice(0, 60),
+              kind: 'audio',
+              label: String(payload.label || path.basename(String(payload.path))).slice(0, 160),
+              path: String(payload.path).slice(0, 600),
+              start: Math.max(0, Number(payload.start) || 0),
+              duration: Math.max(0.2, Number(payload.duration) || 5),
+              muted: false,
+              locked: false,
+              sceneIndex: null,
+              fx: [],
+              transition: null,
+            };
+            track.clips.push(clip);
+          }
+
           if (clip) {
             if (payload.start !== undefined) clip.start = Math.max(0, Number(payload.start) || 0);
-            if (payload.duration !== undefined) clip.duration = Math.max(0.1, Number(payload.duration) || 5);
+            if (payload.duration !== undefined) clip.duration = Math.max(0.2, Number(payload.duration) || 5);
             if (payload.label !== undefined) clip.label = String(payload.label).slice(0, 160);
             if (payload.muted !== undefined) clip.muted = Boolean(payload.muted);
             if (payload.locked !== undefined) clip.locked = Boolean(payload.locked);
             if (payload.fx !== undefined) clip.fx = Array.isArray(payload.fx) ? payload.fx.slice(0, 30) : [];
             if (payload.transition !== undefined) clip.transition = payload.transition ? String(payload.transition).slice(0, 60) : null;
+            if (track?.type === 'audio' && job.audioPath) {
+              const cn = String(clip.path || '').replace(/\\/g, '/');
+              const an = String(job.audioPath).replace(/\\/g, '/');
+              if (cn && (cn === an || cn.endsWith(an) || an.endsWith(cn))) {
+                const newAudioEnd = Math.max(0.5, clip.start + clip.duration);
+                job.audioDurationSeconds = Math.round(newAudioEnd * 100) / 100;
+                const maxBeatEnd = Array.isArray(job.visualBeats)
+                  ? Math.max(0, ...job.visualBeats.map((b) => Number(b?.end) || 0))
+                  : 0;
+                job.durationSeconds = Math.min(1200, Math.max(2, Math.ceil(Math.max(newAudioEnd, maxBeatEnd))));
+              }
+            }
             extendJobDurationForClip(job, clip);
           }
 
-          if (sceneIndex !== null && !isNaN(sceneIndex) && Array.isArray(job.visualBeats) && sceneIndex < job.visualBeats.length) {
+          if (sceneIndex !== null && !isNaN(sceneIndex) && Array.isArray(job.scenes) && sceneIndex >= 0 && sceneIndex < job.scenes.length) {
+            if (!Array.isArray(job.visualBeats) || job.visualBeats.length < job.scenes.length) {
+              const totalDur = Math.max(5, Number(job.durationSeconds) || job.scenes.length * 5);
+              const perScene = totalDur / Math.max(1, job.scenes.length);
+              job.visualBeats = job.scenes.map((sc, idx) => {
+                const prev = Array.isArray(job.visualBeats) ? job.visualBeats[idx] : null;
+                return prev && Number.isFinite(Number(prev.start)) && Number(prev.end) > Number(prev.start)
+                  ? prev
+                  : { lineIndex: idx, prompt: sc.imagePrompt || sc.caption || `Scene ${idx + 1}`, start: perScene * idx, end: perScene * (idx + 1) };
+              });
+            }
             const beat = job.visualBeats[sceneIndex] || {};
             const start = payload.start !== undefined ? Math.max(0, Number(payload.start) || 0) : Number(beat.start || 0);
-            const duration = payload.duration !== undefined ? Math.max(0.1, Number(payload.duration) || 5) : (Number(beat.end || 5) - start);
-            beat.start = start;
-            beat.end = start + duration;
+            const oldDur = (Number(beat.end) > Number(beat.start)) ? (Number(beat.end) - Number(beat.start)) : 5;
+            const duration = payload.duration !== undefined ? Math.max(0.3, Number(payload.duration) || 5) : oldDur;
+            beat.start = Math.round(start * 100) / 100;
+            beat.end = Math.round((start + duration) * 100) / 100;
+            beat.customTiming = true;
             job.visualBeats[sceneIndex] = beat;
-            if (beat.end > (Number(job.durationSeconds) || 0)) {
-              job.durationSeconds = Math.ceil(beat.end);
+            const maxEnd = Math.max(...job.visualBeats.map((b) => Number(b?.end) || 0), 0);
+            if (maxEnd > (Number(job.durationSeconds) || 0)) {
+              job.durationSeconds = Math.min(1200, Math.ceil(maxEnd));
             }
           }
         } else if (action === 'reorder-scenes') {
           const from = parseInt(payload.fromIndex, 10);
           const to = parseInt(payload.toIndex, 10);
-          if (!isNaN(from) && !isNaN(to) && from >= 0 && to >= 0) {
+          if (!isNaN(from) && !isNaN(to) && from >= 0 && to >= 0 && from !== to) {
             if (Array.isArray(job.scenes) && from < job.scenes.length && to < job.scenes.length) {
               const [moved] = job.scenes.splice(from, 1);
               job.scenes.splice(to, 0, moved);
+              job.scenes.forEach((sc, idx) => { if (sc) sc.index = idx + 1; });
             }
             if (Array.isArray(job.imagePrompts) && from < job.imagePrompts.length && to < job.imagePrompts.length) {
               const [moved] = job.imagePrompts.splice(from, 1);
@@ -13807,19 +13929,20 @@ const server = http.createServer(async (req, res) => {
               const [moved] = job.visualBeats.splice(from, 1);
               job.visualBeats.splice(to, 0, moved);
               let cur = 0;
-              job.visualBeats.forEach((b) => {
-                const dur = (b.end && b.start && b.end > b.start) ? (b.end - b.start) : 4;
-                b.start = cur;
-                b.end = cur + dur;
+              job.visualBeats.forEach((b, idx) => {
+                const dur = (b.end && b.start !== undefined && b.end > b.start) ? (b.end - b.start) : 4;
+                b.start = Math.round(cur * 100) / 100;
+                b.end = Math.round((cur + dur) * 100) / 100;
+                b.lineIndex = idx;
                 cur += dur;
               });
             }
           }
         } else if (action === 'replace-scene-media') {
           const idx = parseInt(payload.sceneIndex, 10);
+          const mediaUrl = String(payload.mediaUrl || '');
+          const kind = String(payload.kind || 'image');
           if (!isNaN(idx) && Array.isArray(job.scenes) && idx >= 0 && idx < job.scenes.length) {
-            const mediaUrl = String(payload.mediaUrl || '');
-            const kind = String(payload.kind || 'image');
             if (kind === 'video') {
               job.scenes[idx].video = mediaUrl;
               job.scenes[idx].image = null;
@@ -13829,6 +13952,13 @@ const server = http.createServer(async (req, res) => {
             }
             job.scenes[idx].custom = true;
             job.scenes[idx].status = 'ready';
+          } else if (payload.trackId && payload.clipId) {
+            const track = tracks.find((item) => item.id === String(payload.trackId));
+            const clip = track ? track.clips.find((item) => item.id === String(payload.clipId)) : null;
+            if (clip) {
+              clip.path = mediaUrl;
+              clip.kind = kind;
+            }
           }
         } else if (action === 'update-track') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
@@ -13903,7 +14033,7 @@ const server = http.createServer(async (req, res) => {
         job.step = 'Timeline ready — file import karo';
         job.stage = 'story';
         await updateMediaJob(job, { step: job.step, stage: job.stage, status: 'assets' });
-        return sendJson(res, 201, job);
+        return sendJson(res, 201, serializeMediaJob(job));
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Timeline project nahi bana.' });
       }
@@ -13996,7 +14126,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/media-jobs') {
-      return sendJson(res, 200, { jobs: mediaJobs });
+      return sendJson(res, 200, { jobs: mediaJobs.map(serializeMediaJob) });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/media-jobs') {
@@ -14016,7 +14146,7 @@ const server = http.createServer(async (req, res) => {
           baseUrl: baseUrlFrom(req),
         });
         rememberProviderKeys(job.id, providerKeysFrom(req));
-        return sendJson(res, 201, job);
+        return sendJson(res, 201, serializeMediaJob(job));
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Could not create media job.' });
       }
@@ -14027,7 +14157,7 @@ const server = http.createServer(async (req, res) => {
       const job = mediaJobs.find((item) => item.id === mediaJobMatch[1]);
       if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
 
-      if (req.method === 'GET') return sendJson(res, 200, job);
+      if (req.method === 'GET') return sendJson(res, 200, serializeMediaJob(job));
 
       if (req.method === 'POST' && mediaJobMatch[2] === 'error') {
         let payload;
@@ -14062,16 +14192,14 @@ const server = http.createServer(async (req, res) => {
 
       if (req.method === 'POST' && mediaJobMatch[2] === 'retry') {
         // Naya job nahi — same job ko uski saved images/visual beats ke saath aage chalao.
-        // 'done' bhi allowed: koi scene file delete ho gayi to usse wapas bana sakte hain.
-        // 'cancelled' bhi allowed: user ne khud rokha tha, ab resume karna hai.
-        if (!['error', 'awaiting-render', 'assets', 'done', 'cancelled'].includes(job.status)) {
-          return sendJson(res, 400, { error: 'Job abhi chal raha hai ya pehle se ready hai.' });
+        // Kisi bhi stalled/interrupted state se resume allowed hai jab server par job running na ho.
+        if (mediaRunning.has(job.id) || ffmpegChildren.has(job.id)) {
+          return sendJson(res, 409, { error: 'Job already running.' });
         }
-        if (mediaRunning.has(job.id)) return sendJson(res, 409, { error: 'Job already running.' });
         let payload = {};
         try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
         const provider = String(payload.imageProvider || '').trim();
-        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena', 'agnes', 'nvidia'];
+        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena', 'agnes', 'nvidia', 'gemini'];
         // Retry ke waqt bhi nayi key aayi ho to use karo.
         rememberProviderKeys(job.id, providerKeysFrom(req));
         cancelledJobs.delete(job.id);
@@ -14087,7 +14215,7 @@ const server = http.createServer(async (req, res) => {
         });
         if (job.assetsOnly) runStudioImageJob(job).catch(() => {});
         else runMediaJob(job).catch(() => {});
-        return sendJson(res, 200, job);
+        return sendJson(res, 200, serializeMediaJob(job));
       }
 
       if (req.method === 'POST' && mediaJobMatch[2] === 'status') {
@@ -14138,6 +14266,9 @@ const server = http.createServer(async (req, res) => {
         }
         if ('sceneCount' in payload) {
           patch.sceneCount = Math.max(0, Math.min(500, Number(payload.sceneCount) || 0));
+        }
+        if ('durationSeconds' in payload) {
+          patch.durationSeconds = Math.max(1, Math.min(1200, Number(payload.durationSeconds) || 60));
         }
         if ('progress' in payload) {
           patch.progress = Math.max(0, Math.min(100, Number(payload.progress) || 0));
