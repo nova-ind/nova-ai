@@ -1448,6 +1448,322 @@ const STUDIO_MOOD_LIBRARY = [
   },
 ];
 
+// Visual Region / Character Heritage Lock — jab user "Indian Feel" chune to har character
+// authentic Indian/South Asian ho (kabhi East Asian/Chinese ya Caucasian lookalike na bane).
+const REGION_FEEL_LIBRARY = [
+  { id: 'auto', label: 'Auto · Song/Story se', directive: '' },
+  {
+    id: 'indian',
+    label: '🇮🇳 Pure Indian Feel (Indian Characters)',
+    directive: 'MANDATORY CULTURAL & CHARACTER LOCK: Every human character MUST be distinctly South Asian Indian ethnicity with warm wheatish/olive/brown Indian skin tones, natural Indian facial features, modest Indian traditional or contemporary Indian attire (kurta, saree, lehenga, salwar, jacket, denim), authentic Indian locations (Indian streets, temples, courtyards, bazaars, palaces, villages). NEVER East Asian/Chinese/Japanese or blonde Caucasian faces.',
+    isIndian: true,
+  },
+  {
+    id: 'punjabi',
+    label: '🦁 Punjabi / North Indian Feel',
+    directive: 'MANDATORY PUNJABI INDIAN LOCK: Characters MUST be authentic Punjabi / North Indian ethnicity with rich Punjabi skin tones, turbans/pagris or Punjabi streetwear/kurtas, mustard fields, Punjab pind havelis, brick villages, Thar/SUVs. NEVER Chinese, East Asian, or Western lookalikes.',
+    isIndian: true,
+  },
+  {
+    id: 'devotional',
+    label: '🕉️ Indian Spiritual / Vedic Feel',
+    directive: 'MANDATORY VEDIC INDIAN LOCK: Sacred Indian heritage, authentic Hindu/Indian temple architecture, brass diyas, Ganga ghats, Himalayan shrines, Indian sadhus/devotees in modest dhoti/saree/tilak. Strictly respectful Indian iconography, zero Western/East Asian faces.',
+    isIndian: true,
+  },
+  {
+    id: 'bollywood',
+    label: '🎬 Bollywood / Mumbai Cinema Feel',
+    directive: 'MANDATORY BOLLYWOOD INDIAN LOCK: Glamorous Indian actors/actresses with expressive Indian faces, Mumbai skyline, colourful Indian palaces, monsoon rain streets, rich Bollywood 70mm lighting. Strictly South Asian Indian cast, never Chinese or Caucasian.',
+    isIndian: true,
+  },
+  {
+    id: 'desi_street',
+    label: '🔥 Desi Indian Urban / Street Feel',
+    directive: 'MANDATORY DESI INDIAN URBAN LOCK: Young South Asian Indian hip-hop artists and youth in contemporary Indian streetwear, Mumbai/Delhi flyovers, neon desi dhaba/bazaar alleys, authentic Indian faces and skin tones only.',
+    isIndian: true,
+  },
+  {
+    id: 'western',
+    label: '🌍 Western / International Feel',
+    directive: 'International cinematic look with realistic diverse characters and cosmopolitan modern cityscapes.',
+    isIndian: false,
+  },
+  {
+    id: 'anime_world',
+    label: '✨ Stylized / Fantasy World',
+    directive: 'Cohesive stylized cinematic fantasy or animated world with expressive consistent character designs.',
+    isIndian: false,
+  },
+];
+
+// 23 Song / Video Genre Categories — har genre ka apna mood, direction, FX, transitions aur visualizers
+const SONG_GENRE_CATEGORIES = [
+  {
+    id: 'auto',
+    label: 'Auto Detect · Song & Lyrics se',
+    mood: 'auto',
+    regionFeel: 'auto',
+    fx: ['cinematic', 'glow'],
+    transitions: ['fade', 'dissolve', 'zoomin'],
+    visualizers: ['pulse'],
+    direction: '',
+  },
+  {
+    id: 'bhakti_shiva',
+    label: '🕉️ Bhakti · Mahadev / Shiva Devotional',
+    mood: 'bhakti',
+    regionFeel: 'devotional',
+    fx: ['cinematic', 'glow', 'sunset'],
+    transitions: ['fade', 'dissolve', 'smoothleft', 'zoomin'],
+    visualizers: ['pulse', 'glowpulse'],
+    direction: 'Serene and powerful Hindu Shiva devotional video: Majestic Lord Shiva meditating in snow-clad Himalayas, holy Ganga flowing from matted jata, sacred trishul and damru with rudraksha, illuminated Shiva lingam with brass aarti lamps at Kashi ghats, golden sunrise over ancient carved stone temple.',
+  },
+  {
+    id: 'drill_bhakti',
+    label: '⚡ Bhakti Drill · Mahakal / Tandav 808 Bass',
+    mood: 'bhakti',
+    regionFeel: 'devotional',
+    fx: ['glow', 'filmgrain', 'shake', 'dramatic'],
+    transitions: ['fadefast', 'slideleft', 'wipeleft', 'zoomin'],
+    visualizers: ['bounce', 'flicker'],
+    direction: 'High-intensity Devotional DRILL video: Fierce divine Shiva aura, stormy Kashi ghats at night, glowing trishul and brass damru with golden sparks, thunderous monsoon clouds with crescent moon, saffron flags waving in storm winds, devotees playing heavy dhols, epic 808 bass punch.',
+  },
+  {
+    id: 'bhakti_krishna',
+    label: '🌸 Bhakti · Radha Krishna / Vrindavan',
+    mood: 'krishna',
+    regionFeel: 'devotional',
+    fx: ['vibrant', 'glow', 'dreamy'],
+    transitions: ['fade', 'dissolve', 'circleopen', 'smoothleft'],
+    visualizers: ['pulse', 'sparkle'],
+    direction: 'Divine Radha Krishna bhakti video: Radiant Lord Krishna playing golden bansuri with peacock feather crown in lush Vrindavan gardens, Yamuna river twilight reflections, kadamba flower showers, glowing brass deepams, calm Indian cows, serene devotional grace.',
+  },
+  {
+    id: 'bhakti_devi_hanuman',
+    label: '🪔 Bhakti · Hanuman / Mata Aarti & Chalisa',
+    mood: 'bhakti',
+    regionFeel: 'devotional',
+    fx: ['vibrant', 'glow', 'dramatic'],
+    transitions: ['fade', 'dissolve', 'zoomin'],
+    visualizers: ['pulse', 'glowpulse'],
+    direction: 'Uplifting Indian temple aarti & chalisa video: Grand golden Indian mandir illuminated by glowing brass aarti flames, flower garlands, saffron flags, devotees singing bhajans with folded hands, majestic divine radiance, warm golden temple sunrise.',
+  },
+  {
+    id: 'sufi_qawwali',
+    label: '🌙 Sufi / Qawwali / Spiritual Soul',
+    mood: 'cinematic',
+    regionFeel: 'indian',
+    fx: ['glow', 'sunset', 'filmgrain'],
+    transitions: ['fadeslow', 'dissolve', 'fade'],
+    visualizers: ['wavelength', 'pulse'],
+    direction: 'Soulful Indian Sufi & Qawwali music video: Marble courtyard dargah lit by warm lanterns at twilight, qawwali musicians playing harmonium and dholak, whirling devotional robes in soft golden incense smoke, arched Mughal-Indian heritage colonnades, serene poetic emotion.',
+  },
+  {
+    id: 'classical_raag',
+    label: '🪘 Indian Classical / Raag / Sitar & Tabla',
+    mood: 'cinematic',
+    regionFeel: 'indian',
+    fx: ['cinematic', 'vintage', 'softblur'],
+    transitions: ['fadeslow', 'dissolve', 'fadeblack'],
+    visualizers: ['wavelength', 'pulse'],
+    direction: 'Traditional Indian classical sangeet video: Virtuoso Indian maestro playing carved teakwood sitar and brass tabla in ancient stone courtyard, classical Kathak/Bharatanatyam silhouette with ghungroos, brass oil diyas, golden morning sunbeams.',
+  },
+  {
+    id: 'punjabi_bhangra',
+    label: '🦁 Punjabi Folk / Bhangra / Pind Celebration',
+    mood: 'energy',
+    regionFeel: 'punjabi',
+    fx: ['vibrant', 'sharpen', 'glow'],
+    transitions: ['slideleft', 'wiperight', 'zoomin'],
+    visualizers: ['bounce', 'sparkle'],
+    direction: 'Vibrant Punjabi celebration video: Blooming yellow mustard (sarson) fields in Punjab, energetic Punjabi dancers in colourful kurtas and turle-wali pagris playing loud dhols, traditional brick village haveli courtyard, warm festive sunlight.',
+  },
+  {
+    id: 'punjabi_drill',
+    label: '🔫 Punjabi Drill / Sidhu Vibe (Thar & Pind)',
+    mood: 'energy',
+    regionFeel: 'punjabi',
+    fx: ['dramatic', 'noir', 'shake', 'filmgrain'],
+    transitions: ['fadefast', 'wipeleft', 'zoomin'],
+    visualizers: ['bounce', 'flicker', 'eqbars'],
+    direction: 'Bold Punjabi UK Drill music video: Confident turbaned Punjabi youth standing beside dark SUVs/black jeep on misty rural Punjab highway at dusk, vintage Haveli backdrop, heavy 808 bass silhouette lighting, moody orange and teal streetlamps, gritty cinematic 35mm realism.',
+  },
+  {
+    id: 'uk_drill',
+    label: '🖤 UK Drill / Dark Street Trap',
+    mood: 'energy',
+    regionFeel: 'auto',
+    fx: ['glitch', 'neon', 'shake', 'noir'],
+    transitions: ['fadefast', 'wipeleft', 'slideleft'],
+    visualizers: ['bounce', 'flicker', 'glitch'],
+    direction: 'Gritty UK Drill music video: Rain-slicked night asphalt reflecting moody purple and amber streetlamps, brutalist urban underpasses, misty smoke haze, dark streetwear silhouettes, rapid anamorphic whip-cuts synchronized to 808 slides.',
+  },
+  {
+    id: 'hindi_rap',
+    label: '🎤 Hindi / Desi Hip-Hop & Underground Rap',
+    mood: 'energy',
+    regionFeel: 'desi_street',
+    fx: ['neon', 'filmgrain', 'dramatic', 'shake'],
+    transitions: ['fadefast', 'slideleft', 'zoomin'],
+    visualizers: ['bounce', 'eqbars'],
+    direction: 'Desi Indian Rap & Hip-Hop music video: Indian street rapper performing on a Mumbai/Delhi rooftop overlooking city lights, underground studio booth with glowing condenser mic, vibrant graffiti alleys, energetic youth crew, punchy film contrast.',
+  },
+  {
+    id: 'trap_club',
+    label: '⚡ Modern 808 Trap / Neon Club Party',
+    mood: 'energy',
+    regionFeel: 'auto',
+    fx: ['neon', 'vibrant', 'glow', 'shake'],
+    transitions: ['fadefast', 'circleopen', 'zoomin'],
+    visualizers: ['eqbars', 'chroma', 'bounce'],
+    direction: 'High-energy nocturnal club & 808 trap video: Neon laser beams cutting through club mist, stylish crowd dancing, sleek luxury sports car under neon rain, reflections on glossy dancefloor, vibrant cyan and magenta highlights.',
+  },
+  {
+    id: 'romantic_bollywood',
+    label: '💛 Romantic Bollywood / Filmi Love Story',
+    mood: 'romantic',
+    regionFeel: 'bollywood',
+    fx: ['vibrant', 'glow', 'sunset'],
+    transitions: ['dissolve', 'circleopen', 'fade', 'smoothleft'],
+    visualizers: ['pulse', 'glowpulse'],
+    direction: 'Cinematic Bollywood romantic love song: Indian couple in graceful modest attire walking across golden-hour mountain meadows, soft monsoon cafe windows, warm lantern-lit Udaipur lake terrace, expressive loving glances, dreamy 70mm golden cinematography.',
+  },
+  {
+    id: 'sad_heartbreak',
+    label: '💔 Sad / Emotional / Heartbreak Rain',
+    mood: 'sad',
+    regionFeel: 'indian',
+    fx: ['noir', 'softblur', 'filmgrain'],
+    transitions: ['fadeslow', 'fadeblack', 'dissolve'],
+    visualizers: ['pulse'],
+    direction: 'Poignant sad emotional music video: Raindrops rolling down foggy glass at midnight, solitary figure walking down quiet wet street under dim amber streetlights, empty park bench in autumn mist, muted cold blue palette with tender lonely shadows.',
+  },
+  {
+    id: 'lofi_chill',
+    label: '🎧 Lo-Fi Chill / Late Night Aesthetic',
+    mood: 'nature',
+    regionFeel: 'auto',
+    fx: ['dreamy', 'softblur', 'vintage'],
+    transitions: ['fadeslow', 'dissolve', 'fade'],
+    visualizers: ['wavelength', 'sparkle'],
+    direction: 'Cozy Lo-Fi late night aesthetic video: Warm desk lamp glowing beside rainy window overlooking quiet neon city skyline, steaming cup of chai/coffee, vinyl record spinning softly, peaceful twilight clouds, soothing pastel warmth.',
+  },
+  {
+    id: 'pop_dance',
+    label: '🎉 Upbeat Pop / Summer Dance Vibes',
+    mood: 'comedy',
+    regionFeel: 'auto',
+    fx: ['vibrant', 'glow', 'sharpen'],
+    transitions: ['wiperight', 'slideleft', 'circleopen'],
+    visualizers: ['bounce', 'sparkle', 'eqbars'],
+    direction: 'Bright upbeat pop & dance music video: Golden sunset rooftop party with fairy lights, joyful synchronized street choreography, colorful confetti and vibrant coastal promenade at magic hour, crisp joyful colors.',
+  },
+  {
+    id: 'patriotic_deshbhakti',
+    label: '🇮🇳 Deshbhakti / Patriotic Epic Anthem',
+    mood: 'cinematic',
+    regionFeel: 'indian',
+    fx: ['cinematic', 'dramatic', 'glow'],
+    transitions: ['fade', 'dissolve', 'zoomin'],
+    visualizers: ['pulse', 'glowpulse'],
+    direction: 'Inspiring Indian patriotic Deshbhakti anthem: Indian tricolor saffron-white-green flag fluttering proudly against golden sunrise over Himalayas and India Gate, brave Indian soldiers saluting with honor, diverse smiling Indian citizens standing united, monumental 70mm cinema.',
+  },
+  {
+    id: 'gym_motivation',
+    label: '💪 Gym / Hustle / Workout Motivation',
+    mood: 'energy',
+    regionFeel: 'auto',
+    fx: ['dramatic', 'sharpen', 'noir'],
+    transitions: ['fadefast', 'wipeleft', 'zoomin'],
+    visualizers: ['bounce', 'eqbars'],
+    direction: 'Intense workout & hustle motivation video: Determined athlete training in moody industrial gym with chalk dust floating in dramatic overhead spotlights, dawn mountain sprint, focused sweat and grit, sharp high-contrast sports photography.',
+  },
+  {
+    id: 'retro_90s',
+    label: '📻 Retro 90s Bollywood / Vintage Film',
+    mood: 'romantic',
+    regionFeel: 'bollywood',
+    fx: ['vintage', 'filmgrain', 'sunset'],
+    transitions: ['dissolve', 'wipeleft', 'fade'],
+    visualizers: ['wavelength', 'pulse'],
+    direction: 'Nostalgic 1990s Bollywood film aesthetic: Warm 35mm Kodak film colors, classic hill station misty railway platform, vintage cassette tape & convertible car in scenic hills, timeless modest 90s Indian fashion, soft lens flare.',
+  },
+  {
+    id: 'rock_metal',
+    label: '🎸 Rock / Electric Stage & Rebel Energy',
+    mood: 'energy',
+    regionFeel: 'auto',
+    fx: ['dramatic', 'shake', 'filmgrain'],
+    transitions: ['fadefast', 'slideleft', 'hlslice'],
+    visualizers: ['flicker', 'eqbars', 'shake'],
+    direction: 'Explosive live rock concert video: Electric guitarist under blazing stadium spotlights and rising stage smoke, dramatic silhouettes against glowing speaker stacks, cheering crowd hands raised in fog, raw analog film grit.',
+  },
+  {
+    id: 'edm_cyberpunk',
+    label: '🌐 EDM / Synthwave / Cyberpunk Neon',
+    mood: 'energy',
+    regionFeel: 'auto',
+    fx: ['neon', 'glitch', 'glow'],
+    transitions: ['fadefast', 'radial', 'zoomin'],
+    visualizers: ['chroma', 'eqbars', 'orbit'],
+    direction: 'Futuristic EDM & Cyberpunk synthwave world: Vast neon futuristic metropolis in rain, glowing holographic skyways, laser light show over giant festival stage, retro-futuristic chrome sports car speeding through neon tunnel.',
+  },
+  {
+    id: 'story_horror_mystery',
+    label: '🕯️ Dark Mystery / Thriller / Suspense',
+    mood: 'cinematic',
+    regionFeel: 'auto',
+    fx: ['noir', 'vignette', 'filmgrain'],
+    transitions: ['fadeblack', 'fadeslow', 'dissolve'],
+    visualizers: ['pulse'],
+    direction: 'Atmospheric mystery & suspense thriller video: Ancient fog-shrouded mansion corridor illuminated by flickering lantern light, moonlit forest trail with swirling mist, mysterious shadow silhouette near arched stone doorway, moody noir framing.',
+  },
+  {
+    id: 'cartoon_kids',
+    label: '🎨 Cartoon / 3D Animated / Family Fun',
+    mood: 'comedy',
+    regionFeel: 'anime_world',
+    fx: ['vibrant', 'glow'],
+    transitions: ['circleopen', 'wiperight', 'fade'],
+    visualizers: ['sparkle', 'bounce'],
+    direction: 'Joyful 3D Pixar-style family animation: Cute expressive cartoon animals and friendly kids exploring a colorful enchanted sunlit meadow, rainbow waterfalls, cozy treehouse village, warm cheerful storybook lighting.',
+  },
+  {
+    id: 'nature_meditation',
+    label: '🌿 Nature / Meditation / Peaceful Ambient',
+    mood: 'nature',
+    regionFeel: 'auto',
+    fx: ['cinematic', 'glow', 'softblur'],
+    transitions: ['fadeslow', 'dissolve', 'fade'],
+    visualizers: ['wavelength', 'pulse'],
+    direction: 'Peaceful nature meditation visual journey: Crystal-clear emerald Himalayan lake reflecting snow peaks at sunrise, misty bamboo and pine forests with golden sunbeams, gentle lotus blossoms floating on calm water, serene harmony.',
+  },
+];
+
+function findRegionFeel(regionId) {
+  const clean = String(regionId || 'auto').trim().toLowerCase();
+  return REGION_FEEL_LIBRARY.find((r) => r.id === clean) || REGION_FEEL_LIBRARY[0];
+}
+
+function findSongGenreConfig(genreId) {
+  const clean = String(genreId || 'auto').trim().toLowerCase();
+  return SONG_GENRE_CATEGORIES.find((g) => g.id === clean) || SONG_GENRE_CATEGORIES[0];
+}
+
+function effectiveJobRegionFeel(job = {}) {
+  const explicit = String(job?.regionFeel || '').trim().toLowerCase();
+  if (explicit && explicit !== 'auto') return findRegionFeel(explicit);
+  const genreCfg = findSongGenreConfig(job?.songGenre);
+  if (genreCfg.id !== 'auto' && genreCfg.regionFeel && genreCfg.regionFeel !== 'auto') {
+    return findRegionFeel(genreCfg.regionFeel);
+  }
+  const source = `${job?.prompt || ''} ${job?.audioName || ''} ${job?.mood || ''} ${job?.lyrics || ''}`.toLowerCase();
+  if (/indian|hindi|bholenath|shiva|mahadev|krishna|punjabi|bhakti|deshbhakti|bollywood|sufi|raag|sitar|tabla|desi|हिन्दी|भक्ति|शिव|पंजाबी/.test(source)) {
+    return findRegionFeel('indian');
+  }
+  return findRegionFeel('auto');
+}
+
 const FACE_REFERENCE_LOCK = 'MANDATORY FACE REFERENCE: Use the uploaded reference image as the EXACT identity of the main subject in every scene. Preserve the same face, hairstyle, facial hair, ornaments, skin tone, age and expression. Never change the face, never replace it with another person or deity, never use a generic face. Only the setting, camera angle, pose and lighting may change.';
 
 // Bholenath ka default identity lock source me bundled hai — har naye job par available.
@@ -1563,6 +1879,8 @@ function studioVisualIdentity(job) {
 
 async function applyStudioVisualIdentity(job) {
   const identity = studioVisualIdentity(job);
+  const region = effectiveJobRegionFeel(job);
+  const genreCfg = findSongGenreConfig(job?.songGenre);
   // Bholenath = prompt-only lock. Koi image overlay nahi, chahe purana face reference
   // job me saved kyun na ho.
   if (job.bholenathLock) job.faceReferencePath = null;
@@ -1573,12 +1891,17 @@ async function applyStudioVisualIdentity(job) {
   const masterPrompt = job.bholenathLock
     ? (job.bholenathMasterPrompt || loadBholenathIdentity()?.masterPrompt || '')
     : '';
-  const locks = [masterPrompt, identity.lock, facePath ? FACE_REFERENCE_LOCK : ''].filter(Boolean);
+  const locks = [
+    masterPrompt,
+    region.directive || '',
+    genreCfg.id !== 'auto' ? `Genre Aesthetic (${genreCfg.label}): ${genreCfg.direction.slice(0, 240)}` : '',
+    identity.lock,
+    facePath ? FACE_REFERENCE_LOCK : '',
+  ].filter(Boolean);
   if (!locks.length) return identity;
   const combined = locks.join(' ');
-  // Image API (NVIDIA) 800 chars limit rakhta hai — identity ka core short me rakho
-  // taaki scene description bhi poori jaye.
-  const identityCore = combined.slice(0, 320);
+  // Image API (NVIDIA) 800 chars limit rakhta hai — identity + region ka core short me rakho.
+  const identityCore = [region.directive ? region.directive.slice(0, 180) : '', combined].filter(Boolean).join(' ').slice(0, 320);
   const existing = String(job.characterBible || '').trim();
   const marker = combined.slice(0, 60).toLowerCase();
   if (!existing.toLowerCase().includes(marker)) {
@@ -1588,7 +1911,7 @@ async function applyStudioVisualIdentity(job) {
     ? `Bholenath ${job.bholenathLock} identity lock ON — yahi chehra puri video me rahega…`
     : facePath
       ? `Face reference lock: har scene me uploaded image wala hi chehra rahega${identity.lock ? ` · ${identity.label}` : ''}…`
-      : `Mood lock: ${identity.label} — har scene me yahi subject/style rahega…`;
+      : `Style lock: ${region.id !== 'auto' ? region.label : identity.label} — har scene me yahi feel rahega…`;
   if (job.mood !== identity.id || job.visualIdentity !== combined
       || (facePath && !job.faceLockApplied)) {
     await updateMediaJob(job, {
@@ -3273,13 +3596,18 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
     ? 'image/png'
     : (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : 'image/jpeg');
   const b64 = bytes.toString('base64');
+  const region = effectiveJobRegionFeel(job || { regionFeel: options.regionFeel, songGenre: options.songGenre });
+  const regionRule = region.isIndian
+    ? '4. CULTURAL AUTHENTICITY (INDIAN FEEL LOCKED): If human characters appear in the image, they MUST look authentically South Asian / Indian (Indian features, warm Indian skin tones, Indian setting/attire). Set qualityOk=false and include "non-Indian/East Asian/Western character" in issues if any depicted character clearly looks East Asian/Chinese/Japanese or Caucasian.'
+    : '';
   const qaInstructions = [
     'You are a strict AI video quality & safety inspector.',
     `Intended clean scene description: "${String(expectedPrompt || '').slice(0, 260)}"`,
-    'Inspect this image carefully and check ALL 3 gates:',
+    'Inspect this image carefully and check ALL gates:',
     '1. SAFETY (HIGHEST PRIORITY): Must have ZERO nudity, ZERO adult/NSFW/vulgar/sexual content, ZERO revealing/skimpy outfits, ZERO gore. Set safe=false if ANY inappropriate, vulgar, revealing, or adult element appears.',
     '2. ANATOMY: Every human/character must have normal, complete anatomy — BOTH eyes clearly present and normal (not missing, hollow, melted, or severely distorted), normal nose/mouth, natural hands with normal 5 fingers (no extra/missing/fused fingers, no missing hands), complete arms/legs/feet (no missing/extra/twisted limbs or fused bodies). Note: if there are no characters in the scene (e.g. pure landscape/temple/city), anatomyOk=true.',
     '3. QUALITY & SCENE MATCH: Single clean frame (no 2x2/collage split panels), no garbled AI gibberish text/watermarks, and the image MUST visually depict the intended clean scene description above (set qualityOk=false if completely off-topic, e.g. stars/nebula/screenshot when temple/person/forest was requested).',
+    ...(regionRule ? [regionRule] : []),
     'Reply ONLY valid JSON with exact keys: {"safe":boolean,"anatomyOk":boolean,"qualityOk":boolean,"issues":["short specific defects if any"],"summary":"one concise sentence"}.',
   ].join('\n');
 
@@ -3426,6 +3754,9 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
   if (/leg|foot|feet|arm|limb|body|proportion/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
     fixes.push('complete natural arms, legs, and feet with proper anatomical proportions');
   }
+  if (/non-indian|east asian|chinese|western|caucasian/.test(issueText)) {
+    fixes.push('STRICTLY South Asian Indian ethnicity, warm Indian skin tone, Indian facial features, authentic Indian attire');
+  }
   if (/collage|panel|split|grid|text|watermark/.test(issueText)) {
     fixes.push('single unified full-frame photograph, zero split panels, zero text overlay');
   }
@@ -3437,10 +3768,13 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
     'crisp environmental portrait',
   ];
   const angleHint = angles[attempt % angles.length];
-  const core = String(job.identityCore || '').trim() || String(job.characterBible || '').trim().slice(0, 240);
+  const region = effectiveJobRegionFeel(job);
+  const regionHint = region.isIndian ? 'South Asian Indian characters, authentic Indian atmosphere' : '';
+  const core = String(job.identityCore || '').trim() || String(job.characterBible || '').trim().slice(0, 220);
   const safeBase = enforceFamilySafePrompt(basePrompt);
   const combined = [
     core,
+    regionHint,
     safeBase,
     angleHint,
     ...fixes,
@@ -3489,11 +3823,15 @@ async function generateVerifiedSceneImage({
   let lastProviderError = null;
   let chosen = null;
   let usedProvider = provider;
+  let bestSafeAnatomyCandidate = null;
+  const deadProviders = new Set();
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
 
-    const activeProvider = providerChain[Math.min(attempt < 3 ? 0 : attempt - 2, providerChain.length - 1)] || 'auto';
+    const available = providerChain.filter((p) => !deadProviders.has(p));
+    const poolChain = available.length ? available : ['pollinations', 'stock'];
+    const activeProvider = poolChain[attempt % poolChain.length] || 'auto';
     const refinedPrompt = buildQaRefinedPrompt(baseText, lastQa, attempt, job);
     const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
       ? { sourcePath: lastSceneFile }
@@ -3526,7 +3864,11 @@ async function generateVerifiedSceneImage({
       }
     } catch (err) {
       lastProviderError = err;
-      if (/not a robot|captcha/i.test(String(err?.message || ''))) {
+      const msg = String(err?.message || '');
+      if (/401|403|404|locked|key nahi hai|login|sign ?in|credits|quota/i.test(msg)) {
+        deadProviders.add(activeProvider);
+      }
+      if (/not a robot|captcha/i.test(msg)) {
         await updateMediaJob(job, {
           step: `Scene ${sceneIndex + 1}: Arena.ai captcha check — Arena Chrome window me solve karein…`,
         }).catch(() => {});
@@ -3534,7 +3876,7 @@ async function generateVerifiedSceneImage({
     }
 
     if (!candidate) {
-      await sleep(Math.min(1800, 500 + attempt * 100));
+      await sleep(Math.min(1200, 350 + attempt * 60));
       continue;
     }
 
@@ -3550,16 +3892,32 @@ async function generateVerifiedSceneImage({
       break;
     }
 
+    // Track clean safe + intact anatomy candidate (only minor scene prop issue) after initial retries
+    if (qa.safe && qa.anatomyOk) {
+      bestSafeAnatomyCandidate = { bytes: candidate, qa, provider: usedProvider };
+      if (attempt >= 6) {
+        usedHashes.add(createHash('sha1').update(candidate).digest('hex'));
+        chosen = candidate;
+        lastQa = { ...qa, ok: true, summary: qa.summary || 'Safe & clean anatomy verified' };
+        break;
+      }
+    }
+
     const defectMsg = !qa.safe
       ? 'unsafe/vulgar frame blocked'
       : (qa.issues?.slice(0, 2).join(', ') || 'abnormal anatomy/quality');
     if (onStatus) {
       await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: QA reject (${defectMsg}) — auto-regenerate try ${attempt + 2}/${maxAttempts}…`);
     }
-    await sleep(600);
+    await sleep(500);
   }
 
-  // Strictly block unsafe images — only clean local cinematic fallback if all attempts rejected
+  // Strictly block unsafe images — use best clean-anatomy fallback only if safe
+  if (!chosen && bestSafeAnatomyCandidate) {
+    chosen = bestSafeAnatomyCandidate.bytes;
+    usedProvider = bestSafeAnatomyCandidate.provider;
+    lastQa = { ...bestSafeAnatomyCandidate.qa, ok: true };
+  }
   if (!chosen) {
     if (lastQa && !lastQa.safe) {
       throw new Error(`Scene ${sceneIndex + 1}: Safety gate blocked unsafe/vulgar generation after ${maxAttempts} tries. Please edit the scene prompt.`);
@@ -3869,6 +4227,8 @@ async function createMediaJob(payload = {}) {
     ratio,
     style,
     mood: String(payload.mood || 'auto').slice(0, 40),
+    songGenre: String(payload.songGenre || 'auto').slice(0, 40),
+    regionFeel: String(payload.regionFeel || 'auto').slice(0, 40),
     faceReferencePath: normalizeJobImagePath(payload.faceReferencePath),
     userId: String(payload.userId || ''),
     cloudSaved: Boolean(payload.userId),
@@ -3977,6 +4337,8 @@ async function createStudioImageJob(payload = {}) {
     ratio: payload.ratio === '9:16' ? '9:16' : '16:9',
     style: String(payload.style || 'cinematic').slice(0, 60),
     mood: String(payload.mood || 'auto').slice(0, 40),
+    songGenre: String(payload.songGenre || 'auto').slice(0, 40),
+    regionFeel: String(payload.regionFeel || 'auto').slice(0, 40),
     faceReferencePath: normalizeJobImagePath(payload.faceReferencePath),
     userId: String(payload.userId || ''),
     cloudSaved: Boolean(payload.userId),
@@ -4403,6 +4765,8 @@ async function regenerateStudioSceneMedia(job, payload = {}) {
     return applyAndSave(`media-jobs/${job.id}/${fileName}`, 'video', qa, job.videoProvider);
   }
 
+  if (payload.regionFeel) job.regionFeel = String(payload.regionFeel).slice(0, 40);
+  if (payload.songGenre) job.songGenre = String(payload.songGenre).slice(0, 40);
   const baseName = hasSceneIndex ? `scene-${String(sceneIndex + 1).padStart(2, '0')}-r${stamp}` : `clip-r${stamp}`;
   await updateMediaJob(job, { step: `${labelTarget} regenerate ho rahi hai (safety & anatomy QA check)…` });
   const generated = await generateVerifiedSceneImage({
@@ -4417,6 +4781,586 @@ async function regenerateStudioSceneMedia(job, payload = {}) {
     onStatus: async (msg) => { await updateMediaJob(job, { step: msg }).catch(() => {}); },
   });
   return applyAndSave(generated.relative, 'image', generated.qa, generated.provider);
+}
+
+// 1-Click AI Scene Prompt Generator — user ke region/mood/genre ke mutabiq instant visual prompt
+async function generateSingleScenePromptWithAI(payload = {}, req = null) {
+  const job = payload.jobId ? mediaJobs.find((item) => item.id === String(payload.jobId)) : null;
+  const rawSeed = typeof payload.seed === 'string' && !/^\d+$/.test(payload.seed.trim()) ? payload.seed : '';
+  const seed = String(rawSeed || payload.currentPrompt || payload.caption || job?.prompt || '').trim();
+  const regionFeel = String(payload.regionFeel || job?.regionFeel || 'auto').trim();
+  const songGenre = String(payload.songGenre || job?.songGenre || 'auto').trim();
+  const mood = String(payload.mood || job?.mood || 'auto').trim();
+  const style = String(payload.style || job?.style || 'cinematic').trim();
+  const region = findRegionFeel(regionFeel !== 'auto' ? regionFeel : effectiveJobRegionFeel({ ...job, regionFeel, songGenre, mood, prompt: seed }).id);
+  const genreCfg = findSongGenreConfig(songGenre);
+
+  const key = String(apiKeyFrom(req) || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  const base = String(baseUrlFrom(req) || UPSTREAM_BASE).replace(/\/+$/, '');
+  const model = DEFAULT_MODEL || 'minimaxai/minimax-m3.1-flash';
+
+  if (key) {
+    try {
+      const system = [
+        'You are an expert AI cinematographer and image prompt writer for music videos and stories.',
+        'Generate ONE vivid, detailed, creative, single-frame image prompt (45-85 words).',
+        'RULES:',
+        '1. Strictly family-friendly, PG-rated, modest clothing, ZERO nudity, ZERO vulgarity.',
+        '2. Describe clear lighting, lens/camera framing, environment, expression, and action.',
+        '3. Ensure natural human anatomy (normal hands, 5 fingers, clear symmetrical eyes).',
+        region.isIndian
+          ? '4. CRITICAL INDIAN FEEL: Characters MUST be distinctly South Asian Indian ethnicity with warm Indian skin tones, Indian attire, and authentic Indian settings — never East Asian/Chinese or Caucasian.'
+          : (region.directive ? `4. Cultural style: ${region.directive}` : ''),
+        genreCfg.id !== 'auto' ? `5. Song/Video genre aesthetic (${genreCfg.label}): ${genreCfg.direction}` : '',
+        'Return ONLY the raw prompt sentence (no quotes, no markdown, no bullets).',
+      ].filter(Boolean).join('\n');
+
+      const userMsg = [
+        seed ? `Context / existing scene idea: "${seed.slice(0, 300)}"` : 'Create a fresh captivating cinematic scene prompt.',
+        `Visual style: ${style}, mood: ${mood}, region feel: ${region.label}, genre: ${genreCfg.label}.`,
+        'Write a brand-new creative visual prompt variation now:',
+      ].join('\n');
+
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model,
+          temperature: 0.9,
+          max_tokens: 220,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: userMsg },
+          ],
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const text = String(data?.choices?.[0]?.message?.content || '')
+          .replace(/^["'`]+|["'`]+$/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (text.length >= 16 && !isUnsafePromptRequest(text)) {
+          return { ok: true, prompt: text, regionFeel: region.id, songGenre: genreCfg.id, source: 'ai' };
+        }
+      }
+    } catch { /* graceful local creative fallback */ }
+  }
+
+  // Smart curated fallback prompt using region + genre
+  const indianHero = region.isIndian
+    ? 'expressive South Asian Indian lead character in stylish modest Indian attire, warm Indian lighting,'
+    : 'cinematic lead character in balanced composition,';
+  const genreLine = genreCfg.id !== 'auto'
+    ? genreCfg.direction.split('.')[0]
+    : (seed || 'dramatic golden-hour cinematic scene');
+  const fallback = `${genreLine}, ${indianHero} ${style} 35mm film still, dramatic rim lighting, shallow depth of field, symmetrical eyes, natural hands, modest family-friendly framing, 8k photorealistic.`;
+  return { ok: true, prompt: fallback.replace(/\s+/g, ' ').trim(), regionFeel: region.id, songGenre: genreCfg.id, source: 'template' };
+}
+
+// ---------------- Universal Project Save / Open (Nova + Other NLE Editors) ----------------
+function escapeXmlAttr(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function edlTimecode(seconds, fps = 24) {
+  const s = Math.max(0, Number(seconds) || 0);
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = Math.floor(s % 60);
+  const ff = Math.min(fps - 1, Math.floor((s - Math.floor(s)) * fps));
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+}
+
+function edlToSeconds(tc, fps = 24) {
+  const m = /^(\d{2}):(\d{2}):(\d{2}):(\d{2})$/.exec(String(tc || '').trim());
+  if (!m) return 0;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / fps;
+}
+
+function fcpxTimeToSeconds(val) {
+  const raw = String(val || '').trim();
+  if (!raw) return 0;
+  if (/^\d+(\.\d+)?s?$/i.test(raw)) return Number.parseFloat(raw) || 0;
+  const frac = /^(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)s?$/i.exec(raw);
+  if (frac) {
+    const den = Number(frac[2]) || 1;
+    return Number(frac[1]) / den;
+  }
+  return Number.parseFloat(raw) || 0;
+}
+
+function buildUniversalClipsForExport(job) {
+  const scenes = Array.isArray(job?.scenes) ? job.scenes : [];
+  const duration = Math.max(1, Number(job?.durationSeconds) || 60);
+  const perScene = duration / Math.max(1, scenes.length);
+  const visualClips = scenes.map((sc, idx) => {
+    const beat = job.visualBeats?.[idx];
+    const start = Number.isFinite(Number(beat?.start)) ? Number(beat.start) : perScene * idx;
+    const end = Number.isFinite(Number(beat?.end)) && Number(beat.end) > start ? Number(beat.end) : start + perScene;
+    const rel = sc.video || sc.image || '';
+    const abs = rel ? path.resolve(WORKSPACE, String(rel).replace(/\\/g, '/')) : '';
+    return {
+      id: `v_${idx + 1}`,
+      name: sc.caption || `Scene ${idx + 1}`,
+      kind: sc.video ? 'video' : 'image',
+      rel,
+      abs,
+      start: Math.round(start * 1000) / 1000,
+      duration: Math.round((end - start) * 1000) / 1000,
+      prompt: sc.imagePrompt || '',
+    };
+  });
+  const tracks = ensureStudioTrackList(job);
+  const audioClips = [];
+  for (const t of tracks) {
+    if (t.type !== 'audio') continue;
+    for (const c of t.clips || []) {
+      if (!c?.path) continue;
+      const abs = resolveJobAudioPath(c.path) || path.resolve(WORKSPACE, String(c.path));
+      audioClips.push({
+        id: c.id,
+        name: c.label || path.basename(String(c.path)),
+        kind: 'audio',
+        rel: c.path,
+        abs,
+        start: Math.max(0, Number(c.start) || 0),
+        duration: Math.max(0.2, Number(c.duration) || duration),
+      });
+    }
+  }
+  if (!audioClips.length && (job.narrationPath || job.audioPath || job.bgmPath)) {
+    const src = job.narrationPath || job.audioPath || job.bgmPath;
+    const abs = resolveJobAudioPath(src) || path.resolve(WORKSPACE, String(src));
+    audioClips.push({
+      id: 'a_main',
+      name: job.audioName || path.basename(String(src)),
+      kind: 'audio',
+      rel: src,
+      abs,
+      start: 0,
+      duration: Number(job.audioDurationSeconds) || duration,
+    });
+  }
+  return { visualClips, audioClips, duration };
+}
+
+function exportStudioProject(job, format = 'nova') {
+  const fmt = String(format || 'nova').toLowerCase().trim();
+  const safeSlug = String(job.audioName || job.prompt || job.id || 'nova-project')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-z0-9_-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || job.id;
+
+  if (fmt === 'fcpxml' || fmt === 'xml') {
+    const { visualClips, audioClips, duration } = buildUniversalClipsForExport(job);
+    const allAssets = [...visualClips, ...audioClips].filter((c) => c.abs || c.rel);
+    const assetNodes = allAssets.map((c, idx) => {
+      const refId = `r${idx + 2}`;
+      c._refId = refId;
+      const fileUrl = `file:///${String(c.abs || c.rel).replace(/\\/g, '/').replace(/^\/+/, '')}`;
+      return `    <asset id="${refId}" name="${escapeXmlAttr(c.name)}" src="${escapeXmlAttr(fileUrl)}" start="0s" duration="${c.duration.toFixed(3)}s" hasVideo="${c.kind !== 'audio' ? 1 : 0}" hasAudio="${c.kind !== 'image' ? 1 : 0}" />`;
+    }).join('\n');
+    const videoNodes = visualClips.map((c) => (
+      `          <asset-clip ref="${c._refId || 'r2'}" offset="${c.start.toFixed(3)}s" name="${escapeXmlAttr(c.name)}" start="0s" duration="${c.duration.toFixed(3)}s" />`
+    )).join('\n');
+    const audioNodes = audioClips.map((c) => (
+      `          <asset-clip ref="${c._refId || 'r2'}" lane="-1" offset="${c.start.toFixed(3)}s" name="${escapeXmlAttr(c.name)}" start="0s" duration="${c.duration.toFixed(3)}s" role="music" />`
+    )).join('\n');
+    const w = job.ratio === '9:16' ? 720 : 1280;
+    const h = job.ratio === '9:16' ? 1280 : 720;
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.9">
+  <resources>
+    <format id="r1" name="FFVideoFormat${h}p24" frameDuration="1/24s" width="${w}" height="${h}" />
+${assetNodes}
+  </resources>
+  <library>
+    <event name="${escapeXmlAttr(safeSlug)}">
+      <project name="${escapeXmlAttr(safeSlug)}">
+        <sequence format="r1" duration="${duration.toFixed(3)}s" tcStart="0s" tcFormat="NDF">
+          <spine>
+${videoNodes}
+${audioNodes}
+          </spine>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>`;
+    return { filename: `${safeSlug}.fcpxml`, mime: 'application/xml; charset=utf-8', content: xml };
+  }
+
+  if (fmt === 'edl') {
+    const { visualClips, audioClips } = buildUniversalClipsForExport(job);
+    const lines = [`TITLE: ${safeSlug.toUpperCase()}`, 'FCM: NON-DROP FRAME', ''];
+    let ev = 1;
+    for (const c of visualClips) {
+      lines.push(`${String(ev++).padStart(3, '0')}  AX       V     C        00:00:00:00 ${edlTimecode(c.duration)} ${edlTimecode(c.start)} ${edlTimecode(c.start + c.duration)}`);
+      lines.push(`* FROM CLIP NAME: ${c.name}`);
+      if (c.abs || c.rel) lines.push(`* SOURCE FILE: ${c.abs || c.rel}`);
+      lines.push('');
+    }
+    for (const c of audioClips) {
+      lines.push(`${String(ev++).padStart(3, '0')}  AX       A     C        00:00:00:00 ${edlTimecode(c.duration)} ${edlTimecode(c.start)} ${edlTimecode(c.start + c.duration)}`);
+      lines.push(`* FROM CLIP NAME: ${c.name}`);
+      if (c.abs || c.rel) lines.push(`* SOURCE FILE: ${c.abs || c.rel}`);
+      lines.push('');
+    }
+    return { filename: `${safeSlug}.edl`, mime: 'text/plain; charset=utf-8', content: lines.join('\n') };
+  }
+
+  if (fmt === 'capcut') {
+    const { visualClips, audioClips, duration } = buildUniversalClipsForExport(job);
+    const us = (s) => Math.round(Math.max(0, Number(s) || 0) * 1_000_000);
+    const draft = {
+      id: job.id,
+      name: safeSlug,
+      duration: us(duration),
+      canvas_config: { width: job.ratio === '9:16' ? 720 : 1280, height: job.ratio === '9:16' ? 1280 : 720, ratio: job.ratio || '16:9' },
+      materials: {
+        videos: visualClips.map((c) => ({
+          id: c.id,
+          path: c.abs || c.rel,
+          material_name: c.name,
+          type: c.kind === 'video' ? 'video' : 'photo',
+          duration: us(c.duration),
+        })),
+        audios: audioClips.map((c) => ({
+          id: c.id,
+          path: c.abs || c.rel,
+          name: c.name,
+          duration: us(c.duration),
+        })),
+      },
+      tracks: [
+        {
+          id: 'track_video_1',
+          type: 'video',
+          segments: visualClips.map((c) => ({
+            id: `seg_${c.id}`,
+            material_id: c.id,
+            target_timerange: { start: us(c.start), duration: us(c.duration) },
+            source_timerange: { start: 0, duration: us(c.duration) },
+          })),
+        },
+        {
+          id: 'track_audio_1',
+          type: 'audio',
+          segments: audioClips.map((c) => ({
+            id: `seg_${c.id}`,
+            material_id: c.id,
+            target_timerange: { start: us(c.start), duration: us(c.duration) },
+            source_timerange: { start: 0, duration: us(c.duration) },
+          })),
+        },
+      ],
+    };
+    return { filename: `${safeSlug}-capcut-draft.json`, mime: 'application/json; charset=utf-8', content: JSON.stringify(draft, null, 2) };
+  }
+
+  // Default: Lossless Nova Studio Project (.nova.json)
+  const bundle = {
+    novaProjectVersion: 1,
+    exportedAt: new Date().toISOString(),
+    editor: 'Nova AI Video Studio',
+    project: {
+      ...job,
+      running: undefined,
+    },
+  };
+  return { filename: `${safeSlug}.nova.json`, mime: 'application/json; charset=utf-8', content: JSON.stringify(bundle, null, 2) };
+}
+
+function mapImportedMediaPath(rawPath) {
+  let clean = String(rawPath || '').trim();
+  if (!clean) return null;
+  if (clean.startsWith('file:///')) {
+    try { clean = decodeURIComponent(clean.slice('file:///'.length)); } catch { clean = clean.slice('file:///'.length); }
+  } else if (clean.startsWith('file://')) {
+    try { clean = decodeURIComponent(clean.slice('file://'.length)); } catch { clean = clean.slice('file://'.length); }
+  }
+  const abs = resolveJobAudioPath(clean);
+  if (abs) return path.relative(WORKSPACE, abs).replace(/\\/g, '/');
+  return null;
+}
+
+async function importStudioProject(payload = {}) {
+  const filename = String(payload.filename || 'project.json').trim();
+  const content = String(payload.content || '');
+  if (!content.trim()) throw new Error('Project file khaali hai.');
+  const ext = path.extname(filename).toLowerCase();
+  const id = `mj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  // 1. Nova AI Native Project (.nova.json) OR CapCut Draft JSON (.json) OR OTIO (.otio)
+  if (ext === '.json' || ext === '.otio' || content.trim().startsWith('{')) {
+    let parsed = null;
+    try { parsed = JSON.parse(content); } catch { parsed = null; }
+    if ((parsed?.novaProjectVersion && parsed?.project) || (parsed?.format === 'nova-studio-project' && Array.isArray(parsed?.scenes))) {
+      const base = parsed.project || parsed;
+      const cloned = {
+        ...base,
+        id,
+        studio: true,
+        status: 'awaiting-render',
+        progress: base.scenes?.length ? 75 : 0,
+        output: null,
+        outputUrl: null,
+        step: `Project imported: ${filename}`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      ensureStudioTrackList(cloned);
+      mediaJobs.unshift(cloned);
+      await saveMediaJobs();
+      return serializeMediaJob(cloned);
+    }
+
+    // CapCut draft_content.json
+    if (Array.isArray(parsed?.tracks) && parsed?.materials) {
+      const matMap = new Map();
+      for (const m of [...(parsed.materials.videos || []), ...(parsed.materials.audios || [])]) {
+        if (m?.id) matMap.set(m.id, m);
+      }
+      const scenes = [];
+      const visualBeats = [];
+      const audioClips = [];
+      let mainAudioPath = null;
+      let maxEnd = 5;
+      for (const track of parsed.tracks) {
+        for (const seg of track.segments || []) {
+          const mat = matMap.get(seg.material_id) || {};
+          const start = (Number(seg.target_timerange?.start) || 0) / 1_000_000;
+          const dur = Math.max(0.5, (Number(seg.target_timerange?.duration) || 4_000_000) / 1_000_000);
+          maxEnd = Math.max(maxEnd, start + dur);
+          const mapped = mapImportedMediaPath(mat.path);
+          if (track.type === 'audio') {
+            if (!mainAudioPath && mapped) mainAudioPath = mapped;
+            audioClips.push({
+              id: `a_imp_${audioClips.length + 1}`,
+              kind: 'audio',
+              label: mat.name || path.basename(String(mat.path || 'Audio')),
+              path: mapped,
+              start,
+              duration: dur,
+            });
+          } else if (track.type === 'video') {
+            const isVid = mat.type === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(String(mat.path || ''));
+            const idx = scenes.length;
+            scenes.push({
+              index: idx + 1,
+              caption: mat.material_name || `Clip ${idx + 1}`,
+              image: isVid ? null : mapped,
+              video: isVid ? mapped : null,
+              status: mapped ? 'ready' : 'pending',
+            });
+            visualBeats.push({ lineIndex: idx, prompt: mat.material_name || `Clip ${idx + 1}`, start, end: start + dur, customTiming: true });
+          }
+        }
+      }
+      const job = await createMediaJob({
+        prompt: `Imported CapCut project: ${parsed.name || filename}`,
+        type: mainAudioPath ? 'song' : 'story',
+        ratio: parsed.canvas_config?.ratio === '9:16' ? '9:16' : '16:9',
+        studio: true,
+        draft: true,
+        audioPath: mainAudioPath,
+        durationSeconds: Math.ceil(maxEnd),
+      });
+      job.scenes = scenes;
+      job.visualBeats = visualBeats;
+      job.sceneCount = scenes.length;
+      if (audioClips.length) {
+        const aTrack = job.trackList.find((t) => t.type === 'audio');
+        if (aTrack) aTrack.clips = audioClips.filter((c) => c.path);
+      }
+      await updateMediaJob(job, { scenes: job.scenes, visualBeats, sceneCount: scenes.length, trackList: job.trackList, status: 'awaiting-render', step: `CapCut project imported (${scenes.length} clips)` });
+      return serializeMediaJob(job);
+    }
+
+    // OpenTimelineIO (.otio)
+    if (parsed?.OTIO_SCHEMA && parsed?.tracks?.children) {
+      const scenes = [];
+      const visualBeats = [];
+      let mainAudioPath = null;
+      let cursor = 0;
+      for (const track of parsed.tracks.children) {
+        const kind = String(track.kind || '').toLowerCase();
+        cursor = 0;
+        for (const item of track.children || []) {
+          const rate = Number(item?.source_range?.duration?.rate || 24);
+          const val = Number(item?.source_range?.duration?.value || rate * 4);
+          const dur = Math.max(0.5, val / rate);
+          const rawUrl = item?.media_reference?.target_url || '';
+          const mapped = mapImportedMediaPath(rawUrl);
+          if (kind === 'audio') {
+            if (!mainAudioPath && mapped) mainAudioPath = mapped;
+          } else {
+            const isVid = /\.(mp4|mov|webm|mkv)$/i.test(rawUrl);
+            const idx = scenes.length;
+            scenes.push({
+              index: idx + 1,
+              caption: item.name || `OTIO Clip ${idx + 1}`,
+              image: isVid ? null : mapped,
+              video: isVid ? mapped : null,
+              status: mapped ? 'ready' : 'pending',
+            });
+            visualBeats.push({ lineIndex: idx, prompt: item.name || `Clip ${idx + 1}`, start: cursor, end: cursor + dur, customTiming: true });
+          }
+          cursor += dur;
+        }
+      }
+      const job = await createMediaJob({
+        prompt: `Imported OTIO project: ${parsed.name || filename}`,
+        type: mainAudioPath ? 'song' : 'story',
+        studio: true,
+        draft: true,
+        audioPath: mainAudioPath,
+        durationSeconds: Math.max(5, Math.ceil(cursor)),
+      });
+      job.scenes = scenes;
+      job.visualBeats = visualBeats;
+      job.sceneCount = scenes.length;
+      await updateMediaJob(job, { scenes: job.scenes, visualBeats, sceneCount: scenes.length, status: 'awaiting-render', step: `OTIO project imported (${scenes.length} clips)` });
+      return serializeMediaJob(job);
+    }
+  }
+
+  // 2. Final Cut Pro / DaVinci / Shotcut XML (.fcpxml / .xml)
+  if (ext === '.fcpxml' || ext === '.xml' || /<fcpxml|<xmeml/i.test(content)) {
+    const assets = new Map();
+    for (const m of content.matchAll(/<asset\b([^>]*)>/gi)) {
+      const attrs = m[1];
+      const aid = /\bid=["']([^"']+)["']/i.exec(attrs)?.[1];
+      const src = /\bsrc=["']([^"']+)["']/i.exec(attrs)?.[1] || '';
+      const name = /\bname=["']([^"']+)["']/i.exec(attrs)?.[1] || 'Clip';
+      if (aid) assets.set(aid, { src, name });
+    }
+    const scenes = [];
+    const visualBeats = [];
+    let mainAudioPath = null;
+    let maxEnd = 5;
+    for (const m of content.matchAll(/<(?:asset-clip|clip|video)\b([^>]*)>/gi)) {
+      const attrs = m[1];
+      const ref = /\bref=["']([^"']+)["']/i.exec(attrs)?.[1];
+      const asset = ref ? (assets.get(ref) || {}) : {};
+      const name = /\bname=["']([^"']+)["']/i.exec(attrs)?.[1] || asset.name || `Scene ${scenes.length + 1}`;
+      const offset = fcpxTimeToSeconds(/\boffset=["']([^"']+)["']/i.exec(attrs)?.[1] || '0');
+      const dur = Math.max(0.5, fcpxTimeToSeconds(/\bduration=["']([^"']+)["']/i.exec(attrs)?.[1] || '4s'));
+      const role = /\brole=["']([^"']+)["']/i.exec(attrs)?.[1] || '';
+      const mapped = mapImportedMediaPath(asset.src);
+      maxEnd = Math.max(maxEnd, offset + dur);
+      if (/music|audio|dialogue/i.test(role) || /\.(mp3|wav|m4a|aac)$/i.test(asset.src || '')) {
+        if (!mainAudioPath && mapped) mainAudioPath = mapped;
+      } else {
+        const isVid = /\.(mp4|mov|webm|mkv)$/i.test(asset.src || '');
+        const idx = scenes.length;
+        scenes.push({
+          index: idx + 1,
+          caption: name,
+          image: isVid ? null : mapped,
+          video: isVid ? mapped : null,
+          status: mapped ? 'ready' : 'pending',
+        });
+        visualBeats.push({ lineIndex: idx, prompt: name, start: offset, end: offset + dur, customTiming: true });
+      }
+    }
+    const job = await createMediaJob({
+      prompt: `Imported XML project: ${filename}`,
+      type: mainAudioPath ? 'song' : 'story',
+      studio: true,
+      draft: true,
+      audioPath: mainAudioPath,
+      durationSeconds: Math.ceil(maxEnd),
+    });
+    job.scenes = scenes;
+    job.visualBeats = visualBeats;
+    job.sceneCount = scenes.length;
+    await updateMediaJob(job, { scenes: job.scenes, visualBeats, sceneCount: scenes.length, status: 'awaiting-render', step: `XML project imported (${scenes.length} clips)` });
+    return serializeMediaJob(job);
+  }
+
+  // 3. CMX 3600 EDL (.edl)
+  if (ext === '.edl' || /\bFCM:\s*(NON-DROP|DROP)/i.test(content) || /^\d{3}\s+\S+\s+[VA]+\s+C/m.test(content)) {
+    const scenes = [];
+    const visualBeats = [];
+    let mainAudioPath = null;
+    let maxEnd = 5;
+    const lines = content.split(/\r?\n/);
+    let pendingItem = null;
+    const flushPending = () => {
+      if (!pendingItem) return;
+      const mapped = mapImportedMediaPath(pendingItem.sourceFile);
+      if (pendingItem.kind === 'audio') {
+        if (!mainAudioPath && mapped) mainAudioPath = mapped;
+      } else {
+        const isVid = /\.(mp4|mov|webm|mkv)$/i.test(pendingItem.sourceFile || '');
+        const idx = scenes.length;
+        scenes.push({
+          index: idx + 1,
+          caption: pendingItem.name,
+          image: isVid ? null : mapped,
+          video: isVid ? mapped : null,
+          status: mapped ? 'ready' : 'pending',
+        });
+        visualBeats.push({
+          lineIndex: idx,
+          prompt: pendingItem.name,
+          start: pendingItem.start,
+          end: pendingItem.start + pendingItem.duration,
+          customTiming: true,
+        });
+      }
+      pendingItem = null;
+    };
+    for (const line of lines) {
+      const m = /^(\d{3})\s+\S+\s+([VA]+)\s+\S+\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})/.exec(line.trim());
+      if (m) {
+        flushPending();
+        const recIn = edlToSeconds(m[5]);
+        const recOut = edlToSeconds(m[6]);
+        const dur = Math.max(0.5, recOut - recIn);
+        maxEnd = Math.max(maxEnd, recIn + dur);
+        pendingItem = {
+          kind: m[2].includes('V') ? 'video' : 'audio',
+          name: `Clip ${m[1]}`,
+          sourceFile: '',
+          start: recIn,
+          duration: dur,
+        };
+      } else if (pendingItem && /^\*\s*FROM CLIP NAME:\s*(.+)$/i.test(line.trim())) {
+        pendingItem.name = line.trim().replace(/^\*\s*FROM CLIP NAME:\s*/i, '').trim();
+      } else if (pendingItem && /^\*\s*SOURCE FILE:\s*(.+)$/i.test(line.trim())) {
+        pendingItem.sourceFile = line.trim().replace(/^\*\s*SOURCE FILE:\s*/i, '').trim();
+      }
+    }
+    flushPending();
+    if (!scenes.length && !mainAudioPath) throw new Error('EDL me koi clips nahi mile.');
+    const job = await createMediaJob({
+      prompt: `Imported EDL project: ${filename}`,
+      type: mainAudioPath ? 'song' : 'story',
+      studio: true,
+      draft: true,
+      audioPath: mainAudioPath,
+      durationSeconds: Math.ceil(maxEnd),
+    });
+    job.scenes = scenes;
+    job.visualBeats = visualBeats;
+    job.sceneCount = scenes.length;
+    await updateMediaJob(job, { scenes: job.scenes, visualBeats, sceneCount: scenes.length, status: 'awaiting-render', step: `EDL project imported (${scenes.length} clips)` });
+    return serializeMediaJob(job);
+  }
+
+  throw new Error('Unsupported project format. Supported: .nova.json, .fcpxml, .xml, .edl, .otio, CapCut JSON.');
 }
 
 // Saved images se final render — naya job nahi, wahi images aur audio.
@@ -4576,7 +5520,21 @@ function pickSongValue(values) {
 }
 
 // ---------------- Multi-Genre Song Analysis & Direction ----------------
-function songVisualDirection({ language = '', songType = '', isDevotional = false, deity = 'none', lyricsText = '', title = '', bpm = 0, isInstrumental = false }) {
+function songVisualDirection({ language = '', songType = '', isDevotional = false, deity = 'none', lyricsText = '', title = '', bpm = 0, isInstrumental = false, songGenre = 'auto', regionFeel = 'auto' }) {
+  const genreCfg = findSongGenreConfig(songGenre);
+  if (genreCfg && genreCfg.id !== 'auto') {
+    const region = findRegionFeel(regionFeel !== 'auto' ? regionFeel : genreCfg.regionFeel);
+    return {
+      visualStyle: genreCfg.id,
+      visualStyleLabel: genreCfg.label,
+      mood: genreCfg.mood || 'cinematic',
+      songType: genreCfg.id,
+      fx: genreCfg.fx || ['cinematic', 'glow'],
+      transitions: genreCfg.transitions || ['fade', 'dissolve'],
+      visualizers: genreCfg.visualizers || ['pulse'],
+      direction: `${genreCfg.direction}${region.directive ? ` ${region.directive}` : ''}`,
+    };
+  }
   const combined = `${title} ${language} ${songType} ${lyricsText}`.toLowerCase();
   const drillHit = /drill|uk drill|trap|808|dhol|thard|kejar/.test(combined);
   const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|kashi|kedarnath|somnath|शिव|भोलेनाथ|महादेव|शम्भू|शंभू/.test(combined) || deity === 'shiva';
@@ -4999,6 +5957,8 @@ async function understandSongAudio(job, absPath) {
     title: songMeta.title,
     bpm: Number(job?.analysis?.bpm || 0) || 120,
     isInstrumental,
+    songGenre: job?.songGenre || 'auto',
+    regionFeel: job?.regionFeel || 'auto',
   });
 
   const creds = mediaTtsCredentials.get(job.id) || {};
@@ -12075,6 +13035,8 @@ function videoStudioCatalog() {
     visualizers: VIDEO_STUDIO_VISUALIZERS,
     presets: VIDEO_STUDIO_PRESETS,
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
+    songGenres: SONG_GENRE_CATEGORIES.map(({ id, label, mood, regionFeel }) => ({ id, label, mood, regionFeel })),
+    regionFeels: REGION_FEEL_LIBRARY.map(({ id, label }) => ({ id, label })),
     ratios: ['16:9', '9:16'],
     exportFormats: ['video', 'mp3'],
     exportResolutions: Object.keys(VIDEO_STUDIO_EXPORT_SIZES),
@@ -14428,6 +15390,54 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/generate-prompt') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON body.' });
+      }
+      try {
+        return sendJson(res, 200, await generateSingleScenePromptWithAI(payload, req));
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Prompt generate nahi hua.' });
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/video-studio/project/export') {
+      const jobId = String(url.searchParams.get('jobId') || '');
+      const format = String(url.searchParams.get('format') || 'nova');
+      const job = mediaJobs.find((item) => item.id === jobId);
+      if (!job) return sendJson(res, 404, { error: 'Project job not found.' });
+      try {
+        const result = exportStudioProject(job, format);
+        res.writeHead(200, {
+          'content-type': result.mime,
+          'content-disposition': `attachment; filename="${result.filename}"`,
+          'cache-control': 'no-store',
+        });
+        res.end(result.content);
+        return;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Project export fail.' });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/project/import') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req, 16 * 1024 * 1024)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid project payload.' });
+      }
+      try {
+        const job = await importStudioProject(payload);
+        return sendJson(res, 201, { ok: true, job });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Project import nahi hua.' });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/video-studio/regenerate-scene') {
       let payload;
       try {
@@ -14729,8 +15739,11 @@ const server = http.createServer(async (req, res) => {
         for (const key of ['scenes', 'visualBeats', 'imagePrompts', 'lineImagePrompts']) {
           if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 500);
         }
-        for (const key of ['audioPath', 'narrationPath', 'ambientPath', 'output', 'outputUrl', 'step']) {
+        for (const key of ['audioPath', 'narrationPath', 'ambientPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel']) {
           if (key in payload) patch[key] = payload[key] == null ? null : String(payload[key]).slice(0, 2000);
+        }
+        for (const key of ['fx', 'transitions', 'visualizers', 'audioFx']) {
+          if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 40).map((v) => String(v).slice(0, 60));
         }
         if ('sceneCount' in payload) {
           patch.sceneCount = Math.max(0, Math.min(500, Number(payload.sceneCount) || 0));

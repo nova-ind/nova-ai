@@ -31,6 +31,9 @@ const studioState = {
   playRaf: 0,
   playStartedAt: 0,
   playStartOffset: 0,
+  songGenre: 'auto',
+  regionFeel: 'auto',
+  timelineHistory: { past: [], future: [] },
 };
 
 // Purana face-reference feature hata diya gaya — stale saved value kabhi apply na ho.
@@ -161,6 +164,18 @@ const els = {
   studioVideoNote: $('studioVideoNote'),
   studioCategory: $('studioCategory'),
   studioDuration: $('studioDuration'),
+  studioSongGenre: $('studioSongGenre'),
+  studioRegionFeel: $('studioRegionFeel'),
+  studioImportSongGenre: $('studioImportSongGenre'),
+  studioImportRegionFeel: $('studioImportRegionFeel'),
+  studioImageRegionFeel: $('studioImageRegionFeel'),
+  studioGenPromptBtn: $('studioGenPromptBtn'),
+  studioBatchGenerateRow: $('studioBatchGenerateRow'),
+  studioProjectSelect: $('studioProjectSelect'),
+  studioSaveProjectBtn: $('studioSaveProjectBtn'),
+  studioProjectExportFormat: $('studioProjectExportFormat'),
+  studioOpenProjectBtn: $('studioOpenProjectBtn'),
+  studioOpenProjectInput: $('studioOpenProjectInput'),
   studioMood: $('studioMood'),
   studioRatio: $('studioRatio'),
   studioVoice: $('studioVoice'),
@@ -3149,10 +3164,97 @@ function applyStudioLayout() {
   if (els.studioTogglePanel) els.studioTogglePanel.textContent = layout.panelHidden ? 'Show panel' : 'Hide panel';
   if (els.studioLayoutBtn) els.studioLayoutBtn.hidden = Boolean(layout.locked);
   els.studioSnap?.classList.toggle('on', layout.snap !== false);
-  if (els.studioUndo) els.studioUndo.disabled = studioLayoutHistory.past.length === 0;
-  if (els.studioRedo) els.studioRedo.disabled = studioLayoutHistory.future.length === 0;
+  syncStudioUndoButtons();
   renderStudioSplitMarks();
   applyStudioMute();
+}
+
+function syncStudioUndoButtons() {
+  const canUndo = studioState.timelineHistory.past.length > 0 || studioLayoutHistory.past.length > 0;
+  const canRedo = studioState.timelineHistory.future.length > 0 || studioLayoutHistory.future.length > 0;
+  if (els.studioUndo) els.studioUndo.disabled = !canUndo;
+  if (els.studioRedo) els.studioRedo.disabled = !canRedo;
+}
+
+function snapshotStudioJobTimeline(job) {
+  if (!job?.id) return null;
+  return {
+    jobId: job.id,
+    durationSeconds: Number(job.durationSeconds) || 60,
+    scenes: JSON.parse(JSON.stringify(job.scenes || [])),
+    visualBeats: JSON.parse(JSON.stringify(job.visualBeats || [])),
+    imagePrompts: JSON.parse(JSON.stringify(job.imagePrompts || [])),
+    trackList: JSON.parse(JSON.stringify(job.trackList || [])),
+    audioPath: job.audioPath || null,
+    narrationPath: job.narrationPath || null,
+    ambientPath: job.ambientPath || null,
+    sceneCount: Number(job.sceneCount) || (job.scenes?.length || 0),
+    status: job.status || 'awaiting-render',
+    progress: Number(job.progress) || 0,
+    step: job.step || '',
+    outputUrl: job.outputUrl || null,
+    output: job.output || null,
+  };
+}
+
+function pushStudioTimelineSnapshot(job) {
+  const snap = snapshotStudioJobTimeline(job);
+  if (!snap) return;
+  studioState.timelineHistory.past.push(snap);
+  if (studioState.timelineHistory.past.length > 35) studioState.timelineHistory.past.shift();
+  studioState.timelineHistory.future.length = 0;
+  syncStudioUndoButtons();
+}
+
+async function applyStudioTimelineSnapshot(snapshot) {
+  if (!snapshot?.jobId) return false;
+  const { jobId, ...patch } = snapshot;
+  await patchStudioJob(jobId, patch);
+  studioState.jobId = jobId;
+  await loadMediaJobs();
+  studioState.selection.clear();
+  studioState.lastSelected = null;
+  renderStudioDashboard();
+  syncStudioPreviewFrame(studioPlayheadTime());
+  return true;
+}
+
+async function undoStudioAction() {
+  if (studioState.timelineHistory.past.length) {
+    const previous = studioState.timelineHistory.past.pop();
+    const job = mediaJobs.find((item) => item.id === previous.jobId) || currentStudioJob();
+    const currentSnap = snapshotStudioJobTimeline(job);
+    if (currentSnap) studioState.timelineHistory.future.push(currentSnap);
+    try {
+      await applyStudioTimelineSnapshot(previous);
+      toast('↩ Timeline edit undo ho gaya');
+    } catch (err) {
+      toast(err?.message || 'Timeline undo fail hua');
+    }
+    syncStudioUndoButtons();
+    return;
+  }
+  undoStudioLayout();
+  syncStudioUndoButtons();
+}
+
+async function redoStudioAction() {
+  if (studioState.timelineHistory.future.length) {
+    const next = studioState.timelineHistory.future.pop();
+    const job = mediaJobs.find((item) => item.id === next.jobId) || currentStudioJob();
+    const currentSnap = snapshotStudioJobTimeline(job);
+    if (currentSnap) studioState.timelineHistory.past.push(currentSnap);
+    try {
+      await applyStudioTimelineSnapshot(next);
+      toast('↪ Timeline edit redo ho gaya');
+    } catch (err) {
+      toast(err?.message || 'Timeline redo fail hua');
+    }
+    syncStudioUndoButtons();
+    return;
+  }
+  redoStudioLayout();
+  syncStudioUndoButtons();
 }
 
 function snapshotStudioLayout() {
@@ -3168,8 +3270,7 @@ function setStudioLayout(patch, persist = true) {
     if (studioLayoutHistory.past.length > 30) studioLayoutHistory.past.shift();
     studioLayoutHistory.future.length = 0;
     saveStudioLayout();
-    if (els.studioUndo) els.studioUndo.disabled = false;
-    if (els.studioRedo) els.studioRedo.disabled = true;
+    syncStudioUndoButtons();
   }
 }
 
@@ -3356,8 +3457,8 @@ function setupStudioLayoutControls() {
     if (locked) els.studioLayoutMenu.hidden = true;
     toast(locked ? 'UI locked — ab layout fix hai' : 'UI unlocked — resize again');
   });
-  els.studioUndo?.addEventListener('click', undoStudioLayout);
-  els.studioRedo?.addEventListener('click', redoStudioLayout);
+  els.studioUndo?.addEventListener('click', undoStudioAction);
+  els.studioRedo?.addEventListener('click', redoStudioAction);
   els.studioExitBtn?.addEventListener('click', closeStudio);
 }
 
@@ -3976,6 +4077,7 @@ async function pasteStudioClips() {
     toast('Clipboard khaali hai — pehle copy karein');
     return;
   }
+  pushStudioTimelineSnapshot(job);
   const scenes = JSON.parse(JSON.stringify(job.scenes || []));
   const beats = JSON.parse(JSON.stringify(job.visualBeats || []));
   const prompts = JSON.parse(JSON.stringify(job.imagePrompts || []));
@@ -4027,6 +4129,7 @@ async function deleteStudioSelection() {
     toast('Pehle delete ke liye clip select karein');
     return;
   }
+  pushStudioTimelineSnapshot(job);
   const scenes = JSON.parse(JSON.stringify(job.scenes || []));
   const beats = JSON.parse(JSON.stringify(job.visualBeats || []));
   const prompts = JSON.parse(JSON.stringify(job.imagePrompts || []));
@@ -4081,7 +4184,13 @@ function handleStudioKey(event) {
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
   const mod = event.ctrlKey || event.metaKey;
   const key = String(event.key || '').toLowerCase();
-  if (mod && key === 'a') {
+  if (mod && key === 'z' && !event.shiftKey) {
+    event.preventDefault();
+    undoStudioAction();
+  } else if ((mod && key === 'y') || (mod && event.shiftKey && key === 'z')) {
+    event.preventDefault();
+    redoStudioAction();
+  } else if (mod && key === 'a') {
     event.preventDefault();
     selectAllStudioClips();
   } else if (mod && key === 'c') {
@@ -4301,7 +4410,58 @@ function studioFallbackCatalog() {
       { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: ['eqbars', 'wavelength'] },
     ],
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
+    regionFeels: [
+      { id: 'auto', label: '🌐 Auto · Song / Prompt ke hisab se' },
+      { id: 'indian', label: '🇮🇳 Pure Indian Feel (Desi / Bhartiya Look)' },
+      { id: 'punjabi', label: '🦁 Punjabi / Pind & Swagger Feel' },
+      { id: 'devotional', label: '🕉️ Sanatan / Indian Bhakti Feel' },
+      { id: 'bollywood', label: '🎬 Bollywood / Royal Indian Cinema' },
+      { id: 'desi_street', label: '🎤 Indian Street / Desi Hip-Hop' },
+      { id: 'western', label: '🌍 Western / International Look' },
+      { id: 'anime_world', label: '✨ Stylized Anime World' },
+    ],
+    songGenres: [
+      { id: 'auto', label: 'Auto · Audio / Song naam se pehchano', mood: 'auto', regionFeel: 'auto' },
+      { id: 'bhakti_shiva', label: '🕉️ Bhakti · Shiva / Bholenath / Mahadev', mood: 'bhakti', regionFeel: 'indian' },
+      { id: 'bhakti_drill', label: '⚡🕉️ Bhakti Drill · Tandav / Devotional Beat', mood: 'bhakti', regionFeel: 'indian' },
+      { id: 'bhakti_krishna', label: '🌸 Bhakti · Krishna / Radha / Vrindavan', mood: 'krishna', regionFeel: 'indian' },
+      { id: 'bhakti_devi', label: '🔱 Bhakti · Devi / Hanuman / Aarti', mood: 'bhakti', regionFeel: 'indian' },
+      { id: 'sufi_qawwali', label: '🕯️ Sufi / Qawwali / Ruhani', mood: 'romantic', regionFeel: 'indian' },
+      { id: 'classical_raag', label: '🎶 Indian Classical / Raag / Bansuri', mood: 'cinematic', regionFeel: 'indian' },
+      { id: 'punjabi_folk', label: '🥁 Punjabi Folk / Bhangra / Pind', mood: 'energy', regionFeel: 'punjabi' },
+      { id: 'punjabi_drill', label: '🔥 Punjabi Drill / Heavy Swagger', mood: 'energy', regionFeel: 'punjabi' },
+      { id: 'uk_drill', label: '🖤 UK Drill / Dark Urban Slide', mood: 'energy', regionFeel: 'auto' },
+      { id: 'desi_hiphop', label: '🎤 Hindi Rap / Desi Gully Hip-Hop', mood: 'energy', regionFeel: 'desi_street' },
+      { id: 'trap_club', label: '💎 Trap / Neon Party Club', mood: 'energy', regionFeel: 'auto' },
+      { id: 'romantic_bollywood', label: '❤️ Romantic Bollywood / Ishq', mood: 'romantic', regionFeel: 'bollywood' },
+      { id: 'sad_emotional', label: '💔 Sad / Emotional / Heartbreak', mood: 'sad', regionFeel: 'indian' },
+      { id: 'lofi_chill', label: '🌙 Lo-Fi Chill / Late Night Rain', mood: 'sad', regionFeel: 'indian' },
+      { id: 'pop_dance', label: '✨ Upbeat Pop / Festival Dance', mood: 'energy', regionFeel: 'auto' },
+      { id: 'deshbhakti', label: '🇮🇳 Deshbhakti / Patriotic Anthem', mood: 'cinematic', regionFeel: 'indian' },
+      { id: 'motivation_gym', label: '💪 Motivation / Gym Workout', mood: 'energy', regionFeel: 'indian' },
+      { id: 'retro_90s', label: '📼 Retro 90s / Vintage Film', mood: 'romantic', regionFeel: 'bollywood' },
+      { id: 'rock_metal', label: '🎸 Rock / Electric Epic', mood: 'energy', regionFeel: 'auto' },
+      { id: 'edm_cyberpunk', label: '🤖 EDM / Futuristic Cyberpunk', mood: 'cinematic', regionFeel: 'auto' },
+      { id: 'mystery_horror', label: '🌑 Mystery / Thriller / Haunting', mood: 'cinematic', regionFeel: 'auto' },
+      { id: 'kids_cartoon', label: '🧸 Kids Song / Cartoon / Rhyme', mood: 'comedy', regionFeel: 'indian' },
+      { id: 'nature_meditation', label: '🌿 Nature / Peaceful / Meditation', mood: 'nature', regionFeel: 'indian' },
+    ],
   };
+}
+
+function syncStudioStyleValues({ songGenre, regionFeel } = {}) {
+  if (songGenre !== undefined) studioState.songGenre = String(songGenre || 'auto');
+  if (regionFeel !== undefined) studioState.regionFeel = String(regionFeel || 'auto');
+  for (const el of [els.studioSongGenre, els.studioImportSongGenre]) {
+    if (el && [...el.options].some((opt) => opt.value === studioState.songGenre)) {
+      el.value = studioState.songGenre;
+    }
+  }
+  for (const el of [els.studioRegionFeel, els.studioImportRegionFeel, els.studioImageRegionFeel]) {
+    if (el && [...el.options].some((opt) => opt.value === studioState.regionFeel)) {
+      el.value = studioState.regionFeel;
+    }
+  }
 }
 
 function fillStudioSelect(select, values, selected) {
@@ -4371,8 +4531,17 @@ function renderStudioPresets(presets) {
 }
 
 function renderStudioControls() {
-  const catalog = studioState.catalog || studioFallbackCatalog();
+  const fallback = studioFallbackCatalog();
+  const catalog = studioState.catalog || fallback;
+  const genres = catalog.songGenres?.length ? catalog.songGenres : fallback.songGenres;
+  const regions = catalog.regionFeels?.length ? catalog.regionFeels : fallback.regionFeels;
   fillStudioSelect(els.studioCategory, catalog.categories, els.studioCategory.value || 'cartoon');
+  fillStudioSelect(els.studioSongGenre, genres, studioState.songGenre || 'auto');
+  fillStudioSelect(els.studioImportSongGenre, genres, studioState.songGenre || 'auto');
+  fillStudioSelect(els.studioRegionFeel, regions, studioState.regionFeel || 'auto');
+  fillStudioSelect(els.studioImportRegionFeel, regions, studioState.regionFeel || 'auto');
+  fillStudioSelect(els.studioImageRegionFeel, regions, studioState.regionFeel || 'auto');
+  syncStudioStyleValues({ songGenre: studioState.songGenre, regionFeel: studioState.regionFeel });
   fillStudioSelect(els.studioPreset, catalog.presets || [], studioState.preset);
   renderStudioPresets(catalog.presets || []);
   fillStudioSelect(els.studioTransition, catalog.transitions, 'zoomin');
@@ -5203,6 +5372,9 @@ function studioVideoProvider() {
 
 // Text to image: scene text se images banao — har image banate hi timeline me aa jayegi.
 async function generateStudioImages() {
+  if (studioState.editingClip) {
+    return regenerateSelectedStudioClip();
+  }
   const text = String(els.studioImageText?.value || '').trim()
     || String(els.studioTtsText?.value || '').trim()
     || String(els.studioPrompt?.value || '').trim();
@@ -5247,6 +5419,8 @@ async function generateStudioImages() {
         ratio: els.studioRatio?.value || '16:9',
         style: /cartoon|anime|comic/.test(els.studioCategory?.value || '') ? 'cartoon' : 'cinematic',
         mood: els.studioMood?.value || 'auto',
+        songGenre: studioState.songGenre || els.studioSongGenre?.value || 'auto',
+        regionFeel: studioState.regionFeel || els.studioImageRegionFeel?.value || els.studioRegionFeel?.value || 'auto',
         imageProvider: provider,
         imageModel: settings.mediaModels.image,
         voice: els.studioVoice?.value || 'auto',
@@ -5276,6 +5450,7 @@ function clearStudioEditingClip() {
   studioState.editingClip = null;
   if (els.studioScenePromptBar) els.studioScenePromptBar.hidden = true;
   if (els.studioRegenSceneBtn) els.studioRegenSceneBtn.hidden = true;
+  if (els.studioBatchGenerateRow) els.studioBatchGenerateRow.hidden = false;
 }
 
 function selectStudioClipForPromptEdit(job, track, clip) {
@@ -5299,6 +5474,7 @@ function selectStudioClipForPromptEdit(job, track, clip) {
     prompt: promptText,
   };
   if (els.studioImageText) els.studioImageText.value = promptText;
+  if (els.studioBatchGenerateRow) els.studioBatchGenerateRow.hidden = true;
   if (els.studioScenePromptBar) els.studioScenePromptBar.hidden = false;
   if (els.studioScenePromptLabel) {
     els.studioScenePromptLabel.textContent = hasScene
@@ -5337,6 +5513,7 @@ async function regenerateSelectedStudioClip(overrideTarget = null, overridePromp
     els.studioImageText?.focus();
     return null;
   }
+  pushStudioTimelineSnapshot(job);
   if (els.studioImageText && overridePrompt !== null) {
     els.studioImageText.value = prompt;
   }
@@ -5356,6 +5533,8 @@ async function regenerateSelectedStudioClip(overrideTarget = null, overridePromp
         clipId: target.clipId,
         prompt,
         mode,
+        songGenre: studioState.songGenre || job.songGenre || 'auto',
+        regionFeel: studioState.regionFeel || job.regionFeel || 'auto',
         imageProvider: studioImageProvider(),
         imageModel: settings.mediaModels.image,
         videoProvider: studioVideoProvider(),
@@ -5416,7 +5595,10 @@ function openStudioSceneRegenerateModal(job, track, clip) {
         : `<img class="studio-regen-modal-preview" src="/api/file?path=${encodeURIComponent(mediaPath)}" alt="Current clip preview" />`) : ''}
       ${qaInfo ? `<span class="studio-qa-badge">✓ QA Verified · ${escapeHtml(qaInfo.summary || 'Family-safe & clean anatomy')}</span>` : ''}
       <label class="mini-field">
-        <span>Prompt (wahi rakhein ya apni marzi ka naya likhein)</span>
+        <div class="studio-prompt-head-actions" style="justify-content:space-between;margin-bottom:4px;">
+          <span>Prompt (wahi rakhein ya apni marzi ka naya likhein)</span>
+          <button type="button" class="mini-tool mini-tool--accent" id="regenModalGenPromptBtn">✨ 1-Click Prompt</button>
+        </div>
         <textarea id="regenModalPromptInput" class="studio-textarea" rows="3"></textarea>
       </label>
       <div class="tts-controls">
@@ -5432,6 +5614,8 @@ function openStudioSceneRegenerateModal(job, track, clip) {
 
   const promptBox = modal.querySelector('#regenModalPromptInput');
   promptBox.value = promptText;
+  const genPromptBtn = modal.querySelector('#regenModalGenPromptBtn');
+  genPromptBtn?.addEventListener('click', () => generateStudioScenePrompt(promptBox, genPromptBtn));
   const modeBox = modal.querySelector('#regenModalModeSelect');
   const submitBtn = modal.querySelector('#regenModalSubmitBtn');
   modal.querySelector('.studio-picker-close').addEventListener('click', () => modal.remove());
@@ -5450,6 +5634,125 @@ function openStudioSceneRegenerateModal(job, track, clip) {
       openStudioSceneRegenerateModal(updatedJob, track, { ...clip, path: res.path, kind: newMode, prompt: newPrompt });
     }
   });
+}
+
+async function generateStudioScenePrompt(targetInput = els.studioImageText, triggerBtn = els.studioGenPromptBtn) {
+  const inputEl = targetInput || els.studioImageText;
+  const job = currentStudioJob();
+  const prevText = triggerBtn?.textContent || '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '✨ Thinking…';
+  }
+  if (inputEl === els.studioImageText && els.studioImageState) {
+    els.studioImageState.textContent = 'Generating prompt…';
+  }
+  try {
+    const response = await fetch('/api/video-studio/generate-prompt', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        jobId: job?.id || null,
+        seed: Math.floor(Math.random() * 10000),
+        currentPrompt: inputEl?.value?.trim() || '',
+        caption: studioState.editingClip?.label || els.studioPrompt?.value?.trim() || '',
+        regionFeel: studioState.regionFeel || job?.regionFeel || 'auto',
+        songGenre: studioState.songGenre || job?.songGenre || 'auto',
+        mood: els.studioMood?.value || job?.mood || 'auto',
+        style: /cartoon|anime|comic/.test(els.studioCategory?.value || '') ? 'cartoon' : 'cinematic',
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.prompt) throw new Error(data.error || 'Prompt generate nahi hua');
+    if (inputEl) {
+      inputEl.value = data.prompt;
+      inputEl.focus();
+    }
+    if (inputEl === els.studioImageText && els.studioImageState) {
+      els.studioImageState.textContent = 'Prompt Ready';
+    }
+    toast('✨ Naya AI scene prompt ready!');
+    return data.prompt;
+  } catch (err) {
+    if (inputEl === els.studioImageText && els.studioImageState) {
+      els.studioImageState.textContent = 'Error';
+    }
+    toast(err?.message || 'Prompt generate nahi hua');
+    return '';
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = prevText || '✨ 1-Click Prompt';
+    }
+  }
+}
+
+function renderStudioProjectSelect(jobs = [], activeJob = null) {
+  const select = els.studioProjectSelect;
+  if (!select) return;
+  const list = Array.isArray(jobs) ? jobs : [];
+  select.replaceChildren();
+  if (!list.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'No saved project';
+    select.append(opt);
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  list.forEach((item, index) => {
+    const opt = document.createElement('option');
+    opt.value = item.id;
+    const count = (item.scenes || []).length || Number(item.sceneCount) || 0;
+    const rawName = String(item.audioName || item.prompt || `Project ${index + 1}`)
+      .replace(/^Create a cinematic music video from the uploaded audio track:\s*/i, '')
+      .replace(/\.[^.]+$/, '')
+      .trim();
+    const title = rawName.length > 24 ? `${rawName.slice(0, 22)}…` : rawName;
+    opt.textContent = `${title || 'Project'} (${count}s/${Math.round(Number(item.durationSeconds) || 0)}sec)`;
+    select.append(opt);
+  });
+  if (activeJob?.id) select.value = activeJob.id;
+}
+
+function exportStudioProjectFile() {
+  const job = currentStudioJob();
+  if (!job?.id) {
+    toast('Save karne ke liye pehle ek timeline project kholo');
+    return;
+  }
+  const format = String(els.studioProjectExportFormat?.value || 'nova').toLowerCase();
+  const url = `/api/video-studio/project/export?jobId=${encodeURIComponent(job.id)}&format=${encodeURIComponent(format)}`;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  toast(`Project ${format.toUpperCase()} download shuru!`);
+}
+
+async function openStudioProjectFile(file) {
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const response = await fetch('/api/video-studio/project/import', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ filename: file.name, content }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.job?.id) throw new Error(data.error || 'Project import nahi hua');
+    studioState.jobId = data.job.id;
+    clearStudioEditingClip();
+    await loadMediaJobs();
+    renderStudioDashboard();
+    syncStudioPreviewFrame(0);
+    toast(`✓ Project "${file.name}" timeline par open ho gaya!`);
+  } catch (err) {
+    toast(err?.message || 'Project file open nahi ho paayi');
+  }
 }
 
 // User ke text se video duration detect: "15 मिनट", "10 minutes", "90 seconds" → seconds (15..1200).
@@ -5511,6 +5814,8 @@ function studioPayload() {
     category,
     type,
     mood: els.studioMood?.value || 'auto',
+    songGenre: studioState.songGenre || els.studioSongGenre?.value || 'auto',
+    regionFeel: studioState.regionFeel || els.studioRegionFeel?.value || 'auto',
     style: /cartoon|anime|comic/.test(category) ? 'cartoon' : 'cinematic',
     // Studio prompt me "15 मिनट" likha hai to AI usi length ka video banaye.
     // MP3 upload ho to server ffprobe se uski asli length khud le lega.
@@ -5831,6 +6136,7 @@ function renderStudioDashboard() {
   const jobs = mediaJobs.filter((job) => job.studio || job.id === studioState.jobId);
   const job = jobs.find((item) => item.id === studioState.jobId) || jobs[0];
   if (!job) {
+    renderStudioProjectSelect([], null);
     els.studioStage.textContent = 'Ready';
     els.studioStepText.textContent = 'Video banane ke liye idea likho ya files import karein.';
     els.studioProgress.style.width = '0%';
@@ -5854,6 +6160,8 @@ function renderStudioDashboard() {
     return;
   }
   studioState.jobId = job.id;
+  renderStudioProjectSelect(jobs, job);
+  syncStudioUndoButtons();
   const scenes = job.scenes || [];
   const done = studioDoneScenes(job);
   const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
@@ -6532,11 +6840,16 @@ function renderStudioTracks(job) {
 }
 
 async function studioTrackAction(jobId, action, payload = {}) {
+  const { skipHistory, ...bodyPayload } = payload || {};
+  if (!skipHistory) {
+    const job = mediaJobs.find((item) => item.id === jobId) || currentStudioJob();
+    if (job) pushStudioTimelineSnapshot(job);
+  }
   try {
     const response = await fetch('/api/video-studio/tracks', {
       method: 'POST',
       headers: apiHeaders(),
-      body: JSON.stringify({ jobId, action, ...payload }),
+      body: JSON.stringify({ jobId, action, ...bodyPayload }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Track update fail');
@@ -8818,8 +9131,30 @@ els.studioDeleteJobBtn?.addEventListener('click', deleteStudioJob);
 els.studioAgentBtn.addEventListener('click', askStudioAgent);
 els.studioTtsBtn?.addEventListener('click', generateStudioAudio);
 els.studioImageBtn?.addEventListener('click', generateStudioImages);
+els.studioGenPromptBtn?.addEventListener('click', () => generateStudioScenePrompt());
 els.studioRegenSceneBtn?.addEventListener('click', () => regenerateSelectedStudioClip());
 els.studioScenePromptClear?.addEventListener('click', clearStudioEditingClip);
+els.studioProjectSelect?.addEventListener('change', () => {
+  const id = els.studioProjectSelect.value;
+  if (!id || id === studioState.jobId) return;
+  clearStudioEditingClip();
+  studioState.jobId = id;
+  renderStudioDashboard();
+  syncStudioPreviewFrame(0);
+});
+els.studioSaveProjectBtn?.addEventListener('click', exportStudioProjectFile);
+els.studioOpenProjectBtn?.addEventListener('click', () => els.studioOpenProjectInput?.click());
+els.studioOpenProjectInput?.addEventListener('change', async () => {
+  const file = els.studioOpenProjectInput.files?.[0];
+  els.studioOpenProjectInput.value = '';
+  await openStudioProjectFile(file);
+});
+for (const sel of [els.studioSongGenre, els.studioImportSongGenre]) {
+  sel?.addEventListener('change', () => syncStudioStyleValues({ songGenre: sel.value }));
+}
+for (const sel of [els.studioRegionFeel, els.studioImportRegionFeel, els.studioImageRegionFeel]) {
+  sel?.addEventListener('change', () => syncStudioStyleValues({ regionFeel: sel.value }));
+}
 els.studioVideoBtn?.addEventListener('click', generateStudioVideoClip);
 els.studioThumbBtn?.addEventListener('click', generateStudioThumbnail);
 els.studioChatGptBtn?.addEventListener('click', chatGptLogin);

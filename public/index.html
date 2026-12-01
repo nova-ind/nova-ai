@@ -262,6 +262,16 @@
               <option value="max">Max</option>
             </select>
             <span class="tool-sep"></span>
+            <select class="export-select" id="studioProjectExportFormat" title="Project file format (Nova, Premiere/DaVinci XML, EDL, CapCut)" aria-label="Project format">
+              <option value="nova">.nova.json</option>
+              <option value="fcpxml">FCPXML (Premiere/DaVinci)</option>
+              <option value="edl">EDL (CMX 3600)</option>
+              <option value="capcut">CapCut JSON</option>
+            </select>
+            <button class="mini-tool" id="studioSaveProjectBtn" type="button" title="Save or export editable project file">Save Project</button>
+            <button class="mini-tool" id="studioOpenProjectBtn" type="button" title="Open Nova, FCPXML, XML, EDL, OTIO, or CapCut project">Open Project</button>
+            <input id="studioOpenProjectInput" type="file" hidden accept=".json,.nova.json,.fcpxml,.xml,.edl,.otio" />
+            <span class="tool-sep"></span>
             <button class="mini-tool" id="studioLayoutBtn" type="button">Layout</button>
             <button class="mini-tool" id="studioLockBtn" type="button">Lock UI</button>
             <button class="mini-tool" id="studioExitBtn" type="button">Exit</button>
@@ -319,6 +329,10 @@
               <small>or click to browse</small>
             </button>
             <input id="studioFiles" type="file" multiple hidden accept="image/*,video/*,audio/*,.mp3,.wav,.m4a,.mp4,.mov,.webm" />
+            <div class="field-row studio-style-quick">
+              <label>Song / video genre<select id="studioImportSongGenre"></select></label>
+              <label>Visual feel / region<select id="studioImportRegionFeel"></select></label>
+            </div>
             <div class="studio-audio-action">
               <button class="studio-audio-video-btn" id="studioAudioVideoBtn" type="button">🎵 Audio → Video</button>
               <input id="studioAudioVideoInput" type="file" hidden accept="audio/*,.mp3,.wav,.m4a,.aac" />
@@ -344,7 +358,13 @@
           </section>
 
           <section class="panel-section studio-pane" data-pane="images">
-            <div class="section-head"><span class="eyebrow">Text to image</span><span class="studio-pill" id="studioImageState">Ready</span></div>
+            <div class="section-head">
+              <span class="eyebrow">Text to image</span>
+              <div class="studio-prompt-head-actions">
+                <button class="mini-tool mini-tool--accent" id="studioGenPromptBtn" type="button" title="1-click me naya safe image prompt banaye">✨ 1-Click Prompt</button>
+                <span class="studio-pill" id="studioImageState">Ready</span>
+              </div>
+            </div>
             <div class="studio-scene-prompt-bar" id="studioScenePromptBar" hidden>
               <span class="studio-scene-prompt-tag" id="studioScenePromptLabel">Editing Scene #1</span>
               <select id="studioRegenMode" class="studio-regen-mode" title="Generate as Image or AI Video" aria-label="Regenerate mode">
@@ -354,6 +374,7 @@
               <button type="button" class="studio-scene-prompt-clear" id="studioScenePromptClear" title="Clear clip selection">&times;</button>
             </div>
             <textarea id="studioImageText" class="studio-textarea" rows="3" placeholder="Scene description — har line ka apna image banega…"></textarea>
+            <label class="mini-field studio-provider-field"><span>Visual feel / culture</span><select id="studioImageRegionFeel"></select></label>
             <label class="mini-field studio-provider-field"><span>Image provider</span><select id="studioImageProvider">
                 <option value="" selected>Studio default</option>
                 <option value="gemini">Gemini 2.5 Flash / Imagen · free API</option>
@@ -366,7 +387,7 @@
                 <option value="huggingface">Hugging Face Flux</option>
                 <option value="stock">Free stock images</option>
               </select></label>
-            <div class="tts-controls">
+            <div class="tts-controls" id="studioBatchGenerateRow">
               <label class="mini-field"><span>Scenes</span><select id="studioImageCount">
                 <option value="auto" selected>Auto</option>
                 <option value="1">1</option>
@@ -409,6 +430,10 @@
                 <option value="360">6 min</option>
                 <option value="600">10 min</option>
               </select></label>
+            </div>
+            <div class="field-row">
+              <label>Song / video genre<select id="studioSongGenre"></select></label>
+              <label>Visual feel / culture<select id="studioRegionFeel"></select></label>
             </div>
             <div class="field-row">
               <label>Mood / look<select id="studioMood">
@@ -563,16 +588,17 @@
         <header class="timeline-bar">
           <div class="timeline-title">
             <span class="eyebrow">Timeline</span>
+            <select class="export-select studio-project-select" id="studioProjectSelect" title="Switch between saved timeline projects" aria-label="Switch project"></select>
             <span class="stage-chip" id="studioStage">Ready</span>
             <button class="text-btn text-btn--danger" id="studioStopBtn" hidden title="Chalu video abhi roko (bane hue assets bache rahenge)">Stop</button>
             <button class="text-btn text-btn--danger" id="studioDeleteJobBtn" hidden title="Ye project poori tarah delete karo (images, audio, video)">Delete</button>
             <span class="timeline-step" id="studioStepText">Add an idea or import media to begin.</span>
           </div>
           <div class="timeline-tools">
-            <button class="tool-icon" id="studioUndo" type="button" title="Undo layout" aria-label="Undo layout">
+            <button class="tool-icon" id="studioUndo" type="button" title="Undo timeline / layout (Ctrl+Z)" aria-label="Undo">
               <svg viewBox="0 0 24 24"><path d="M9 7H5V3M5 7a8 8 0 1 1 0 10" /></svg>
             </button>
-            <button class="tool-icon" id="studioRedo" type="button" title="Redo layout" aria-label="Redo layout">
+            <button class="tool-icon" id="studioRedo" type="button" title="Redo timeline / layout (Ctrl+Y)" aria-label="Redo">
               <svg viewBox="0 0 24 24"><path d="M15 7h4V3M19 7a8 8 0 1 0 0 10" /></svg>
             </button>
             <span class="tool-sep"></span>

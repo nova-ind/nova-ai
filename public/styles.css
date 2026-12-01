@@ -2620,6 +2620,13 @@ video:-webkit-full-screen {
 .studio-picker-item:hover { border-color: #f0c674; transform: translateY(-2px); }
 .studio-picker-item img, .studio-picker-item video { width: 100%; height: 60px; object-fit: cover; border-radius: 5px; }
 .studio-picker-item span { font-size: 9.5px; color: #bbb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-prompt-head-actions { display: flex; align-items: center; gap: 6px; }
+.mini-tool--accent { border-color: #6b532b; background: #221a0e; color: #f0c674; }
+.mini-tool--accent:hover { border-color: #f0c674; background: #332613; color: #fff; }
+.mini-tool--accent:disabled { opacity: .55; cursor: wait; }
+.studio-style-quick { margin-top: 8px; }
+.studio-project-select { max-width: 190px; }
+#studioBatchGenerateRow[hidden] { display: none !important; }
 @media (max-width: 1180px) {
   .studio-workspace { grid-template-columns: minmax(220px, var(--studio-panel-w)) 5px minmax(0, 1fr); }
   .timeline-meta#studioEta, .timeline-meta#studioSave { display: none; }
