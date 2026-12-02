@@ -27,6 +27,12 @@ import {
   inferSceneFxFromPrompt,
 } from './lib/studio-fx.js';
 import {
+  STUDIO_VISUALIZER_STYLES,
+  findVisualizerStyle,
+  resolveVisualizerColor,
+  ensureVisualizerElementSprite,
+} from './lib/studio-visualizer.js';
+import {
   buildGoogleAuthUrl,
   clearSessionCookie,
   clearStateCookie,
@@ -4156,10 +4162,10 @@ async function createMediaJob(payload = {}) {
   // MP3-only Studio project me user text nahi likhta — uploaded audio hi prompt ka kaam karta hai.
   const fullPrompt = String(payload.prompt || '').trim()
     || (payload.audioPath ? 'Create a cinematic music video from the uploaded audio track.' : '');
-  const requestedType = ['story', 'song', 'meme', 'cartoon'].includes(payload.type) ? payload.type : '';
-  const type = requestedType || (payload.audioPath ? 'song' : 'story');
+  const requestedType = ['story', 'song', 'meme', 'cartoon', 'visualizer'].includes(payload.type) ? payload.type : '';
+  const type = requestedType || (payload.visualizerConfig?.enabled ? 'visualizer' : (payload.audioPath ? 'song' : 'story'));
   // Storyboard (table + per-scene image prompts) 1200 chars me nahi aata — use 20k for stories.
-  const prompt = fullPrompt.slice(0, type === 'story' ? 20_000 : 1200);
+  const prompt = (fullPrompt || (type === 'visualizer' ? `Vizzy.io Audio Visualizer (${payload.visualizerConfig?.styleId || 'ncs_circle_cyan'})` : '')).slice(0, type === 'story' ? 20_000 : 1200);
   if (!prompt) throw new Error('Prompt ya uploaded MP3 chahiye.');
   const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
   const style = String(payload.style || inferMediaStyle(prompt, type)).slice(0, 60);
@@ -4264,7 +4270,19 @@ async function createMediaJob(payload = {}) {
     ? 0
     : rawRequestedScenes;
   if (storyboard?.sceneCount > 0) requestedScenes = storyboard.sceneCount;
-  const sceneCount = sceneCountForDuration(durationSeconds, 0, requestedScenes);
+  if (type === 'visualizer') {
+    const imgCount = sourceAssets.filter((a) => a.kind === 'image' || a.kind === 'video').length;
+    const loopMode = String(payload.visualizerConfig?.loopMode || 'single');
+    const loopSec = Math.max(0.25, Math.min(10, Number(payload.visualizerConfig?.loopSec) || 2));
+    if (loopMode === 'single' || imgCount <= 1) {
+      requestedScenes = 1;
+    } else {
+      requestedScenes = Math.min(60, Math.max(imgCount, Math.round(durationSeconds / Math.max(1, loopSec))));
+    }
+  }
+  const sceneCount = type === 'visualizer' && requestedScenes === 1
+    ? 1
+    : sceneCountForDuration(durationSeconds, 0, requestedScenes);
 
   const job = {
     id,
@@ -4284,6 +4302,18 @@ async function createMediaJob(payload = {}) {
     audioFx,
     motionFx: motionFx.length ? motionFx : ['auto_cinematic'],
     textOverlays,
+    visualizerConfig: payload.visualizerConfig && typeof payload.visualizerConfig === 'object'
+      ? {
+        enabled: Boolean(payload.visualizerConfig.enabled || type === 'visualizer'),
+        styleId: String(payload.visualizerConfig.styleId || 'ncs_circle_cyan').slice(0, 60),
+        kickMode: String(payload.visualizerConfig.kickMode || 'bounce_flicker').slice(0, 30),
+        flicker: payload.visualizerConfig.flicker !== false,
+        sensitivity: Math.max(0.15, Math.min(0.9, Number(payload.visualizerConfig.sensitivity) || 0.42)),
+        colorTheme: String(payload.visualizerConfig.colorTheme || 'auto').slice(0, 30),
+        loopMode: String(payload.visualizerConfig.loopMode || 'single').slice(0, 30),
+        loopSec: Math.max(0.15, Math.min(10, Number(payload.visualizerConfig.loopSec) || 2)),
+      }
+      : null,
     studio,
     sourceAssets,
     bgmPath,
@@ -4348,7 +4378,35 @@ async function createMediaJob(payload = {}) {
     job.useAiVideo = false;
   }
   // Multi-track timeline — video/image/audio/fx/transition tracks default se bante hain.
-  if (studio) ensureStudioTrackList(job);
+  if (studio) {
+    const visualAssets = sourceAssets.filter((asset) => asset.kind === 'image' || asset.kind === 'video');
+    if (payload.draft && visualAssets.length && !job.scenes.length) {
+      const perSec = Math.max(2, Math.round((job.durationSeconds || visualAssets.length * 5) / visualAssets.length));
+      job.scenes = visualAssets.map((asset, index) => {
+        const cleanPath = String(asset.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const mediaUrl = cleanPath ? `/api/file?path=${encodeURIComponent(cleanPath)}` : '';
+        return {
+          index,
+          status: 'done',
+          prompt: asset.name || `Scene ${index + 1}`,
+          duration: perSec,
+          start: index * perSec,
+          end: (index + 1) * perSec,
+          kind: asset.kind || 'image',
+          path: cleanPath,
+          image: asset.kind === 'video' ? null : cleanPath,
+          video: asset.kind === 'video' ? cleanPath : null,
+          mediaUrl,
+        };
+      });
+      job.durationSeconds = job.scenes.reduce((acc, s) => acc + (Number(s.duration) || perSec), 0);
+      job.completedScenes = job.scenes.length;
+      job.sceneCount = job.scenes.length;
+      job.status = 'assets';
+      job.step = 'Draft scenes loaded — preview & FX ready';
+    }
+    ensureStudioTrackList(job);
+  }
 
   mediaJobs.unshift(job);
   await saveMediaJobs();
@@ -6500,6 +6558,26 @@ async function runMediaJob(job) {
         scenes: job.scenes,
         stage: 'assets',
         step: `Timeline ready — ${visualBeats.length} scenes uploaded media se sync hain…`,
+        progress: 21,
+      });
+    } else if (job.type === 'visualizer' || job.visualizerConfig?.enabled) {
+      // Visualizer mode without uploaded background images: create dark stage canvas background cleanly (no AI portrait calls)
+      const bgStyle = findVisualizerStyle(job.visualizerConfig?.styleId);
+      const bgColor = resolveVisualizerColor(job.visualizerConfig?.colorTheme, bgStyle);
+      const bgSpritePath = await ensureVisualizerElementSprite(WORKSPACE, 'ncs_ring', bgColor, 0);
+      const relBg = path.relative(WORKSPACE, bgSpritePath).replace(/\\/g, '/');
+      job.scenes = visualBeats.map((beat, idx) => ({
+        index: idx + 1,
+        lineIndex: idx,
+        caption: bgStyle.label,
+        image: relBg,
+        status: 'image-ready',
+        fx: job.fx || [],
+      }));
+      await updateMediaJob(job, {
+        scenes: job.scenes,
+        stage: 'assets',
+        step: `Visualizer stage ready — ${bgStyle.label}…`,
         progress: 21,
       });
     } else {
@@ -12943,6 +13021,77 @@ async function createFfmpegJob(payload = {}) {
   return sanitizeFfmpegJob(job);
 }
 
+const previewProxyInflight = new Map();
+/**
+ * Generate and cache a lightweight 320p or 480p proxy for preview playback
+ * so heavy FX/visualizers never stutter on high-resolution scenes or exports.
+ */
+async function buildPreviewMediaProxy(target, maxH = 480, kind = 'image', mtimeMs = 0, opts = {}) {
+  const capH = maxH <= 320 ? 320 : 480;
+  let mtime = Number(mtimeMs) || 0;
+  if (!mtime) {
+    try { mtime = (await stat(target)).mtimeMs || 0; } catch { mtime = 0; }
+  }
+  const cacheDir = path.join(WORKSPACE, 'media-jobs', '.preview-cache');
+  await mkdir(cacheDir, { recursive: true });
+  const key = createHash('sha1').update(`${target}:${Math.round(mtime)}:${capH}:${kind}`).digest('hex');
+  const ext = kind === 'video' ? '.mp4' : '.jpg';
+  const outPath = path.join(cacheDir, `${key}${ext}`);
+
+  try {
+    const cached = await stat(outPath);
+    if (cached.size > 0) return kind === 'video' ? { readyPath: outPath } : outPath;
+  } catch { /* miss — build proxy */ }
+
+  const runBuild = () => {
+    if (previewProxyInflight.has(outPath)) return previewProxyInflight.get(outPath);
+    const p = (async () => {
+      try {
+        const bin = await ffmpegExecutable('ffmpeg');
+        if (!bin) return null;
+        const tmpPath = `${outPath}.tmp${ext}`;
+        const args = kind === 'video'
+          ? [
+              '-y', '-i', target,
+              '-vf', `scale=-2:min(ih\\,${capH}),fps=24`,
+              '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '29',
+              '-c:a', 'copy', '-movflags', '+faststart',
+              tmpPath,
+            ]
+          : [
+              '-y', '-i', target,
+              '-frames:v', '1',
+              '-vf', `scale=-2:min(ih\\,${capH})`,
+              '-q:v', '6',
+              tmpPath,
+            ];
+        await new Promise((resolve, reject) => {
+          const ch = spawn(bin, args, { cwd: WORKSPACE, windowsHide: true });
+          const timer = setTimeout(() => { try { ch.kill(); } catch {} reject(new Error('proxy timeout')); }, kind === 'video' ? 120_000 : 12_000);
+          ch.on('exit', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`ffmpeg ${code}`)); });
+          ch.on('error', (err) => { clearTimeout(timer); reject(err); });
+        });
+        await rename(tmpPath, outPath);
+        return outPath;
+      } catch {
+        await rm(`${outPath}.tmp${ext}`, { force: true }).catch(() => {});
+        return null;
+      } finally {
+        previewProxyInflight.delete(outPath);
+      }
+    })();
+    previewProxyInflight.set(outPath, p);
+    return p;
+  };
+
+  if (kind === 'video' && opts.nonBlocking) {
+    runBuild().catch(() => {});
+    return { readyPath: null };
+  }
+  const built = await runBuild();
+  return kind === 'video' ? { readyPath: built } : built;
+}
+
 const ffmpegFilterFlagCache = new Map();
 async function ffmpegFilterScriptFlag(bin) {
   if (ffmpegFilterFlagCache.has(bin)) return ffmpegFilterFlagCache.get(bin);
@@ -13171,6 +13320,7 @@ function videoStudioCatalog() {
     textStyles: STUDIO_TEXT_STYLES,
     audioFx: STUDIO_AUDIO_FX_CATALOG,
     visualizers: VIDEO_STUDIO_VISUALIZERS,
+    visualizerStyles: STUDIO_VISUALIZER_STYLES,
     presets: VIDEO_STUDIO_PRESETS,
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
     songGenres: SONG_GENRE_CATEGORIES.map(({ id, label, mood, regionFeel }) => ({ id, label, mood, regionFeel })),
@@ -14100,31 +14250,41 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
 function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720) {
   const filters = [];
   const ids = new Set(Array.isArray(job.visualizers) ? job.visualizers : []);
-  if (!ids.size) return { filters, current: startLabel };
+  const vcfg = job.visualizerConfig || {};
+  const kickMode = String(vcfg.kickMode || '').toLowerCase();
+  if (!ids.size && !kickMode) return { filters, current: startLabel };
   let current = startLabel;
   let sequence = 0;
   const beat = studioBeatSeconds(bpm);
   const wave = `2*PI*t/${beat.toFixed(3)}`;
-  const kickPulse = `exp(-6.5*mod(t,${beat.toFixed(3)})/${beat.toFixed(3)})`;
+  // Strict 140ms Kick Gate: 0 motion between kick hits, crisp spring decay only on kick
+  const kickGate = `lt(mod(t,${beat.toFixed(3)}),0.14)`;
+  const kickDecay = `exp(-14*mod(t,${beat.toFixed(3)}))*${kickGate}`;
   const apply = (chain) => {
     const label = `s${sceneIndex}v${sequence += 1}`;
     filters.push(`[${current}]${chain}[${label}]`);
     current = label;
   };
-  // Vizzy.io style image bounce, kick shake & flicker synced to exponential beat decay
-  if (ids.has('bounce')) {
+  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || (!kickMode && ids.has('shake') && !ids.has('bounce'));
+  const explicitBounce = kickMode === 'bounce_flicker' || kickMode === 'bounce' || (!kickMode && !explicitShake && ids.has('bounce'));
+  const explicitFlicker = /flicker/i.test(kickMode) || ids.has('flicker');
+
+  // Mutually exclusive: EITHER Kick-Only Shake OR Kick-Only Bounce (never continuous jitter)
+  if (explicitShake) {
     apply(
-      `crop=w='iw*0.93':h='ih*0.93'`
-      + `:x='(iw-ow)/2+12*sin(t*28)*gt(${kickPulse},0.36)'`
-      + `:y='(ih-oh)/2+9*cos(t*31)*gt(${kickPulse},0.36)',scale=${width}:${height}:flags=bilinear,setsar=1`,
+      `crop=w='iw*0.92':h='ih*0.92'`
+      + `:x='(iw-ow)/2+16*sin(t*42)*${kickGate}'`
+      + `:y='(ih-oh)/2+12*cos(t*49)*${kickGate}',scale=${width}:${height}:flags=bilinear,setsar=1`,
     );
+  } else if (explicitBounce) {
+    apply(`drawbox=x='iw/2-46':y='ih-24':w=92:h=4:color=cyan@0.55:t=fill:enable='${kickGate}'`);
   }
-  if (ids.has('flicker')) {
-    apply(`eq=brightness='0.13*${kickPulse}':contrast='1+0.12*${kickPulse}':eval=frame`);
-    apply(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.09:t=fill:enable='gt(${kickPulse},0.55)'`);
+  if (explicitFlicker) {
+    apply(`eq=brightness='0.16*${kickDecay}':contrast='1+0.14*${kickDecay}':eval=frame`);
+    apply(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.12:t=fill:enable='${kickGate}'`);
   }
   if (ids.has('pulse')) {
-    apply(`drawbox=x='iw*0.025':y='ih*0.045':w='iw*0.95':h='ih*0.91':color='0x7cf7ff@0.38':t=7:enable='gt(${kickPulse},0.28)'`);
+    apply(`drawbox=x='iw*0.025':y='ih*0.045':w='iw*0.95':h='ih*0.91':color='0x7cf7ff@0.38':t=7:enable='${kickGate}'`);
   }
   if (ids.has('eqbars')) {
     for (let bar = 0; bar < 6; bar += 1) {
@@ -14136,8 +14296,8 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
     apply(`drawbox=x='iw/2+(iw*0.31)*cos(${wave})':y='ih/2+(ih*0.27)*sin(${wave})':w=16:h=16:color='0xffd166@0.6':t=fill`);
   }
   if (ids.has('glitch')) {
-    apply(`drawbox=x=0:y='ih*0.2':w=iw:h=8:color=cyan@0.38:t=fill:enable='gt(${kickPulse},0.58)'`);
-    apply(`drawbox=x=0:y='ih*0.51':w=iw:h=5:color=magenta@0.34:t=fill:enable='gt(${kickPulse},0.65)'`);
+    apply(`drawbox=x=0:y='ih*0.2':w=iw:h=8:color=cyan@0.38:t=fill:enable='${kickGate}'`);
+    apply(`drawbox=x=0:y='ih*0.51':w=iw:h=5:color=magenta@0.34:t=fill:enable='${kickGate}'`);
   }
   if (ids.has('sparkle')) {
     for (let dot = 0; dot < 4; dot += 1) {
@@ -14146,11 +14306,11 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
     }
   }
   if (ids.has('glowpulse')) {
-    apply(`drawbox=x='iw*0.018':y='ih*0.03':w='iw*0.964':h='ih*0.94':color='0x9ef01a@0.28':t=10:enable='gt(${kickPulse},0.35)'`);
+    apply(`drawbox=x='iw*0.018':y='ih*0.03':w='iw*0.964':h='ih*0.94':color='0x9ef01a@0.28':t=10:enable='${kickGate}'`);
   }
   if (ids.has('chroma')) {
     apply('chromashift=cbh=5:crh=-5');
-    apply(`drawbox=x=0:y=0:w=iw:h=ih:color='0x4361ee@0.09':t=fill:enable='gt(${kickPulse},0.55)'`);
+    apply(`drawbox=x=0:y=0:w=iw:h=ih:color='0x4361ee@0.09':t=fill:enable='${kickGate}'`);
   }
   if (ids.has('wavelength')) {
     for (let line = 0; line < 3; line += 1) {
@@ -14342,6 +14502,19 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
   }
 
+  // Visualizer Video Overlay Sprite (spinning car wheel / color-shifting ghost mask / flaming skull / NCS circle / walk cycle)
+  let vizElementOverlay = null;
+  if (!simple && !plain && job.visualizerConfig?.enabled && job.visualizerConfig?.styleId) {
+    try {
+      const vizStyle = findVisualizerStyle(job.visualizerConfig.styleId);
+      const vizColor = resolveVisualizerColor(job.visualizerConfig.colorTheme, vizStyle);
+      const spFile = await ensureVisualizerElementSprite(WORKSPACE, vizStyle.renderer, vizColor, 0);
+      const index = audioIndex++;
+      args.push('-loop', '1', '-framerate', String(fps), '-t', target.toFixed(3), '-i', spFile);
+      vizElementOverlay = { index, style: vizStyle, color: vizColor };
+    } catch { /* skip broken visualizer sprite cleanly */ }
+  }
+
   // Particle / Weather / Sunray / Moon / Glass PNG sprite overlays (global job.fx + per-scene enable windows, max 8 unique inputs)
   const spriteOverlays = [];
   if (!fxTrackInactive && (job.studio || job.type === 'song' || scenes.some((s) => Array.isArray(s.fx) && s.fx.length)) && !simple && !plain) {
@@ -14383,7 +14556,11 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const filters = [];
   const motionList = Array.isArray(job.motionFx) && job.motionFx.length ? job.motionFx : ['auto_cinematic'];
   const hasCustomMotion = !(motionList.length === 1 && motionList[0] === 'auto_cinematic');
-  const bounceOn = Boolean((job.studio || job.type === 'song') && (job.visualizers || []).includes('bounce'));
+  // Check mutually exclusive bounce vs shake when Visualizer Video mode configures kickMode
+  const vKickMode = String(job.visualizerConfig?.kickMode || '').toLowerCase();
+  const bounceOn = vKickMode
+    ? /^bounce/.test(vKickMode)
+    : Boolean((job.studio || job.type === 'song') && (job.visualizers || []).includes('bounce') && !(job.visualizers || []).includes('shake'));
   for (let index = 0; index < count; index += 1) {
     const inputDuration = index < count - 1 ? durations[index] + transition : durations[index];
     const frames = Math.max(2, Math.round(inputDuration * fps));
@@ -14516,6 +14693,26 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     current = spOut;
   });
 
+  // Composite Vizzy.io Visualizer center/foreground layer (rotating car wheel, hue-shifting ghost mask, flaming skull, walking pulse, NCS circle)
+  if (vizElementOverlay) {
+    const { index: vzIdx, style: vzStyle } = vizElementOverlay;
+    const vzSize = Math.round(Math.min(width, height) * 0.52);
+    let vzChain = `[${vzIdx}:v]scale=${vzSize}:${vzSize},format=rgba`;
+    if (vzStyle.renderer === 'wheel_spin') {
+      vzChain += `,rotate='2*PI*t/1.1':fillcolor=none`;
+    } else if (vzStyle.colorShift || String(job.visualizerConfig?.colorTheme || '').toLowerCase() === 'cycle') {
+      vzChain += `,hue=h='t*95'`;
+    }
+    const vzLabel = 'viz_el';
+    const vzOut = 'viz_out';
+    filters.push(`${vzChain}[${vzLabel}]`);
+    const yExpr = vzStyle.renderer === 'lonely_walk'
+      ? `H-h-24-12*abs(sin(t*7))`
+      : `(H-h)/2`;
+    filters.push(`[${current}][${vzLabel}]overlay=x=(W-w)/2:y='${yExpr}':shortest=1[${vzOut}]`);
+    current = vzOut;
+  }
+
   // 3D Colorful Text & Title Overlays
   if (job.studio && !simple && !plain && Array.isArray(job.textOverlays) && job.textOverlays.length) {
     const fontPath = await resolveWindowsFontPath();
@@ -14626,6 +14823,10 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const info = await stat(output);
   if (!info.size) throw new Error('Final video ban nahi paya.');
   for (const scene of job.scenes || []) scene.status = 'done';
+  // Warm lightweight 480p preview proxy in background so player never lags on HD/2K/4K renders
+  if ((Number(options?.height) || 720) > 480) {
+    buildPreviewMediaProxy(output, 480, 'video').catch(() => {});
+  }
   // Final video bhi MongoDB me (chunked) — doosre device par bhi mile.
   if (job.userId && novaStore) {
     readFile(output)
@@ -15720,8 +15921,11 @@ const server = http.createServer(async (req, res) => {
       const id = String(url.searchParams.get('id') || '').toLowerCase().trim();
       const cfg = STUDIO_FX_CATALOG.find((item) => item.id === id && item.sprite);
       if (!cfg) return sendJson(res, 404, { error: 'Sprite FX not found.' });
+      const resParam = String(url.searchParams.get('res') || '480p').toLowerCase();
+      const spriteW = resParam === '320p' ? 568 : 854;
+      const spriteH = resParam === '320p' ? 320 : 480;
       try {
-        const spritePath = await ensureFxSpriteAsset(WORKSPACE, cfg.sprite, 1280, 720);
+        const spritePath = await ensureFxSpriteAsset(WORKSPACE, cfg.sprite, spriteW, spriteH);
         const bytes = await readFile(spritePath);
         res.writeHead(200, {
           'content-type': 'image/png',
@@ -15731,6 +15935,47 @@ const server = http.createServer(async (req, res) => {
         return res.end(bytes);
       } catch (err) {
         return sendJson(res, 500, { error: err.message || 'Sprite generate fail.' });
+      }
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/video-studio/preview-media') {
+      const rawSrc = String(url.searchParams.get('src') || '').trim();
+      const resParam = String(url.searchParams.get('res') || '480p').toLowerCase();
+      const maxH = resParam === '320p' ? 320 : 480;
+      let cleanPath = '';
+      try {
+        if (rawSrc.startsWith('/api/file')) {
+          const parsed = new URL(rawSrc, 'http://127.0.0.1');
+          cleanPath = String(parsed.searchParams.get('path') || '');
+        } else if (/^(?:\/)?(?:assets|media-jobs|uploads)\//i.test(rawSrc)) {
+          cleanPath = rawSrc.replace(/^\/+/, '');
+        }
+      } catch {
+        cleanPath = '';
+      }
+      cleanPath = cleanPath.replace(/\\/g, '/').trim();
+      if (cleanPath.startsWith('/workspace/')) cleanPath = cleanPath.slice('/workspace/'.length);
+      const target = cleanPath ? (path.isAbsolute(cleanPath) ? path.resolve(cleanPath) : path.resolve(WORKSPACE, cleanPath)) : '';
+      if (!target || !pathInAllowedFolders(target)) {
+        return sendJson(res, 403, { error: 'Preview path is outside allowed folders.' });
+      }
+      try {
+        const st = await stat(target);
+        if (!st.isFile()) return sendJson(res, 404, { error: 'Preview source not found.' });
+        const ext = path.extname(target).toLowerCase();
+        const isVideo = /\.(mp4|webm|mov|m4v|mkv)$/i.test(ext);
+        const isImage = /\.(png|jpe?g|webp|bmp)$/i.test(ext);
+        if (isImage) {
+          const proxyPath = await buildPreviewMediaProxy(target, maxH, 'image', st.mtimeMs);
+          if (proxyPath) return await sendFileBytes(req, res, proxyPath, 'image/jpeg');
+        } else if (isVideo) {
+          const proxyInfo = await buildPreviewMediaProxy(target, maxH, 'video', st.mtimeMs, { nonBlocking: true });
+          if (proxyInfo?.readyPath) return await sendFileBytes(req, res, proxyInfo.readyPath, 'video/mp4');
+        }
+        const fallbackMime = MIME[ext] || 'application/octet-stream';
+        return await sendFileBytes(req, res, target, fallbackMime);
+      } catch {
+        return sendJson(res, 404, { error: 'Preview source not found.' });
       }
     }
 
@@ -16102,6 +16347,18 @@ const server = http.createServer(async (req, res) => {
         }
         for (const key of ['fx', 'transitions', 'visualizers', 'audioFx', 'motionFx']) {
           if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+        }
+        if (payload.visualizerConfig && typeof payload.visualizerConfig === 'object') {
+          patch.visualizerConfig = {
+            enabled: Boolean(payload.visualizerConfig.enabled),
+            styleId: String(payload.visualizerConfig.styleId || 'ncs_circle_cyan').slice(0, 60),
+            kickMode: String(payload.visualizerConfig.kickMode || 'bounce_flicker').slice(0, 30),
+            flicker: payload.visualizerConfig.flicker !== false,
+            sensitivity: Math.max(0.15, Math.min(0.9, Number(payload.visualizerConfig.sensitivity) || 0.42)),
+            colorTheme: String(payload.visualizerConfig.colorTheme || 'auto').slice(0, 30),
+            loopMode: String(payload.visualizerConfig.loopMode || 'single').slice(0, 30),
+            loopSec: Math.max(0.15, Math.min(10, Number(payload.visualizerConfig.loopSec) || 2)),
+          };
         }
         if (Array.isArray(payload.textOverlays)) {
           patch.textOverlays = payload.textOverlays.slice(0, 24).map((t) => ({

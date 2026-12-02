@@ -214,6 +214,9 @@
         <button class="studio-rail-item" type="button" data-pane="fx" title="FX & look" aria-label="FX and look">
           <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4L12 3zM18 15l.9 2.3L21 18l-2.1.7L18 21l-.9-2.3L15 18l2.1-.7L18 15z" /></svg>
         </button>
+        <button class="studio-rail-item" type="button" data-pane="visualizer" title="Vizzy.io Visualizer Video (108 Styles)" aria-label="Visualizer Video">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" /><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" /></svg>
+        </button>
         <button class="studio-rail-item" type="button" data-pane="transitions" title="Transitions" aria-label="Transitions">
           <svg viewBox="0 0 24 24"><path d="M3 8h12l-3-3M21 16H9l3 3" /></svg>
         </button>
@@ -314,6 +317,9 @@
             </button>
             <button class="studio-tab" type="button" data-pane="fx" title="100+ Particles, Dust, Weather & Color FX" aria-label="FX and Overlays">
               <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4L12 3zM18 15l.9 2.3L21 18l-2.1.7L18 21l-.9-2.3L15 18l2.1-.7L18 15z" /></svg>
+            </button>
+            <button class="studio-tab" type="button" data-pane="visualizer" title="Vizzy.io Visualizer Video (108 Styles)" aria-label="Visualizer Video">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" /></svg>
             </button>
             <button class="studio-tab" type="button" data-pane="transitions" title="100+ Pro Transitions" aria-label="Transitions">
               <svg viewBox="0 0 24 24"><path d="M3 8h12l-3-3M21 16H9l3 3" /></svg>
@@ -534,6 +540,66 @@
             <div class="studio-group"><h4>Beat Visualizers</h4><div class="studio-chips" id="studioVisualizers"></div></div>
           </section>
 
+          <section class="panel-section studio-pane" data-pane="visualizer">
+            <div class="section-head"><span class="eyebrow">Vizzy.io Visualizer Video</span><span class="studio-pill" id="studioVizState">108 Styles</span></div>
+            <label class="studio-check" style="margin-bottom:6px;"><input type="checkbox" id="studioVizEnable" /> Visualizer Layer Active</label>
+            <div class="field-row">
+              <label>Kick Mode (1 Only)
+                <select id="studioVizKickMode">
+                  <option value="bounce_flicker" selected>⚡ Kick Bounce + Flicker</option>
+                  <option value="shake_flicker">💥 Kick Shake + Flicker</option>
+                  <option value="bounce">🔊 Kick Bounce Only</option>
+                  <option value="shake">📳 Kick Shake Only</option>
+                  <option value="none">✨ Static + Visualizer</option>
+                </select>
+              </label>
+              <label>Fire / Neon Color
+                <select id="studioVizColor">
+                  <option value="auto" selected>Style Default</option>
+                  <option value="cycle">🌈 Auto Hue Shift</option>
+                  <option value="red">🔥 Hellfire Red</option>
+                  <option value="blue">⚡ Cyber Blue</option>
+                  <option value="green">☣️ Toxic Green</option>
+                  <option value="gold">👑 Royal Gold</option>
+                  <option value="violet">🔮 Neon Violet</option>
+                  <option value="pink">💎 Hot Pink</option>
+                  <option value="white">👻 Ghost White</option>
+                  <option value="orange">🌋 Molten Orange</option>
+                </select>
+              </label>
+            </div>
+            <div class="field-row">
+              <label>Image Loop
+                <select id="studioVizLoopMode">
+                  <option value="single" selected>Single Image (Locked)</option>
+                  <option value="cycle">Multi-Image Loop</option>
+                  <option value="walk_loop">Walk / Action Cycle</option>
+                </select>
+              </label>
+              <label>Loop Speed
+                <select id="studioVizLoopSec">
+                  <option value="0.25">Fast Walk (0.25s)</option>
+                  <option value="0.5">Action Loop (0.5s)</option>
+                  <option value="1">Beat Cut (1s)</option>
+                  <option value="2" selected>Smooth (2s)</option>
+                  <option value="4">Slow Flow (4s)</option>
+                </select>
+              </label>
+            </div>
+            <label class="mini-field"><span>Kick Threshold Sensitivity (<small id="studioVizSensVal">42%</small>)</span>
+              <input id="studioVizSensitivity" type="range" min="15" max="85" value="42" />
+            </label>
+            <div class="studio-viz-upload-row">
+              <button class="tts-btn" id="studioVizUploadBtn" type="button">+ Upload 1 / Multi Image(s)</button>
+              <input id="studioVizImgFiles" type="file" multiple hidden accept="image/*,.png,.jpg,.jpeg,.webp" />
+              <button class="tts-btn" id="studioVizPreviewBtn" type="button">▶ Live Preview</button>
+            </div>
+            <input id="studioVizSearch" class="studio-search-input" type="search" placeholder="Search NCS, Wheel, Mask, Skull, Walk, Trance, Techno…" autocomplete="off" style="margin-top:8px;" />
+            <div class="studio-cat-pills" id="studioVizCats"></div>
+            <div class="studio-viz-grid" id="studioVizGrid"></div>
+            <button class="studio-regen-btn" id="studioVizRenderBtn" type="button" style="margin-top:8px;">🎬 Create Visualizer Video (MP4)</button>
+          </section>
+
           <section class="panel-section studio-pane" data-pane="transitions">
             <div class="section-head"><span class="eyebrow">100+ Pro Transitions</span><span class="studio-pill" id="studioTransitionCount">2 selected</span></div>
             <div class="studio-cat-pills" id="studioTransitionCats"></div>
@@ -623,26 +689,37 @@
 
         <div class="studio-resizer studio-resizer-x" id="studioPanelResizer" title="Drag to resize panel"><i></i></div>
 
-        <main class="studio-stage">
+        <main class="studio-stage" id="studioStageShell">
           <div class="studio-preview" id="studioPreviewWrap">
             <video id="studioPreview" playsinline preload="metadata"></video>
+            <img id="studioPreviewPrevImg" class="studio-preview-img studio-preview-prev-img" alt="" aria-hidden="true" />
             <img id="studioPreviewImg" class="studio-preview-img" alt="Timeline live preview" />
+            <canvas id="studioVizCanvas" class="studio-viz-canvas" aria-hidden="true"></canvas>
             <div class="studio-fx-overlay-layer" id="studioFxOverlayLayer" aria-hidden="true"></div>
             <div class="studio-text-overlay-layer" id="studioTextOverlayLayer" aria-hidden="true"></div>
-            <div class="studio-draft-controls" id="studioDraftControls" hidden>
-              <button type="button" class="studio-draft-play" id="studioDraftPlayBtn" title="Play / Pause live timeline preview" aria-label="Play or pause preview">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
-              </button>
-              <span class="studio-draft-label" id="studioDraftLabel">Live Preview</span>
-              <button type="button" class="studio-draft-tool" id="studioDraftRatioBtn" title="Switch video aspect ratio (16:9 / 9:16)">16:9</button>
-              <button type="button" class="studio-draft-tool" id="studioDraftFullBtn" title="Full screen preview" aria-label="Full screen preview">⛶</button>
-            </div>
             <div class="studio-preview-empty" id="studioPreviewEmpty">
               <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
               <strong>Your video appears here</strong>
               <span>Add an idea or import media, then create.</span>
             </div>
           </div>
+
+          <aside class="studio-player-rail" id="studioPlayerRail" aria-label="Video player controls">
+            <button type="button" class="studio-rail-btn studio-rail-play" id="studioDraftPlayBtn" title="Play / Pause live timeline preview" aria-label="Play or pause preview">
+              <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button type="button" class="studio-rail-btn" id="studioPlayerBackBtn" title="Reverse 5 seconds" aria-label="Reverse 5 seconds">-5s</button>
+            <button type="button" class="studio-rail-btn" id="studioPlayerFwdBtn" title="Forward 5 seconds" aria-label="Forward 5 seconds">+5s</button>
+            <span class="studio-rail-sep"></span>
+            <button type="button" class="studio-rail-btn studio-rail-pill" id="studioPlayerResBtn" title="Preview Proxy Resolution (320p / 480p — Export me 720p/2K/4K milega)" aria-label="Switch preview resolution">480p</button>
+            <button type="button" class="studio-rail-btn studio-rail-pill" id="studioDraftRatioBtn" title="Switch video aspect ratio (16:9 / 9:16 / 1:1)" aria-label="Switch aspect ratio">16:9</button>
+            <button type="button" class="studio-rail-btn" id="studioPlayerSpeedBtn" title="Playback speed (0.5x / 1x / 1.5x / 2x)" aria-label="Playback speed">1x</button>
+            <button type="button" class="studio-rail-btn" id="studioPlayerMuteBtn" title="Mute / Unmute audio" aria-label="Mute or unmute">🔊</button>
+            <span class="studio-rail-sep"></span>
+            <button type="button" class="studio-rail-btn" id="studioDraftFullBtn" title="Full screen preview" aria-label="Full screen preview">⛶</button>
+            <button type="button" class="studio-rail-btn" id="studioPlayerOpenBtn" title="Open rendered MP4 in new tab" aria-label="Open rendered video" hidden>↗</button>
+            <span class="studio-rail-status" id="studioDraftLabel" title="Live preview status">LIVE</span>
+          </aside>
         </main>
       </div>
 

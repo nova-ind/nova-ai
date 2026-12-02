@@ -1,3 +1,5 @@
+import { drawStudioVisualizerCanvas } from './studio-visualizer-canvas.js';
+
 const CHATS_KEY = 'nova.chats.v2';
 const SETTINGS_KEY = 'nova.settings.v2';
 const DELETED_JOBS_KEY = 'nova.deletedJobs.v1';
@@ -39,6 +41,22 @@ const studioState = {
   fxCategory: 'All',
   transitionCategory: 'All',
   motionCategory: 'All',
+  vizCategory: 'All',
+  vizSearch: '',
+  // Fast zero-lag preview player runs strictly at 320p or 480p proxy (720p/2K/4K stays in Export/Render)
+  previewRes: readJson('nova.studio.previewRes.v1', '480p') === '320p' ? '320p' : '480p',
+  playerSpeed: 1,
+  playerMuted: false,
+  vizConfig: {
+    enabled: false,
+    styleId: 'ncs_circle_cyan',
+    kickMode: 'bounce_flicker',
+    flicker: true,
+    sensitivity: 0.42,
+    colorTheme: 'auto',
+    loopMode: 'single',
+    loopSec: 2,
+  },
   timelineHistory: { past: [], future: [] },
 };
 
@@ -188,9 +206,17 @@ const els = {
   studioNarration: $('studioNarration'),
   studioAgentBtn: $('studioAgentBtn'),
   studioPreview: $('studioPreview'),
+  studioPreviewPrevImg: $('studioPreviewPrevImg'),
   studioPreviewImg: $('studioPreviewImg'),
-  studioDraftControls: $('studioDraftControls'),
+  studioVizCanvas: $('studioVizCanvas'),
+  studioPlayerRail: $('studioPlayerRail'),
   studioDraftPlayBtn: $('studioDraftPlayBtn'),
+  studioPlayerBackBtn: $('studioPlayerBackBtn'),
+  studioPlayerFwdBtn: $('studioPlayerFwdBtn'),
+  studioPlayerResBtn: $('studioPlayerResBtn'),
+  studioPlayerSpeedBtn: $('studioPlayerSpeedBtn'),
+  studioPlayerMuteBtn: $('studioPlayerMuteBtn'),
+  studioPlayerOpenBtn: $('studioPlayerOpenBtn'),
   studioDraftLabel: $('studioDraftLabel'),
   studioDraftRatioBtn: $('studioDraftRatioBtn'),
   studioDraftFullBtn: $('studioDraftFullBtn'),
@@ -265,6 +291,21 @@ const els = {
   studioTextCount: $('studioTextCount'),
   studioFxOverlayLayer: $('studioFxOverlayLayer'),
   studioTextOverlayLayer: $('studioTextOverlayLayer'),
+  studioVizEnable: $('studioVizEnable'),
+  studioVizKickMode: $('studioVizKickMode'),
+  studioVizColor: $('studioVizColor'),
+  studioVizLoopMode: $('studioVizLoopMode'),
+  studioVizLoopSec: $('studioVizLoopSec'),
+  studioVizSensitivity: $('studioVizSensitivity'),
+  studioVizSensVal: $('studioVizSensVal'),
+  studioVizUploadBtn: $('studioVizUploadBtn'),
+  studioVizImgFiles: $('studioVizImgFiles'),
+  studioVizPreviewBtn: $('studioVizPreviewBtn'),
+  studioVizSearch: $('studioVizSearch'),
+  studioVizCats: $('studioVizCats'),
+  studioVizGrid: $('studioVizGrid'),
+  studioVizRenderBtn: $('studioVizRenderBtn'),
+  studioVizState: $('studioVizState'),
   studioLayoutBtn: $('studioLayoutBtn'),
   studioLayoutMenu: $('studioLayoutMenu'),
   studioTogglePanel: $('studioTogglePanel'),
@@ -3592,26 +3633,50 @@ function studioPlayheadTime() {
   return Number(studioState.playClock) || 0;
 }
 
+function studioPreviewProxyUrl(rawUrl) {
+  const src = String(rawUrl || '').trim();
+  if (!src) return '';
+  if (src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/api/video-studio/')) return src;
+  const res = studioState.previewRes === '320p' ? '320p' : '480p';
+  if (src.startsWith('/api/file') || /^(?:\/)?(?:assets|media-jobs|uploads)\//i.test(src)) {
+    return `/api/video-studio/preview-media?src=${encodeURIComponent(src)}&res=${encodeURIComponent(res)}`;
+  }
+  return src;
+}
+
 function syncStudioDraftOverlay(sceneLabel = '') {
-  if (!els.studioDraftControls) return;
   const job = currentStudioJob();
   const hasFinalVideo = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
-  const hasVisuals = Boolean((job?.scenes || []).some((s) => s.image || s.video) || (studioState.assets || []).some((a) => a.kind === 'image' || a.kind === 'video'));
-  if (hasFinalVideo || !hasVisuals) {
-    els.studioDraftControls.hidden = true;
-    return;
-  }
-  els.studioDraftControls.hidden = false;
-  const playing = Boolean(studioState.playing || (studioState.audio && !studioState.audio.paused));
+  const playing = Boolean(
+    studioState.playing
+    || (hasFinalVideo && els.studioPreview && !els.studioPreview.paused)
+    || (studioState.audio && !studioState.audio.paused),
+  );
   if (els.studioDraftPlayBtn) {
     els.studioDraftPlayBtn.innerHTML = playing
-      ? '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+      ? '<svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+  }
+  if (els.studioPlayerResBtn) {
+    const res = studioState.previewRes === '320p' ? '320p' : '480p';
+    els.studioPlayerResBtn.textContent = res;
+    els.studioPlayerResBtn.classList.toggle('is-on', res === '320p');
+  }
+  if (els.studioPlayerSpeedBtn) {
+    const spd = Number(studioState.playerSpeed) || 1;
+    els.studioPlayerSpeedBtn.textContent = `${spd}x`;
+    els.studioPlayerSpeedBtn.classList.toggle('is-on', spd !== 1);
+  }
+  if (els.studioPlayerMuteBtn) {
+    els.studioPlayerMuteBtn.textContent = studioState.playerMuted ? '🔇' : '🔊';
+    els.studioPlayerMuteBtn.classList.toggle('is-on', Boolean(studioState.playerMuted));
+  }
+  if (els.studioPlayerOpenBtn) {
+    els.studioPlayerOpenBtn.hidden = !job?.outputUrl;
   }
   if (els.studioDraftLabel) {
-    const t = formatStudioClock(studioState.playClock || 0);
-    const total = formatStudioClock(studioTimelineDuration());
-    els.studioDraftLabel.textContent = `${sceneLabel || 'Live Preview'} · ${t} / ${total}`;
+    els.studioDraftLabel.textContent = hasFinalVideo ? 'MP4' : 'LIVE';
+    els.studioDraftLabel.title = `${sceneLabel || (hasFinalVideo ? 'Rendered MP4' : 'Live Preview')} · ${studioState.previewRes}`;
   }
   if (els.studioDraftRatioBtn) {
     const ratio = (job?.ratio || els.studioRatio?.value || '16:9') === '9:16' ? '9:16' : '16:9';
@@ -3625,9 +3690,10 @@ function syncStudioPreviewFrame(currentTime) {
   const hasFinalVideo = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
   if (hasFinalVideo) {
     if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
+    if (els.studioPreviewPrevImg) els.studioPreviewPrevImg.style.display = 'none';
     if (els.studioPreview) els.studioPreview.style.display = 'block';
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
-    if (els.studioDraftControls) els.studioDraftControls.hidden = true;
+    syncStudioDraftOverlay('Rendered MP4');
     syncStudioLiveEffectsPreview(Number(els.studioPreview?.currentTime) || currentTime || 0, null, { onlyUnbaked: true });
     return;
   }
@@ -3713,28 +3779,55 @@ function syncStudioPreviewFrame(currentTime) {
   if (!activeMedia && !job) {
     const importedVisuals = (studioState.assets || []).filter((a) => a.kind === 'image' || a.kind === 'video');
     if (importedVisuals.length) {
-      const idx = Math.min(importedVisuals.length - 1, Math.floor((clampedTime / Math.max(1, duration)) * importedVisuals.length));
+      const loopMode = String(studioState.vizConfig?.loopMode || 'single');
+      const loopSec = Math.max(0.2, Number(studioState.vizConfig?.loopSec) || 2);
+      const idx = (studioState.vizConfig?.enabled && loopMode !== 'single' && importedVisuals.length > 1)
+        ? Math.floor(clampedTime / loopSec) % importedVisuals.length
+        : Math.min(importedVisuals.length - 1, Math.floor((clampedTime / Math.max(1, duration)) * importedVisuals.length));
       const asset = importedVisuals[idx];
       activeMedia = asset.path;
       activeKind = asset.kind;
-      clipStart = (duration / importedVisuals.length) * idx;
+      clipStart = (studioState.vizConfig?.enabled && loopMode !== 'single') ? Math.floor(clampedTime / loopSec) * loopSec : (duration / importedVisuals.length) * idx;
       activeLabel = asset.name || `Clip ${idx + 1}`;
+      matchedScene = { index: idx + 1, image: asset.path, transition: [...studioState.transitions][0] || 'fade' };
+    }
+  }
+
+  // Resolve previous scene for real-time pre-render transition preview in Draft mode
+  let prevMediaUrl = '';
+  let transitionProgress = 1;
+  let activeTransitionName = 'fade';
+  if (job && scenes.length > 1 && matchedScene) {
+    const scIdx = scenes.indexOf(matchedScene);
+    const beatStart = Number.isFinite(Number(job.visualBeats?.[scIdx]?.start)) ? Number(job.visualBeats[scIdx].start) : clipStart;
+    const elapsedInScene = Math.max(0, clampedTime - beatStart);
+    const prevSc = scIdx > 0 ? scenes[scIdx - 1] : null;
+    const rawTr = matchedScene.transitionDisabled ? 'none' : (matchedScene.transition || [...studioState.transitions][0] || job.transitions?.[Math.max(0, scIdx - 1)] || 'fade');
+    if (prevSc && (prevSc.image || prevSc.video) && rawTr !== 'none' && elapsedInScene < 0.65) {
+      const pSrc = prevSc.image || prevSc.video;
+      const rawPrevUrl = pSrc.startsWith('http') || pSrc.startsWith('data:') ? pSrc : `/api/file?path=${encodeURIComponent(pSrc)}`;
+      prevMediaUrl = studioPreviewProxyUrl(rawPrevUrl);
+      transitionProgress = Math.min(1, Math.max(0.02, elapsedInScene / 0.65));
+      activeTransitionName = String(rawTr).toLowerCase();
     }
   }
 
   if (activeMedia) {
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
-    const mediaUrl = activeMedia.startsWith('http') || activeMedia.startsWith('data:')
+    const rawMediaUrl = activeMedia.startsWith('http') || activeMedia.startsWith('data:')
       ? activeMedia
       : `/api/file?path=${encodeURIComponent(activeMedia)}`;
+    const mediaUrl = studioPreviewProxyUrl(rawMediaUrl);
 
     if (activeKind === 'video') {
+      if (els.studioPreviewPrevImg) els.studioPreviewPrevImg.style.display = 'none';
       if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
       if (els.studioPreview) {
         els.studioPreview.style.display = 'block';
         els.studioPreview.dataset.mode = 'clip';
         els.studioPreview.muted = true; // Master audio plays via studioState.audio in draft mode
-        if (els.studioPreview.getAttribute('src') !== mediaUrl) {
+        if (els.studioPreview.dataset.proxySrc !== mediaUrl) {
+          els.studioPreview.dataset.proxySrc = mediaUrl;
           els.studioPreview.src = mediaUrl;
         }
         const offset = Math.max(0, clampedTime - clipStart);
@@ -3752,21 +3845,69 @@ function syncStudioPreviewFrame(currentTime) {
         if (!els.studioPreview.paused) els.studioPreview.pause();
         els.studioPreview.style.display = 'none';
       }
+      if (els.studioPreviewPrevImg) {
+        if (prevMediaUrl && transitionProgress < 1) {
+          els.studioPreviewPrevImg.style.display = 'block';
+          if (els.studioPreviewPrevImg.dataset.proxySrc !== prevMediaUrl) {
+            els.studioPreviewPrevImg.dataset.proxySrc = prevMediaUrl;
+            els.studioPreviewPrevImg.src = prevMediaUrl;
+          }
+        } else {
+          els.studioPreviewPrevImg.style.display = 'none';
+        }
+      }
       if (els.studioPreviewImg) {
         els.studioPreviewImg.style.display = 'block';
-        if (els.studioPreviewImg.getAttribute('src') !== mediaUrl) {
+        if (els.studioPreviewImg.dataset.proxySrc !== mediaUrl) {
+          els.studioPreviewImg.dataset.proxySrc = mediaUrl;
           els.studioPreviewImg.src = mediaUrl;
         }
+        applyStudioDraftTransitionCss(els.studioPreviewImg, activeTransitionName, transitionProgress);
       }
     }
     syncStudioDraftOverlay(activeLabel);
     syncStudioLiveEffectsPreview(clampedTime, matchedScene);
+  } else if (studioState.vizConfig?.enabled) {
+    // Allow Visualizer-only playback/preview cleanly even without uploaded image assets!
+    if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
+    if (els.studioPreviewPrevImg) els.studioPreviewPrevImg.style.display = 'none';
+    if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
+    if (els.studioPreview) els.studioPreview.style.display = 'none';
+    syncStudioDraftOverlay('Vizzy.io Visualizer');
+    syncStudioLiveEffectsPreview(clampedTime, null);
   } else {
+    if (els.studioPreviewPrevImg) els.studioPreviewPrevImg.style.display = 'none';
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = false;
     if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
     if (els.studioPreview) els.studioPreview.style.display = 'none';
     syncStudioDraftOverlay('');
     syncStudioLiveEffectsPreview(clampedTime, null);
+  }
+}
+
+function applyStudioDraftTransitionCss(imgEl, name, p) {
+  if (!imgEl || p >= 1) {
+    if (imgEl) {
+      imgEl.style.opacity = '1';
+      imgEl.style.clipPath = '';
+      imgEl.dataset.trTransform = '';
+    }
+    return;
+  }
+  imgEl.style.opacity = '1';
+  imgEl.style.clipPath = '';
+  imgEl.dataset.trTransform = '';
+  if (/wipeleft|slideleft|smoothleft/.test(name)) {
+    imgEl.dataset.trTransform = `translateX(${((1 - p) * 100).toFixed(1)}%)`;
+  } else if (/wiperight|slideright|smoothright/.test(name)) {
+    imgEl.dataset.trTransform = `translateX(-${((1 - p) * 100).toFixed(1)}%)`;
+  } else if (/circle|iris|radial/.test(name)) {
+    imgEl.style.clipPath = `circle(${Math.round(p * 78)}% at 50% 50%)`;
+  } else if (/zoom/.test(name)) {
+    imgEl.style.opacity = p.toFixed(2);
+    imgEl.dataset.trTransform = `scale(${(0.84 + 0.16 * p).toFixed(3)})`;
+  } else {
+    imgEl.style.opacity = p.toFixed(2);
   }
 }
 
@@ -3793,10 +3934,10 @@ function resolveActiveStudioScene(job, currentTime) {
   return scenes[Math.min(scenes.length - 1, Math.max(0, Math.floor((currentTime / dur) * scenes.length)))] || null;
 }
 
-// Real-time Web Audio bass/kick analyser + peak envelope (Vizzy.io bounce, shake & flicker engine)
+// Real-time Web Audio sub-bass kick onset gate (Vizzy.io strict kick-only bounce OR shake + flicker)
 const studioAudioAnalyserMap = new WeakMap();
 let studioAudioCtx = null;
-const studioBeatEnvelope = { avgBass: 0.18, punch: 0, lastBins: null };
+const studioBeatEnvelope = { avgBass: 0.16, prevBass: 0, punch: 0, lastKickAt: 0, lastSampleAt: 0, lastBins: null };
 
 function ensureMediaAnalyser(mediaEl) {
   if (!mediaEl) return null;
@@ -3813,7 +3954,7 @@ function ensureMediaAnalyser(mediaEl) {
     const src = studioAudioCtx.createMediaElementSource(mediaEl);
     const analyser = studioAudioCtx.createAnalyser();
     analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.42;
+    analyser.smoothingTimeConstant = 0.35;
     src.connect(analyser);
     analyser.connect(studioAudioCtx.destination);
     const entry = { analyser, bins: new Uint8Array(analyser.frequencyBinCount) };
@@ -3826,7 +3967,10 @@ function ensureMediaAnalyser(mediaEl) {
 }
 
 function sampleStudioBeatPunch(currentTime, job) {
-  // 1. Live Web Audio sub-bass spectrum (20-180Hz bins 0..6) when audio/video element is playing
+  const now = performance.now();
+  const sensitivity = Math.max(0.15, Math.min(0.9, Number(job?.visualizerConfig?.sensitivity ?? studioState.vizConfig?.sensitivity ?? 0.42)));
+
+  // 1. Live Web Audio sub-bass kick detector (20-120Hz bins 0..4): fires ONLY on real kick spike, holds 0 between kicks!
   const activeMedia = (studioState.audio && !studioState.audio.paused)
     ? studioState.audio
     : (els.studioPreview && !els.studioPreview.paused ? els.studioPreview : null);
@@ -3837,20 +3981,32 @@ function sampleStudioBeatPunch(currentTime, job) {
       node.analyser.getByteFrequencyData(node.bins);
       studioBeatEnvelope.lastBins = node.bins;
       let bassSum = 0;
-      for (let i = 0; i < 7; i += 1) bassSum += node.bins[i] || 0;
-      const bass = bassSum / (7 * 255);
-      if (bass > 0.015) {
-        studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.92 + bass * 0.08;
-        const rel = Math.max(0, (bass - studioBeatEnvelope.avgBass * 0.85) / Math.max(0.12, 1 - studioBeatEnvelope.avgBass));
-        const snapped = Math.min(1, Math.pow(rel * 2.1 + bass * 0.55, 1.35));
-        studioBeatEnvelope.punch = Math.max(snapped, studioBeatEnvelope.punch * 0.82);
+      for (let i = 0; i < 5; i += 1) bassSum += node.bins[i] || 0;
+      const bass = bassSum / (5 * 255);
+      const dtSec = Math.max(0.004, (now - (studioBeatEnvelope.lastSampleAt || now)) / 1000);
+      studioBeatEnvelope.lastSampleAt = now;
+      if (bass > 0.01) {
+        studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.94 + bass * 0.06;
+        const gateFloor = 0.18 + sensitivity * 0.48;
+        const transient = bass - studioBeatEnvelope.prevBass;
+        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.25 + sensitivity * 0.45))
+          && transient > 0.025
+          && (now - studioBeatEnvelope.lastKickAt) > 150;
+        studioBeatEnvelope.prevBass = bass;
+        if (isKickOnset) {
+          studioBeatEnvelope.lastKickAt = now;
+          studioBeatEnvelope.punch = 1.0;
+        } else {
+          studioBeatEnvelope.punch *= Math.exp(-dtSec * 12.5);
+          if (studioBeatEnvelope.punch < 0.06) studioBeatEnvelope.punch = 0;
+        }
         livePunch = studioBeatEnvelope.punch;
       }
     }
   }
   if (livePunch >= 0) return livePunch;
 
-  // 2. Precomputed actual song kick onset peaks (exponential decay like Vizzy.io spring)
+  // 2. Precomputed song kick onset peaks (strict 160ms impulse window, 0 between kicks)
   const peaks = Array.isArray(job?.analysis?.peaks) ? job.analysis.peaks : null;
   if (peaks && peaks.length) {
     let lo = 0;
@@ -3867,15 +4023,15 @@ function sampleStudioBeatPunch(currentTime, job) {
     }
     if (nearestPast >= 0) {
       const dt = Math.max(0, currentTime - nearestPast);
-      if (dt < 0.55) return Math.exp(-dt * 11.0);
+      return dt < 0.16 ? Math.exp(-dt * 14.0) : 0;
     }
   }
 
-  // 3. BPM sawtooth exponential kick punch fallback
+  // 3. BPM strict kick-gate fallback (fires only in first 150ms of each kick beat, 0 rest of beat!)
   const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
   const beatSec = 60 / bpm;
-  const phase = (Math.max(0, currentTime) % beatSec) / beatSec;
-  return Math.exp(-phase * 6.5);
+  const elapsed = Math.max(0, currentTime) % beatSec;
+  return elapsed < 0.16 ? Math.exp(-elapsed * 14.0) : 0;
 }
 
 function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, options = {}) {
@@ -3902,7 +4058,7 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   }
   const fxList = Array.isArray(catalog.fxCatalog) ? catalog.fxCatalog : [];
 
-  // 1. Live CSS filter grades + Vizzy.io bass-reactive bounce, shake & flicker
+  // 1. Live CSS filter grades + Vizzy.io STRICT KICK-ONLY mutually exclusive Bounce OR Shake + Flicker
   const cssParts = [];
   for (const id of fxIds) {
     const cfg = fxList.find((item) => item.id === id);
@@ -3914,46 +4070,86 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   const motionId = scene?.motionDisabled
     ? ''
     : String(scene?.motionFx || [...(studioState.motionFx || [])][0] || (Array.isArray(job?.motionFx) ? job.motionFx[0] : '') || '');
-  const bounceOn = visSet.has('bounce') || /^beat_/i.test(motionId);
-  const flickerOn = visSet.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse');
-  const chromaOn = visSet.has('chroma') || visSet.has('glitch');
-  const shakeOn = fxIds.has('shake') || /drill|kick_shake|thump_hard|drop|jitter|tandav/i.test(motionId) || bounceOn;
 
+  const activeVizCfg = job?.visualizerConfig?.enabled ? job.visualizerConfig : studioState.vizConfig;
+  const vizEnabled = Boolean(activeVizCfg?.enabled);
+  let kickMode = vizEnabled
+    ? String(activeVizCfg?.kickMode || 'bounce_flicker')
+    : (visSet.has('bounce')
+      ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
+      : ((fxIds.has('shake') || /kick_shake|drill|jitter|drop/i.test(motionId))
+        ? (visSet.has('flicker') ? 'shake_flicker' : 'shake')
+        : (/^beat_/i.test(motionId) ? 'bounce_flicker' : (visSet.has('flicker') ? 'bounce_flicker' : 'none'))));
+
+  const wantsBounce = kickMode === 'bounce_flicker' || kickMode === 'bounce';
+  const wantsShake = !wantsBounce && (kickMode === 'shake_flicker' || kickMode === 'shake');
+  const wantsFlicker = /flicker/i.test(kickMode) || visSet.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse');
+  const chromaOn = visSet.has('chroma') || visSet.has('glitch');
+
+  let punch = 0;
   let beatTransform = '';
   let beatGlow = '';
-  if (studioState.playing && (bounceOn || flickerOn || chromaOn || shakeOn)) {
-    const punch = sampleStudioBeatPunch(currentTime, job);
-    if (bounceOn) {
-      const scale = 1.0 + punch * 0.135;
-      if (shakeOn && punch > 0.24) {
-        const tick = performance.now() * 0.055;
-        const dx = (Math.sin(tick * 1.9) * (3 + punch * 8)).toFixed(1);
-        const dy = (Math.cos(tick * 2.4) * (2.5 + punch * 6)).toFixed(1);
-        const rot = (Math.sin(tick * 3.1) * (punch * 1.45)).toFixed(2);
-        beatTransform = `scale(${scale.toFixed(3)}) translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
-      } else {
-        beatTransform = `scale(${scale.toFixed(3)})`;
-      }
+  if (studioState.playing && (wantsBounce || wantsShake || wantsFlicker || chromaOn || vizEnabled)) {
+    punch = sampleStudioBeatPunch(currentTime, job);
+    if (wantsBounce && punch > 0.04) {
+      // Pure Kick Scale Bounce (no positional shake)
+      beatTransform = `scale(${(1.0 + punch * 0.14).toFixed(3)})`;
+    } else if (wantsShake && punch > 0.16) {
+      // Pure Kick-Only Shake (fires strictly on kick spike, 0 shake between kicks!)
+      const tick = performance.now() * 0.085;
+      const dx = (Math.sin(tick * 2.1) * (4 + punch * 11)).toFixed(1);
+      const dy = (Math.cos(tick * 2.7) * (3 + punch * 8)).toFixed(1);
+      const rot = (Math.sin(tick * 3.3) * (punch * 1.4)).toFixed(2);
+      beatTransform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
     }
-    if (flickerOn && punch > 0.14) {
-      cssParts.push(`brightness(${(1 + punch * 0.34).toFixed(2)}) contrast(${(1 + punch * 0.18).toFixed(2)})`);
-      beatGlow = `inset 0 0 ${Math.round(14 + punch * 48)}px rgba(240, 198, 116, ${(punch * 0.45).toFixed(2)})`;
+    if (wantsFlicker && punch > 0.12) {
+      cssParts.push(`brightness(${(1 + punch * 0.36).toFixed(2)}) contrast(${(1 + punch * 0.2).toFixed(2)})`);
+      beatGlow = `inset 0 0 ${Math.round(16 + punch * 50)}px rgba(240, 198, 116, ${(punch * 0.48).toFixed(2)})`;
     }
-    if (chromaOn && punch > 0.32) {
+    if (chromaOn && punch > 0.25) {
       cssParts.push(`saturate(${(1 + punch * 0.65).toFixed(2)}) hue-rotate(${Math.round(punch * 18)}deg)`);
     }
   }
+  const trPart = els.studioPreviewImg?.dataset?.trTransform || '';
+  const combinedTransform = [beatTransform, trPart].filter(Boolean).join(' ');
   const cssFilter = cssParts.slice(0, 6).join(' ');
   if (els.studioPreviewImg) {
-    els.studioPreviewImg.style.filter = cssFilter;
-    els.studioPreviewImg.style.transform = beatTransform;
+    if (els.studioPreviewImg.dataset.lastFilter !== cssFilter) {
+      els.studioPreviewImg.dataset.lastFilter = cssFilter;
+      els.studioPreviewImg.style.filter = cssFilter;
+    }
+    if (els.studioPreviewImg.dataset.lastTransform !== combinedTransform) {
+      els.studioPreviewImg.dataset.lastTransform = combinedTransform;
+      els.studioPreviewImg.style.transform = combinedTransform;
+    }
   }
   if (els.studioPreview) {
-    els.studioPreview.style.filter = cssFilter;
-    els.studioPreview.style.transform = beatTransform;
+    if (els.studioPreview.dataset.lastFilter !== cssFilter) {
+      els.studioPreview.dataset.lastFilter = cssFilter;
+      els.studioPreview.style.filter = cssFilter;
+    }
+    if (els.studioPreview.dataset.lastTransform !== beatTransform) {
+      els.studioPreview.dataset.lastTransform = beatTransform;
+      els.studioPreview.style.transform = beatTransform;
+    }
   }
-  if (els.studioPreviewWrap) {
+  if (els.studioPreviewWrap && els.studioPreviewWrap.dataset.lastShadow !== beatGlow) {
+    els.studioPreviewWrap.dataset.lastShadow = beatGlow;
     els.studioPreviewWrap.style.boxShadow = beatGlow;
+  }
+
+  // 1a. Live 320p/480p Vizzy.io Canvas Visualizer Overlay (fast proxy buffer prevents lag on heavy FX)
+  if (els.studioVizCanvas) {
+    const stylesList = Array.isArray(catalog.visualizerStyles) ? catalog.visualizerStyles : [];
+    const styleObj = stylesList.find((s) => s.id === activeVizCfg?.styleId) || stylesList[0] || { renderer: 'ncs_ring', color: '#00e5ff' };
+    const previewHeight = studioState.previewRes === '320p' ? 320 : 480;
+    drawStudioVisualizerCanvas(
+      els.studioVizCanvas,
+      vizEnabled ? { ...activeVizCfg, styleObj, previewHeight } : { enabled: false, previewHeight },
+      studioBeatEnvelope.lastBins,
+      punch,
+      currentTime,
+    );
   }
 
   // 1b. Reactive Vizzy.io Spectrum / EQ Bars at bottom of preview when eqbars / wavelength is active
@@ -3986,10 +4182,11 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
     }
   }
 
-  // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (seamless 200% GPU flow)
+  // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (light 320p/480p GPU tile)
   if (els.studioFxOverlayLayer) {
     const spriteItems = fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 5);
-    const key = spriteItems.map((i) => i.id).join(',');
+    const resTag = studioState.previewRes === '320p' ? '320p' : '480p';
+    const key = `${resTag}:${spriteItems.map((i) => i.id).join(',')}`;
     if (els.studioFxOverlayLayer.dataset.key !== key) {
       els.studioFxOverlayLayer.dataset.key = key;
       els.studioFxOverlayLayer.querySelectorAll('.studio-fx-sprite-tile').forEach((node) => node.remove());
@@ -3997,7 +4194,7 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
         const tile = document.createElement('div');
         tile.className = 'studio-fx-sprite-tile';
         tile.dataset.fx = item.id;
-        tile.style.backgroundImage = `url(/api/video-studio/fx-sprite?id=${encodeURIComponent(item.id)})`;
+        tile.style.backgroundImage = `url(/api/video-studio/fx-sprite?id=${encodeURIComponent(item.id)}&res=${encodeURIComponent(resTag)})`;
         tile.style.opacity = String(Math.max(0.28, Math.min(0.95, Number(item.alpha) || 0.78)));
         const vx = Number(item.speed?.[0]) || 0;
         const vy = Number(item.speed?.[1]) || 0;
@@ -4128,23 +4325,33 @@ function studioSeekTo(seconds) {
   if (studioState.audioBar && duration) studioState.audioBar.style.width = `${Math.round((target / duration) * 100)}%`;
 }
 
-// Playhead har frame chalta rahe — ruler/clips ke saath perfectly aligned.
+// Playhead har frame chalta rahe — ruler/clips ke saath perfectly aligned + 320p/480p light pacing.
 function studioPlaybackLoop() {
   cancelAnimationFrame(studioState.playRaf);
   if (!studioState.playing) return;
   const duration = studioTimelineDuration();
-  const tick = () => {
+  let lastPaintAt = 0;
+  const tick = (now = performance.now()) => {
     if (!studioState.playing) return;
+    const minIntervalMs = studioState.previewRes === '320p' ? 32 : 16;
+    if (now - lastPaintAt < minIntervalMs) {
+      studioState.playRaf = requestAnimationFrame(tick);
+      return;
+    }
+    lastPaintAt = now;
     const preview = els.studioPreview;
     const isFinalMode = preview?.dataset?.mode === 'final';
     const audio = studioState.audio;
+    const speed = Math.max(0.25, Math.min(2, Number(studioState.playerSpeed) || 1));
     let current = studioState.playClock;
     if (isFinalMode && preview?.src && !preview.paused) {
+      if (Math.abs((preview.playbackRate || 1) - speed) > 0.01) preview.playbackRate = speed;
       current = Number(preview.currentTime) || current;
     } else if (audio && !audio.paused) {
+      if (Math.abs((audio.playbackRate || 1) - speed) > 0.01) audio.playbackRate = speed;
       current = Number(audio.currentTime) || current;
     } else {
-      const elapsed = (performance.now() - studioState.playStartedAt) / 1000;
+      const elapsed = ((now - studioState.playStartedAt) / 1000) * speed;
       current = studioState.playStartOffset + elapsed;
     }
     if (current >= duration) {
@@ -4701,11 +4908,56 @@ function setupStudioTimeline() {
   });
   els.studioDraftFullBtn?.addEventListener('click', (event) => {
     event.stopPropagation();
-    const wrap = els.studioPreviewWrap || els.studioPreview;
+    const wrap = $('studioStageShell') || els.studioPreviewWrap || els.studioPreview;
     if (!wrap) return;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else wrap.requestFullscreen?.().catch(() => {});
   });
+  els.studioPlayerBackBtn?.addEventListener('click', () => studioSeekTo(studioPlayheadTime() - 5));
+  els.studioPlayerFwdBtn?.addEventListener('click', () => studioSeekTo(studioPlayheadTime() + 5));
+  els.studioPlayerResBtn?.addEventListener('click', () => {
+    studioState.previewRes = studioState.previewRes === '480p' ? '320p' : '480p';
+    writeJson('nova.studio.previewRes.v1', studioState.previewRes);
+    const job = currentStudioJob();
+    if (job?.outputUrl && els.studioPreview?.dataset?.mode === 'final') {
+      const wasPlaying = !els.studioPreview.paused;
+      const curTime = Number(els.studioPreview.currentTime) || 0;
+      const nextSrc = studioPreviewProxyUrl(job.outputUrl);
+      if (els.studioPreview.dataset.proxySrc !== nextSrc) {
+        els.studioPreview.dataset.proxySrc = nextSrc;
+        els.studioPreview.src = nextSrc;
+        els.studioPreview.addEventListener('loadedmetadata', () => {
+          try { els.studioPreview.currentTime = curTime; } catch {}
+          if (wasPlaying) els.studioPreview.play().catch(() => {});
+        }, { once: true });
+      }
+    }
+    syncStudioPreviewFrame(studioPlayheadTime());
+    syncStudioDraftOverlay();
+  });
+  els.studioPlayerSpeedBtn?.addEventListener('click', () => {
+    const speeds = [1, 1.5, 2, 0.5];
+    const idx = speeds.indexOf(Number(studioState.playerSpeed) || 1);
+    const next = speeds[(idx + 1) % speeds.length];
+    studioState.playerSpeed = next;
+    studioState.playStartOffset = studioPlayheadTime();
+    studioState.playStartedAt = performance.now();
+    if (els.studioPreview) els.studioPreview.playbackRate = next;
+    if (studioState.audio) studioState.audio.playbackRate = next;
+    syncStudioDraftOverlay();
+  });
+  els.studioPlayerMuteBtn?.addEventListener('click', () => {
+    studioState.playerMuted = !studioState.playerMuted;
+    if (els.studioPreview) els.studioPreview.muted = studioState.playerMuted;
+    if (studioState.audio) studioState.audio.muted = studioState.playerMuted;
+    syncStudioDraftOverlay();
+  });
+  els.studioPlayerOpenBtn?.addEventListener('click', () => {
+    const job = currentStudioJob();
+    const raw = job?.outputUrl || els.studioPreview?.currentSrc || els.studioPreview?.src;
+    if (raw) window.open(raw, '_blank');
+  });
+  syncStudioDraftOverlay();
   els.studioPreviewImg?.addEventListener('click', toggleStudioPlayback);
   els.studioTimelineHome?.addEventListener('click', () => studioSeekTo(0));
   els.studioPrevFrame?.addEventListener('click', () => studioSeekTo(studioPlayheadTime() - 1 / 30));
@@ -5136,6 +5388,107 @@ function renderStudioMotionGrid() {
   if (els.studioMotionCount) els.studioMotionCount.textContent = `${studioState.motionFx.size} selected`;
 }
 
+function renderStudioVisualizerGrid() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const list = Array.isArray(catalog.visualizerStyles) ? catalog.visualizerStyles : [];
+  const cats = ['All', ...new Set(list.map((v) => v.cat).filter(Boolean))];
+  if (!cats.includes(studioState.vizCategory)) studioState.vizCategory = 'All';
+  renderStudioCatPills(els.studioVizCats, cats, studioState.vizCategory, (cat) => {
+    studioState.vizCategory = cat;
+    renderStudioVisualizerGrid();
+  });
+  const q = String(studioState.vizSearch || '').trim().toLowerCase();
+  const filtered = list.filter((item) => {
+    const catOk = studioState.vizCategory === 'All' || item.cat === studioState.vizCategory;
+    const textOk = !q || item.label.toLowerCase().includes(q) || item.cat.toLowerCase().includes(q) || item.id.includes(q);
+    return catOk && textOk;
+  });
+  if (els.studioVizState) els.studioVizState.textContent = `${list.length || 108} Styles`;
+  const grid = els.studioVizGrid;
+  if (!grid) return;
+  grid.replaceChildren();
+  for (const item of filtered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `studio-viz-card${studioState.vizConfig?.styleId === item.id ? ' on' : ''}`;
+    btn.dataset.vizStyle = item.id;
+    const title = document.createElement('strong');
+    title.textContent = item.label;
+    const meta = document.createElement('small');
+    meta.textContent = item.cat;
+    btn.append(title, meta);
+    btn.addEventListener('click', () => {
+      studioState.vizConfig.styleId = item.id;
+      studioState.vizConfig.enabled = true;
+      if (item.kickDefault) {
+        studioState.vizConfig.kickMode = item.kickDefault;
+        if (els.studioVizKickMode) els.studioVizKickMode.value = item.kickDefault;
+      }
+      if (els.studioVizEnable) els.studioVizEnable.checked = true;
+      renderStudioVisualizerGrid();
+      syncActiveJobEffectsPatch({ visualizerConfig: { ...studioState.vizConfig } });
+      syncStudioPreviewFrame(studioPlayheadTime());
+      toast(`✨ Visualizer: ${item.label}`);
+    });
+    grid.append(btn);
+  }
+}
+
+async function createVisualizerVideoJob() {
+  const audioAsset = (studioState.assets || []).find((a) => a.kind === 'audio' || studioIsAudioFile(a));
+  const audioPath = audioAsset?.path || studioState.audioPath || '';
+  if (!audioPath) {
+    toast('Pehle MP3 song upload karein (Import tab me ya yahan)!');
+    return;
+  }
+  const visualAssets = (studioState.assets || []).filter((a) => a.kind === 'image' || a.kind === 'video');
+  const kickMode = String(studioState.vizConfig?.kickMode || 'bounce_flicker');
+  const visualizers = [];
+  if (kickMode === 'bounce_flicker') visualizers.push('bounce', 'flicker');
+  else if (kickMode === 'shake_flicker') visualizers.push('shake', 'flicker');
+  else if (kickMode === 'bounce') visualizers.push('bounce');
+  else if (kickMode === 'shake') visualizers.push('shake');
+
+  const btn = els.studioVizRenderBtn;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Starting Visualizer Render…';
+  }
+  try {
+    studioState.vizConfig.enabled = true;
+    const response = await fetch('/api/video-studio/render', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        type: 'visualizer',
+        studio: true,
+        prompt: `Vizzy.io Visualizer (${studioState.vizConfig.styleId})`,
+        audioPath,
+        sourceAssets: visualAssets,
+        ratio: els.studioRatio?.value || '16:9',
+        fx: [...studioState.fx],
+        transitions: [...studioState.transitions],
+        visualizers,
+        visualizerConfig: { ...studioState.vizConfig, enabled: true },
+        bpm: Number(els.studioBpm?.value) || 0,
+      }),
+    });
+    const job = await response.json();
+    if (!response.ok) throw new Error(job?.error || 'Visualizer render start nahi hua.');
+    studioState.jobId = job.id;
+    toast(`🎬 Visualizer MP4 render shuru (${job.scenes?.length || job.sceneCount} scenes)…`);
+    await loadMediaJobs();
+    renderStudioDashboard();
+  } catch (err) {
+    toast(err?.message || 'Visualizer render fail ho gaya');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🎬 Create Visualizer Video (MP4)';
+    }
+  }
+}
+
 function renderStudioTextStudio() {
   const catalog = studioState.catalog || studioFallbackCatalog();
   const styles = catalog.textStyles || [];
@@ -5248,6 +5601,7 @@ function renderStudioControls() {
   renderStudioFxGrid();
   renderStudioTransitionsGrid();
   renderStudioMotionGrid();
+  renderStudioVisualizerGrid();
   renderStudioTextStudio();
   studioChips(els.studioVisualizers, catalog.visualizers, studioState.visualizers, 'visualizers');
   studioChips(els.studioAudioFx, catalog.audioFx || ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
@@ -7042,10 +7396,21 @@ function syncStudioEffectsFromJob(job) {
   if (Array.isArray(job.motionFx) && job.motionFx.length) studioState.motionFx = new Set(job.motionFx);
   if (Array.isArray(job.audioFx)) studioState.audioFx = new Set(job.audioFx);
   if (Array.isArray(job.visualizers) && job.visualizers.length) studioState.visualizers = new Set(job.visualizers);
+  if (job.visualizerConfig && typeof job.visualizerConfig === 'object') {
+    studioState.vizConfig = { ...studioState.vizConfig, ...job.visualizerConfig };
+    if (els.studioVizEnable) els.studioVizEnable.checked = Boolean(studioState.vizConfig.enabled);
+    if (els.studioVizKickMode) els.studioVizKickMode.value = studioState.vizConfig.kickMode || 'bounce_flicker';
+    if (els.studioVizColor) els.studioVizColor.value = studioState.vizConfig.colorTheme || 'auto';
+    if (els.studioVizLoopMode) els.studioVizLoopMode.value = studioState.vizConfig.loopMode || 'single';
+    if (els.studioVizLoopSec) els.studioVizLoopSec.value = String(studioState.vizConfig.loopSec || 2);
+    if (els.studioVizSensitivity) els.studioVizSensitivity.value = String(Math.round((studioState.vizConfig.sensitivity || 0.42) * 100));
+    if (els.studioVizSensVal) els.studioVizSensVal.textContent = `${Math.round((studioState.vizConfig.sensitivity || 0.42) * 100)}%`;
+  }
   studioState.textOverlays = Array.isArray(job.textOverlays) ? [...job.textOverlays] : [];
   renderStudioFxGrid();
   renderStudioTransitionsGrid();
   renderStudioMotionGrid();
+  renderStudioVisualizerGrid();
   renderStudioTextStudio();
   const catalog = studioState.catalog || studioFallbackCatalog();
   studioChips(els.studioAudioFx, catalog.audioFx || ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
@@ -7252,22 +7617,22 @@ function renderStudioDashboard() {
       : 'Image/voice generation abhi roko — bane hue assets bache rahenge';
   }
   if (els.studioDeleteJobBtn) els.studioDeleteJobBtn.hidden = false;
-  // Preview video — current project ka output, warna draft preview mode me timeline frame.
+  // Preview video — proxy 320p/480p par chalta hai taaki lag na ho (Render/Export me 720p/2K/4K milega).
   const previewJob = job.outputUrl ? job : null;
   const previewUrl = previewJob?.outputUrl || '';
-  if (previewUrl && els.studioPreview.dataset.src !== previewUrl) {
-    els.studioPreview.src = previewUrl;
+  const proxiedFinalUrl = previewUrl ? studioPreviewProxyUrl(previewUrl) : '';
+  if (previewUrl && (els.studioPreview.dataset.src !== previewUrl || els.studioPreview.dataset.proxySrc !== proxiedFinalUrl)) {
+    els.studioPreview.src = proxiedFinalUrl;
     els.studioPreview.dataset.src = previewUrl;
+    els.studioPreview.dataset.proxySrc = proxiedFinalUrl;
     els.studioPreview.dataset.job = previewJob.id;
     els.studioPreview.dataset.mode = 'final';
+    els.studioPreview.muted = Boolean(studioState.playerMuted);
     els.studioPreviewEmpty.hidden = true;
-    if (els.studioPreview.dataset.controls !== '1') {
-      els.studioPreview.parentElement.append(playerControls(els.studioPreview, previewJob.id));
-      els.studioPreview.dataset.controls = '1';
-    }
   } else if (!previewUrl && els.studioPreview.dataset.mode === 'final') {
     els.studioPreview.removeAttribute('src');
     els.studioPreview.dataset.src = '';
+    els.studioPreview.dataset.proxySrc = '';
     els.studioPreview.dataset.job = '';
     els.studioPreview.dataset.mode = '';
   }
@@ -7442,8 +7807,8 @@ function studioTrackClips(job, track, isPrimary = true) {
       });
     });
   } else if (isPrimary && track.type === 'transition') {
-    const transitions = Array.isArray(job?.transitions) ? job.transitions : [];
-    if (transitions.length || scenes.some((s) => s?.transition || s?.transitionDisabled)) {
+    const transitions = Array.isArray(job?.transitions) && job.transitions.length ? job.transitions : ['fade'];
+    if (scenes.length > 1) {
       scenes.forEach((scene, sceneIndex) => {
         if (sceneIndex >= scenes.length - 1) return;
         const nextScene = scenes[sceneIndex + 1] || {};
@@ -7453,7 +7818,7 @@ function studioTrackClips(job, track, isPrimary = true) {
         const clipDuration = end > start ? end - start : perScene;
         const tLabel = nextScene.transitionDisabled
           ? 'Cut (OFF)'
-          : (nextScene.transition || transitions[sceneIndex % Math.max(1, transitions.length)] || 'fade');
+          : (nextScene.transition || transitions[sceneIndex % transitions.length] || 'fade');
         clips.push({
           id: `t_${sceneIndex}`,
           kind: 'transition',
@@ -10378,6 +10743,46 @@ els.studioOpenProjectInput?.addEventListener('change', async () => {
   els.studioOpenProjectInput.value = '';
   await openStudioProjectFile(file);
 });
+
+// Vizzy.io Visualizer tab controls & real-time config binding
+const syncVizConfigPatch = () => {
+  studioState.vizConfig.enabled = Boolean(els.studioVizEnable?.checked);
+  studioState.vizConfig.kickMode = String(els.studioVizKickMode?.value || 'bounce_flicker');
+  studioState.vizConfig.colorTheme = String(els.studioVizColor?.value || 'auto');
+  studioState.vizConfig.loopMode = String(els.studioVizLoopMode?.value || 'single');
+  studioState.vizConfig.loopSec = Math.max(0.2, Number(els.studioVizLoopSec?.value) || 2);
+  studioState.vizConfig.sensitivity = Math.max(0.15, Math.min(0.85, (Number(els.studioVizSensitivity?.value) || 42) / 100));
+  if (els.studioVizSensVal) els.studioVizSensVal.textContent = `${Math.round(studioState.vizConfig.sensitivity * 100)}%`;
+  syncActiveJobEffectsPatch({ visualizerConfig: { ...studioState.vizConfig } });
+  syncStudioPreviewFrame(studioPlayheadTime());
+};
+[els.studioVizEnable, els.studioVizKickMode, els.studioVizColor, els.studioVizLoopMode, els.studioVizLoopSec].forEach((el) => {
+  el?.addEventListener('change', syncVizConfigPatch);
+});
+els.studioVizSensitivity?.addEventListener('input', syncVizConfigPatch);
+els.studioVizSearch?.addEventListener('input', () => {
+  studioState.vizSearch = els.studioVizSearch.value;
+  renderStudioVisualizerGrid();
+});
+els.studioVizUploadBtn?.addEventListener('click', () => els.studioVizImgFiles?.click());
+els.studioVizImgFiles?.addEventListener('change', async () => {
+  const files = [...(els.studioVizImgFiles.files || [])];
+  els.studioVizImgFiles.value = '';
+  if (!files.length) return;
+  await uploadStudioAssets(files);
+  if (files.length > 1 && els.studioVizLoopMode) {
+    els.studioVizLoopMode.value = 'cycle';
+  }
+  if (els.studioVizEnable) els.studioVizEnable.checked = true;
+  syncVizConfigPatch();
+});
+els.studioVizPreviewBtn?.addEventListener('click', () => {
+  if (els.studioVizEnable) els.studioVizEnable.checked = true;
+  syncVizConfigPatch();
+  if (els.studioPreview) els.studioPreview.dataset.mode = '';
+  if (!studioState.playing) toggleStudioPlayback();
+});
+els.studioVizRenderBtn?.addEventListener('click', createVisualizerVideoJob);
 for (const sel of [els.studioSongGenre, els.studioImportSongGenre]) {
   sel?.addEventListener('change', () => syncStudioStyleValues({ songGenre: sel.value }));
 }
