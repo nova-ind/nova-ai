@@ -2482,6 +2482,14 @@ video:-webkit-full-screen {
 .mini-track-btn svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .multi-track-lane { position: relative; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 0; scrollbar-width: none; }
 .multi-track-lane::-webkit-scrollbar { display: none; }
+.studio-hscroll-row { flex: 0 0 18px; height: 18px; display: flex; align-items: center; border-top: 1px solid #1e2127; background: #0a0b0d; }
+.studio-hscroll-spacer { flex: 0 0 92px; width: 92px; height: 100%; display: flex; align-items: center; justify-content: center; border-right: 1px solid #1c1e21; color: #5f636c; font-size: 8.5px; letter-spacing: .04em; user-select: none; }
+.studio-hscroll-bar { flex: 1; min-width: 0; height: 16px; overflow-x: auto; overflow-y: hidden; cursor: ew-resize; }
+.studio-hscroll-bar::-webkit-scrollbar { height: 12px; }
+.studio-hscroll-bar::-webkit-scrollbar-track { background: #101216; border-radius: 6px; }
+.studio-hscroll-bar::-webkit-scrollbar-thumb { background: #4b505c; border-radius: 6px; border: 2px solid #101216; }
+.studio-hscroll-bar::-webkit-scrollbar-thumb:hover { background: #f0c674; }
+.studio-hscroll-inner { height: 1px; min-width: 100%; pointer-events: none; }
 .multi-track-canvas { position: relative; height: 100%; min-height: 44px; background-image: repeating-linear-gradient(90deg, transparent 0 calc(var(--timeline-grid, 80px) - 1px), #17191d calc(var(--timeline-grid, 80px) - 1px) var(--timeline-grid, 80px)); background-position: 0 0; }
 .multi-track-canvas > .studio-hint { position: sticky; left: 10px; display: inline-block; }
 .track-clip { position: absolute; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 8px; overflow: hidden; border: 1px solid #282b30; border-radius: 7px; background: #121417; cursor: pointer; }

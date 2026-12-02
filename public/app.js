@@ -207,6 +207,8 @@ const els = {
   studioImageTimeline: $('studioImageTimeline'),
   studioAudioTrack: $('studioAudioTrack'),
   studioTracks: $('studioTracks'),
+  studioTimelineScrollbar: $('studioTimelineScrollbar'),
+  studioTimelineScrollInner: $('studioTimelineScrollInner'),
   studioTrackAddMenu: $('studioTrackAddMenu'),
   studioTrackAddBtn: $('studioAddTrack'),
   studioTrackAddPopover: $('studioTrackAddPopover'),
@@ -3387,10 +3389,10 @@ function zoomStudioClips(direction) {
   // Multiplicative step — 1x se 100x tak pahunche (audio detail dekhne ke liye).
   const factor = direction === 0 ? 0 : (direction > 0 ? 1.6 : 1 / 1.6);
   const next = direction === 0 ? 1 : studioClamp(current * factor, 0.25, 100);
-  setStudioLayout({ clipScale: Number(next.toFixed(2)) });
+  setStudioLayout({ clipScale: Number(next.toFixed(2)), fitTimeline: direction === 0 });
   // Naye scale par ruler, clips aur playhead dobara align ho.
   refreshStudioTimelineScale();
-  toast(`Timeline zoom ${next >= 10 ? Math.round(next) : next.toFixed(1)}×`);
+  toast(direction === 0 ? 'Timeline Fit to Screen' : `Timeline zoom ${next >= 10 ? Math.round(next) : next.toFixed(1)}×`);
 }
 
 // Scale badalne ke baad ruler + clips + playhead ko ek hi pps par laao.
@@ -3526,11 +3528,16 @@ function studioTimelineDuration() {
 
 function studioTimelinePixelsPerSecond(duration = studioTimelineDuration()) {
   const zoom = studioClamp(studioState.layout?.clipScale ?? 1, 0.25, 100);
-  const lane = document.querySelector('.multi-track-lane');
+  const lane = document.querySelector('.multi-track-lane') || els.studioTimelineScrollbar;
   let width = lane?.clientWidth || 0;
   if (!width && els.studioTracks) width = Math.max(240, els.studioTracks.clientWidth - STUDIO_TIMELINE_HEAD_W);
   if (!width) width = 640;
-  const pps = Math.max(0.4, (width / Math.max(1, duration)) * zoom);
+  const job = currentStudioJob();
+  const sceneCount = Math.max(1, (job?.scenes || []).length);
+  const fitOnly = Boolean(studioState.layout?.fitTimeline);
+  // Long multi-scene timelines default to readable ~84px/clip width so horizontal slide bar works right away!
+  const baseTotalPx = fitOnly ? width : Math.max(width, sceneCount > 6 ? sceneCount * 84 : width);
+  const pps = Math.max(0.4, (baseTotalPx / Math.max(1, duration)) * zoom);
   studioState.timelinePps = pps;
   return pps;
 }
@@ -3842,21 +3849,34 @@ function updateStudioPlayhead() {
   const current = Math.max(0, Math.min(duration, studioPlayheadTime()));
   studioState.playClock = current;
   const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(duration);
+  if (studioState.playing) {
+    const viewW = els.studioTimelineScrollbar?.clientWidth || document.querySelector('.multi-track-lane')?.clientWidth || 0;
+    const playX = current * pps;
+    const curScroll = studioState.timelineScroll || 0;
+    if (viewW > 80 && (playX > curScroll + viewW - 40 || playX < curScroll)) {
+      const nextScroll = Math.max(0, playX - viewW * 0.25);
+      studioState.timelineScroll = nextScroll;
+      syncStudioTimelineScroll(true);
+    }
+  }
   const left = STUDIO_TIMELINE_HEAD_W + current * pps - (studioState.timelineScroll || 0);
   if (els.studioPlayhead) els.studioPlayhead.style.left = `${Math.max(STUDIO_TIMELINE_HEAD_W - 4, left)}px`;
   if (els.studioTimecode) els.studioTimecode.textContent = `${formatStudioClock(current)} / ${formatStudioClock(duration)}`;
   syncStudioPreviewFrame(current);
 }
 
-// Lane scroll ho to ruler aur playhead bhi same offset par chale.
-function syncStudioTimelineScroll() {
-  const scroll = Number(studioState.timelineScroll) || 0;
+// Lane scroll ho to ruler, bottom slide bar aur playhead bhi same offset par chale.
+function syncStudioTimelineScroll(skipPlayheadUpdate = false) {
+  const scroll = Math.max(0, Number(studioState.timelineScroll) || 0);
   const inner = els.studioRuler?.querySelector('.timeline-ruler-inner');
   if (inner) inner.style.transform = `translateX(${-scroll}px)`;
+  if (els.studioTimelineScrollbar && Math.abs((els.studioTimelineScrollbar.scrollLeft || 0) - scroll) > 1) {
+    els.studioTimelineScrollbar.scrollLeft = scroll;
+  }
   document.querySelectorAll('.multi-track-lane').forEach((lane) => {
     if (Math.abs((lane.scrollLeft || 0) - scroll) > 1) lane.scrollLeft = scroll;
   });
-  updateStudioPlayhead();
+  if (!skipPlayheadUpdate) updateStudioPlayhead();
   renderStudioSplitMarks();
 }
 
@@ -4465,11 +4485,41 @@ function setupStudioTimeline() {
   });
   els.studioTimeline?.addEventListener('click', (event) => handleStudioTrackClick(event, 'video'));
   els.studioImageTimeline?.addEventListener('click', (event) => handleStudioTrackClick(event, 'image'));
-  // Ctrl + wheel = timeline zoom (1x → 100x tak), normal wheel = normal scroll.
-  els.studioTracks?.addEventListener('wheel', (event) => {
-    if (!event.ctrlKey && !event.metaKey) return;
+  // Ctrl + wheel = timeline zoom, Shift + wheel / trackpad horizontal / scrollbar wheel = slide left/right!
+  const slideTimelineBy = (dx) => {
+    const bar = els.studioTimelineScrollbar;
+    const lane = bar || document.querySelector('.multi-track-lane');
+    if (!lane) return;
+    const maxS = Math.max(0, lane.scrollWidth - lane.clientWidth);
+    const next = studioClamp((studioState.timelineScroll || 0) + dx, 0, maxS);
+    if (Math.abs(next - (studioState.timelineScroll || 0)) > 0.5) {
+      studioState.timelineScroll = next;
+      syncStudioTimelineScroll();
+    }
+  };
+  els.studioTimelineScrollbar?.addEventListener('scroll', () => {
+    const next = els.studioTimelineScrollbar.scrollLeft || 0;
+    if (Math.abs((studioState.timelineScroll || 0) - next) > 1) {
+      studioState.timelineScroll = next;
+      syncStudioTimelineScroll();
+    }
+  });
+  els.studioTimelineScrollbar?.addEventListener('wheel', (event) => {
     event.preventDefault();
-    zoomStudioClips(event.deltaY < 0 ? 1 : -1);
+    slideTimelineBy((event.deltaX || event.deltaY) * 1.2);
+  }, { passive: false });
+  els.studioRuler?.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    slideTimelineBy((event.deltaX || event.deltaY) * 1.2);
+  }, { passive: false });
+  els.studioTracks?.addEventListener('wheel', (event) => {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      zoomStudioClips(event.deltaY < 0 ? 1 : -1);
+    } else if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      event.preventDefault();
+      slideTimelineBy((event.deltaX || event.deltaY) * 1.2);
+    }
   }, { passive: false });
   els.studioAudioTrack?.addEventListener('click', (event) => {
     handleStudioTrackClick(event, 'audio');
@@ -7460,6 +7510,9 @@ function renderStudioTracks(job) {
   container.querySelectorAll('.multi-track-canvas').forEach((canvas) => {
     canvas.style.width = `${laneWidth}px`;
   });
+  if (els.studioTimelineScrollInner) {
+    els.studioTimelineScrollInner.style.width = `${laneWidth}px`;
+  }
   pendingClips.forEach(({ node, clipStart, clipDuration }) => {
     node.style.left = `${Math.round(clipStart * pps)}px`;
     node.style.width = `${Math.max(26, Math.round(clipDuration * pps))}px`;
