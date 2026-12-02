@@ -24,6 +24,7 @@ import {
   build3DTextOverlayFilters,
   searchFreeWebAssets,
   downloadSafeStudioAsset,
+  inferSceneFxFromPrompt,
 } from './lib/studio-fx.js';
 import {
   buildGoogleAuthUrl,
@@ -1473,14 +1474,14 @@ const REGION_FEEL_LIBRARY = [
   { id: 'auto', label: 'Auto · Song/Story se', directive: '' },
   {
     id: 'indian',
-    label: '🇮🇳 Pure Indian Feel (Indian Characters)',
-    directive: 'MANDATORY CULTURAL & CHARACTER LOCK: Every human character MUST be distinctly South Asian Indian ethnicity with warm wheatish/olive/brown Indian skin tones, natural Indian facial features, modest Indian traditional or contemporary Indian attire (kurta, saree, lehenga, salwar, jacket, denim), authentic Indian locations (Indian streets, temples, courtyards, bazaars, palaces, villages). NEVER East Asian/Chinese/Japanese or blonde Caucasian faces.',
+    label: '🇮🇳 Indian Vibe (People, Vehicles & Locations)',
+    directive: 'AUTHENTIC INDIAN SETTING & LOOK: Set the world in vibrant contemporary or cinematic India (highways, Indian cars/SUVs/buses/auto-rickshaws, bustling stores, lush gardens, schools, hospitals, mountains, monsoon rain streets). Whenever people appear in the shot, portray distinctly South Asian Indian faces with warm wheatish/olive/brown skin tones; when a shot is a vehicle, race, instrument, or landscape, keep focus 100% on that dynamic subject.',
     isIndian: true,
   },
   {
     id: 'punjabi',
     label: '🦁 Punjabi / North Indian Feel',
-    directive: 'MANDATORY PUNJABI INDIAN LOCK: Characters MUST be authentic Punjabi / North Indian ethnicity with rich Punjabi skin tones, turbans/pagris or Punjabi streetwear/kurtas, mustard fields, Punjab pind havelis, brick villages, Thar/SUVs. NEVER Chinese, East Asian, or Western lookalikes.',
+    directive: 'AUTHENTIC PUNJABI SETTING: Punjab highways, matte black Thar/SUVs drifting in wide grounds, farms, bazaars, pind havelis, mountains. When human performers/drivers appear, depict authentic Punjabi Indian faces, pagri/turbans or contemporary streetwear; keep vehicle/action shots centered on the motion.',
     isIndian: true,
   },
   {
@@ -1492,13 +1493,13 @@ const REGION_FEEL_LIBRARY = [
   {
     id: 'bollywood',
     label: '🎬 Bollywood / Mumbai Cinema Feel',
-    directive: 'MANDATORY BOLLYWOOD INDIAN LOCK: Glamorous Indian actors/actresses with expressive Indian faces, Mumbai skyline, colourful Indian palaces, monsoon rain streets, rich Bollywood 70mm lighting. Strictly South Asian Indian cast, never Chinese or Caucasian.',
+    directive: 'BOLLYWOOD CINEMA WORLD: Mumbai marine drive, palace courtyards, rainy streets, lush valleys, sports cars, retro cinema lighting. Expressive South Asian Indian cast whenever people appear in frame, rich 70mm grading.',
     isIndian: true,
   },
   {
     id: 'desi_street',
     label: '🔥 Desi Indian Urban / Street Feel',
-    directive: 'MANDATORY DESI INDIAN URBAN LOCK: Young South Asian Indian hip-hop artists and youth in contemporary Indian streetwear, Mumbai/Delhi flyovers, neon desi dhaba/bazaar alleys, authentic Indian faces and skin tones only.',
+    directive: 'DESI URBAN STREET VIBE: Delhi/Mumbai flyovers, drifting street cars, night stores, local buses & auto-rickshaws, neon bazaars, rooftop drill choreography. Authentic South Asian Indian youth whenever characters appear.',
     isIndian: true,
   },
   {
@@ -1949,9 +1950,15 @@ async function applyStudioVisualIdentity(job) {
 function withCharacterBible(prompt, bible) {
   const text = String(prompt || '').trim();
   if (!bible || !text) return text;
-  if (text.toLowerCase().includes(bible.toLowerCase())) return text;
-  const joiner = /[.!?।]$/.test(bible) ? ' ' : '. ';
-  return `${bible}${joiner}${text}`;
+  if (text.toLowerCase().includes(bible.toLowerCase().slice(0, 60))) return text;
+  // Scene action/vehicle/environment tokens MUST come FIRST so diffusion models never collapse every scene into a static portrait.
+  const hasHumanInScene = /\b(man|woman|boy|girl|person|artist|singer|rapper|dancer|couple|driver|crowd|shiva|krishna|devotee|maestro|player|student|doctor|figure|silhouette|hero|protagonist)\b/i.test(text);
+  const compactBible = String(bible)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, hasHumanInScene ? 220 : 140);
+  const joiner = /[.!?।]$/.test(text) ? ' ' : '. ';
+  return `${text}${joiner}Visual setting: ${compactBible}`;
 }
 
 function collectDurationSeconds(text) {
@@ -3367,9 +3374,9 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
     return { images: await generateImageViaWorker(prompt, ratio), provider: 'worker' };
   }
   if (provider === 'pollinations') {
-    return { images: [await generatePollinationsImage(prompt, ratio, model)], provider: 'pollinations' };
+    throw new Error('Pollinations AI image provider disabled hai (poor quality) — NVIDIA NIM, Gemini, Bing, Cloudflare, Hugging Face ya Stock use karein.');
   }
-  throw new Error(`Unknown image provider: ${provider}. Available: pollinations, gemini, bing, cloudflare, huggingface, worker.`);
+  throw new Error(`Unknown image provider: ${provider}. Available: nvidia, gemini, agnes, bing, cloudflare, huggingface, worker, stock.`);
 }
 
 async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9', job = null, options = {}) {
@@ -3404,10 +3411,9 @@ async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'au
 function configuredImageProviders() {
   const hasGemini = Boolean(geminiToken || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   return [
-    'pollinations',
+    ...(nvidiaApiKey ? ['nvidia'] : []),
     ...(hasGemini ? ['gemini'] : []),
     ...(agnesApiKey ? ['agnes'] : []),
-    ...(nvidiaApiKey ? ['nvidia'] : []),
     ...(chatgptSessionState.configured ? ['chatgpt'] : []),
     ...(arenaState.loggedIn ? ['arena'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
@@ -3419,7 +3425,8 @@ function configuredImageProviders() {
 }
 
 async function generateImageSmart(prompt, options = {}) {
-  const requested = options.provider || DEFAULT_IMAGE_PROVIDER;
+  const requestedRaw = String(options.provider || DEFAULT_IMAGE_PROVIDER).toLowerCase();
+  const requested = (!options.exactModel && requestedRaw === 'pollinations') ? 'auto' : (options.provider || DEFAULT_IMAGE_PROVIDER);
   const useAuto = requested === 'auto';
   const order = useAuto ? configuredImageProviders() : [requested];
   if (!order.length) {
@@ -3818,19 +3825,19 @@ async function generateVerifiedSceneImage({
   lastSceneFile = null,
   onStatus = null,
 }) {
-  const provider = forceProvider || job.imageProvider || DEFAULT_IMAGE_PROVIDER;
+  const rawProvider = String(forceProvider || job.imageProvider || DEFAULT_IMAGE_PROVIDER).toLowerCase();
+  const provider = rawProvider === 'pollinations' ? 'auto' : rawProvider;
   const movieLook = job.type === 'song' || job.style === 'cinematic'
     ? 'cinematic film still, dramatic movie lighting, 35mm film look, '
     : '';
   const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
   const baseText = `${prompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}`;
 
-  // Retry order: web-quota UIs (chatgpt/arena) get a few tries, then auto-rotate across fast APIs so 100-try QA never gets quota-locked
+  // Retry order: high-quality APIs first; Pollinations permanently removed due to low quality.
   const apiFallbacks = [
     ...(nvidiaApiKey || jobProviderKeys(job).nvidiaKey ? ['nvidia'] : []),
     ...(geminiKeyCandidates({ job }).length ? ['gemini'] : []),
     ...(agnesApiKey || jobProviderKeys(job).agnesKey ? ['agnes'] : []),
-    'pollinations',
     ...(cloudflareAccount && cloudflareToken ? ['cloudflare'] : []),
     ...(hfToken ? ['huggingface'] : []),
     'stock',
@@ -3853,7 +3860,7 @@ async function generateVerifiedSceneImage({
     if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
 
     const available = providerChain.filter((p) => !deadProviders.has(p));
-    const poolChain = available.length ? available : ['pollinations', 'stock'];
+    const poolChain = available.length ? available : ['stock'];
     const activeProvider = poolChain[attempt % poolChain.length] || 'auto';
     const refinedPrompt = buildQaRefinedPrompt(baseText, lastQa, attempt, job);
     const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
@@ -4573,12 +4580,14 @@ async function createStudioThumbnail(payload = {}) {
   const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
   const prompt = enforceFamilySafePrompt(`Cinematic video cover thumbnail, one clear focal subject, dramatic light, high contrast, no text, no words, no collage: ${text}`);
   let bytes = null;
-  let usedProvider = payload.imageProvider || DEFAULT_IMAGE_PROVIDER;
+  let usedProvider = String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).toLowerCase() === 'pollinations'
+    ? 'auto'
+    : (payload.imageProvider || DEFAULT_IMAGE_PROVIDER);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const result = await fetchImageResult(
       prompt,
       payload.imageModel || DEFAULT_IMAGE_MODEL,
-      payload.imageProvider || DEFAULT_IMAGE_PROVIDER,
+      usedProvider,
       ratio,
     );
     usedProvider = result.provider || usedProvider;
@@ -5819,44 +5828,72 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
       { line: 'Evening village fair with twinkling lights and celebration', prompt: 'Traditional Punjabi mela at sunset with colorful canopy tents, twinkling fairy lights, festive crowd smiling and dancing together, warm golden hour warmth.' },
     ],
     uk_drill: [
-      { line: 'London night street with rain-slicked asphalt', prompt: 'Wet nocturnal London urban street reflecting neon signage and sodium streetlamps, brutalist concrete estate towering in background, foggy atmosphere, anamorphic 35mm.' },
-      { line: 'Hooded silhouette walking through the cold urban haze', prompt: 'Cinematic low-angle tracking shot of a figure in dark designer puffer jacket and hood walking through misty street, dramatic backlight, cold teal and orange grading.' },
-      { line: 'Bass tremor pulses through the nocturnal city lights', prompt: 'Close-up of luxury vehicle wheels turning on wet pavement with neon reflections, lens flare, fast camera whip-pan, gritty UK drill music video aesthetic.' },
-      { line: 'Underground station corridor with high-contrast shadows', prompt: 'Subway tiled tunnel at night with rhythmic overhead fluorescent lights casting geometric shadows, cinematic gritty street photography.' },
+      { line: 'Rain-slicked midnight highway as headlights pierce the fog', prompt: 'Wide tracking shot from asphalt level of a matte black sports car speeding down a rain-soaked midnight street, neon reflections shimmering across wet tar, dramatic headlight beams, anamorphic 35mm.' },
+      { line: 'Hero stands motionless in open yard while cars drift in smoke behind', prompt: 'Epic low-angle shot of an artist standing dead-center in a vast open concrete yard at dusk as two black SUVs drift tight circles behind him, thick white tire smoke billowing into floodlights.' },
+      { line: 'Cockpit driving POV gripping the leather steering wheel fast', prompt: 'Over-the-shoulder inside-car driving POV through rain-streaked windshield at night, glowing digital speedometer, blurry neon city flyover rushing past side windows.' },
+      { line: 'Neon corner store stop under flickering fluorescent lights', prompt: 'Moody midnight exterior and glass reflection shot of a glowing late-night convenience store corner, rain mist in the air, gritty street music-video cinematography.' },
+      { line: 'Rooftop drill choreography crew framed against city skyline', prompt: 'Dynamic wide-angle drill dance crew performing synchronized aggressive choreography on an urban rooftop helipad under purple strobe beams and drifting clouds.' },
+      { line: 'Glass cracks on heavy 808 impact under wet neon light', prompt: 'Extreme dramatic macro shot of tempered glass pane shattering in ultra slow-motion with sparkling crystal shards flying past neon blue and red backlight.' },
     ],
     drill_trap: [
-      { line: 'City skyline glowing under dark neon purple clouds', prompt: 'Futuristic urban night skyline with neon purple and cyan skyscrapers, rain mist drifting across high-rise rooftop, cinematic low angle, 808 bass atmosphere.' },
-      { line: 'Shadowed hero shot under flickering neon streetlamps', prompt: 'Dramatic silhouette of artist on an empty avenue at 2 AM, headlights casting long dramatic shadows, smoke swirling from manhole, cinematic anamorphic look.' },
-      { line: 'Heavy bass drop visual impact with flash and smoke', prompt: 'Dynamic low shot with dramatic rim lighting, luxury vehicle headlights cutting through purple smoke haze, energetic street culture cinematography.' },
-      { line: 'City dawn brings quiet reflections on the empty avenue', prompt: 'Blue hour dawn over the vast modern metropolis, empty wet avenue stretching into horizon, streetlights slowly turning off, cinematic final shot.' },
+      { line: 'Matte black coupe tearing up an empty airstrip in smoke clouds', prompt: 'Wide drone action shot of sleek black performance cars drifting side-by-side across a wide open backyard tarmac, dense swirling exhaust smoke and orange sodium floodlights.' },
+      { line: 'City bus and glowing auto-rickshaws weaving under elevated flyover', prompt: 'Dynamic motion-blurred night traffic shot with a illuminated city bus and speeding auto-rickshaw weaving beneath a giant concrete urban flyover in light rain.' },
+      { line: 'Driver silhouetted in glowing dashboard lights during street race', prompt: 'Side-profile silhouette inside a racing coupe cockpit, neon red and cyan tunnel lights streaking across window glass, high adrenaline 808 atmosphere.' },
+      { line: 'Solitary figure walking up winding snowy mountain pass at dawn', prompt: 'Cinematic wide aerial view of winding mountain road covered in light snowfall, misty clouds rolling past rugged peaks, lone jacketed figure striding upward.' },
+      { line: 'Moonlit alley performance surrounded by warm sparks and smoke', prompt: 'Dramatic wide frame under a bright full moon and starry sky, rapper framed between industrial walls as golden sparks and rising smoke fill the backlit air.' },
+    ],
+    punjabi_drill: [
+      { line: 'Black Thar SUVs drifting across open pind ground raising dust & smoke', prompt: 'Action wide shot of black Mahindra Thar SUVs drifting aggressively in an open rural ground/backyard, dramatic dust and white tire smoke rising, hero standing confident in the center.' },
+      { line: 'High-speed highway convoy racing under golden sunset rays', prompt: 'Low rolling tracking shot of a sleek black convoy racing along an open four-lane Indian highway as golden hour sunbeams slice through roadside trees.' },
+      { line: 'Night bazaar and colorful roadside dhaba glowing after rain', prompt: 'Vibrant rainy evening view of a bustling roadside store and neon-lit street stall with puddle reflections and warm steaming lanterns.' },
+      { line: 'Full moon over mustard fields with dhol and brass celebration', prompt: 'Moonlit night over swaying rural fields illuminated by floodlights and warm golden dust particles, energetic bhangra-drill dancers mid-leap.' },
+    ],
+    hindi_rap: [
+      { line: 'Auto-rickshaws and double-decker traffic rolling across Mumbai bridge', prompt: 'Cinematic evening rush shot of iconic yellow-top taxis, auto-rickshaws, and city buses moving across a cable bridge under heavy storm clouds.' },
+      { line: 'Artist standing center-yard surrounded by drifting sedans', prompt: 'Wide low-angle hip-hop frame showing performer standing calm in an empty factory courtyard while customized sedans drift around kicking up white smoke.' },
+      { line: 'Late-night recording booth to empty school corridor flashback', prompt: 'Moody sunray-lit empty high-school hallway with rows of wooden benches and floating dust motes evoking nostalgic hustle days.' },
+      { line: 'Pouring monsoon rain over neon alley and shattering mirror metaphor', prompt: 'Dramatic slow-motion frame of heavy monsoon rain splashing onto wet black asphalt beside fractured mirror glass catching purple neon glow.' },
     ],
     english_rap: [
-      { line: 'Artist steps into the spotlight of the urban stage', prompt: 'Dramatic spotlight cutting through dark stadium arena, artist in clean streetwear holding microphone, dust motes glowing in volumetric light beam, high contrast.' },
-      { line: 'Close-up on studio recording mic with audio wave warmth', prompt: 'Macro shot of vintage Neumann studio microphone in a dimly lit booth with acoustic panels, warm amber rim lighting, shallow depth of field.' },
-      { line: 'City rooftop performance overlooking endless night lights', prompt: 'Wide shot of artist performing on high rooftop terrace with the glittering city skyline sprawling beneath in bokeh lights, cool cinematic grading.' },
-      { line: 'Crowd energy surges with hands and phone lights raised', prompt: 'Silhouettes of crowd cheering with thousands of smartphone flashlights creating a constellation of stars, concert energy, 35mm film still.' },
+      { line: 'Turbo sports cars lining up for a midnight city street race', prompt: 'Low wide angle of sleek sports cars revving at a wet midnight boulevard starting line, exhaust fumes lit by amber streetlights and red tail-lights.' },
+      { line: 'Artist leaning out moonlit vintage convertible along coastal highway', prompt: 'Cinematographic tracking shot alongside a classic convertible cruising under a silver full moon overlooking ocean waves, palm silhouettes passing by.' },
+      { line: 'Supermarket neon aisle frame with stylish wide fish-eye perspective', prompt: 'Stylized glossy colorful music-video shot down a bright convenience store aisle with bold neon reflections and sleek kinetic framing.' },
+      { line: 'Arena spotlight surge with crowd hands and pyrotechnic embers', prompt: 'Sweeping wide arena view as blinding white sunray-like spotlights and golden ember sparks explode behind energetic performers and cheering crowd.' },
     ],
     instrumental_journey: [
-      { line: 'Opening chord echoes across boundless panoramic landscapes', prompt: 'Epic aerial drone shot soaring over mist-shrouded mountain range at first light, golden sunbeams piercing through peaks, majestic nature cinematography.' },
-      { line: 'Musical rhythm gathers momentum like flowing rivers', prompt: 'Slow-motion macro shot of crystal-clear river rapids rushing over smooth stones, water droplets suspended in morning sunlight, dynamic natural movement.' },
-      { line: 'The crescendo reaches cosmic heights', prompt: 'Astrophotography time-lapse of the Milky Way galaxy rotating over a solitary desert monolith, shooting star blazing across purple night sky, awe-inspiring scale.' },
-      { line: 'Harmonic resolution leaves gentle ripples in the calm waters', prompt: 'Mirror-still mountain lake at twilight reflecting snow peaks and first stars, solitary wooden boat floating peacefully, serene cinematic finale.' },
+      { line: 'Macro acoustic & electric guitar strings vibrating under warm sparks', prompt: 'Ultra-crisp macro shot of golden metallic guitar strings vibrating in slow motion, rich mahogany fretboard illuminated by warm sunbeam light and floating dust motes.' },
+      { line: 'Grand piano hammers striking chords inside mist-filled glass conservatory', prompt: 'Side macro tracking shot of sleek black grand piano keys and brass hammers in motion inside a moonlit glass conservatory overlooking mountains.' },
+      { line: 'Winding mountain road journey through towering clouds and pine forests', prompt: 'Soaring aerial drone shot gliding above a winding mountain highway wrapped in soft white drifting clouds and golden sunrise rays.' },
+      { line: 'Classical flute, sitar & tabla performance echoing by starry lakeside', prompt: 'Poetic close-up of hands playing ornate wooden bansuri flute and resonating sitar strings beside a calm moonlit mountain lake under starry night sky.' },
+      { line: 'Crashing ocean waves and snow-dusted peaks in harmonious crescendo', prompt: 'Spectacular wide-angle nature swell of turquoise ocean waves crashing onto volcanic cliffs beneath bright starlight and glowing horizon clouds.' },
     ],
     bollywood_romantic: [
-      { line: 'Scenic autumn valley with golden sunbeams filtering through leaves', prompt: 'Picturesque alpine valley covered in golden autumn maple leaves, gentle mountain breeze, couple walking together in elegant warm overcoats, cinematic Bollywood lighting.' },
-      { line: 'A gentle glance shared under a shared umbrella in the rain', prompt: 'Romantic city street corner under soft evening rain, couple holding a black umbrella with warm golden streetlamp reflections in puddles, cinematic slow-motion.' },
-      { line: 'Sunlit sunflower meadow with fluttering silk scarf', prompt: 'Expansive field of bright yellow sunflowers under golden hour sun, soft breeze lifting a crimson silk scarf into the air, warm vintage 70mm film grading.' },
-      { line: 'Candlelit terrace overlooking the calm city lake at dusk', prompt: 'Romantic outdoor terrace with flickering candles and fairy lights overlooking a shimmering lake at twilight, warm ambient reflections, cinematic close-up.' },
+      { line: 'Blooming sunlit garden path with pink petals drifting on morning breeze', prompt: 'Lush Mughal-style botanical garden filled with roses and fountain sprays, warm golden morning sunbeams, soft pink petals drifting through fresh air.' },
+      { line: 'Sharing glances through raindrops on the window of a warm vintage car', prompt: 'Romantic close framing inside a retro car during gentle monsoon rain, city bokeh lights glowing through misted windshield glass, cozy warm golden dash glow.' },
+      { line: 'Snow-capped mountain valley train & bus journey at golden hour', prompt: 'Scenic mountain railway bridge and vintage tourist bus winding past pine slopes in crisp falling snow and warm evening sunlight.' },
+      { line: 'Candlelit rooftop terrace under a glowing full moon and clear stars', prompt: 'Intimate open courtyard terrace decorated with warm fairy lights, flickering candles, reflecting calm sky under a luminous silver full moon.' },
     ],
     sad_emotional: [
-      { line: 'Raindrops slide down the window pane in the dark', prompt: 'Melancholic close-up of raindrops trickling down a cold glass windowpane at night, blurry bokeh city lights outside, moody blue and amber tones.' },
-      { line: 'A lone silhouette walks the quiet misty street', prompt: 'Solitary figure with hands in pockets walking down an empty mist-covered avenue under a single streetlamp, long dark shadow, emotional cinematic frame.' },
-      { line: 'Old photographs and faded memories on a wooden desk', prompt: 'Vintage wooden desk with an old handwritten letter, faded black-and-white photograph, a cup of steaming tea, warm nostalgic soft focus.' },
-      { line: 'Morning light slowly warms the quiet room', prompt: 'Soft pale morning light slowly spreading across an empty room through sheer curtains, subtle dust motes floating, calm emotional acceptance.' },
+      { line: 'Quiet sunlit hospital hallway window watching rain pour outside', prompt: 'Poignant quiet hospital corridor with pale blue moody tones, rain trailing down a tall glass windowpane reflecting soft city lights outside.' },
+      { line: 'Shattered glass frame beside an empty parked car in pouring rain', prompt: 'Dramatic emotional metaphor shot of a cracked side mirror and broken glass droplets beside an empty parked sedan on a rain-drenched dark street.' },
+      { line: 'Solitary passenger gazing out a night city bus window', prompt: 'Moody interior frame of an empty late-night city bus, soft sodium orange streetlamps passing outside wet glass window.' },
+      { line: 'Empty misty school courtyard and sunlit park bench at dawn', prompt: 'Still atmospheric shot of an empty wooden garden bench under ancient trees as pale sunrise beams and morning mist drift gently across leaves.' },
+    ],
+    modern_music_video: [
+      { line: 'Stylish inside-car night drive through glowing city avenues', prompt: 'Sleek inside-car dashboard POV cruising down a vibrant modern boulevard at night, colorful neon billboards reflecting across hood glass.' },
+      { line: 'Wide open ground car drifting choreography with dense tire smoke', prompt: 'Cinematic wide-angle shot of hero standing in empty industrial yard while two sleek cars drift symmetrical arcs spinning dramatic white tire smoke.' },
+      { line: 'Lush garden walk & vibrant neon store stop in alternating rhythm', prompt: 'Fresh daylight shot weaving from a sunbeam-drenched botanical garden archway to a sleek colorful urban store storefront, kinetic 35mm cinema aesthetic.' },
+      { line: 'High-mountain road under clouds & starry moonlight finale', prompt: 'Breathtaking wide horizon of twisting Himalayan mountain pass surrounded by drifting storm clouds breaking into a bright moonlit starry sky.' },
     ],
   };
 
-  const pool = templates[visualStyle.visualStyle] || templates[visualStyle.songType] || templates.modern_music_video || templates.instrumental_journey;
+  templates.sad_heartbreak = templates.sad_emotional;
+  templates.hindi_pop = templates.modern_music_video;
+  templates.punjabi_pop = templates.punjabi_drill;
+  templates.lofi_chill = templates.instrumental_journey;
+
+  const songTypeHint = visualStyle.songType || visualStyle.visualStyle || '';
+  const pool = templates[visualStyle.visualStyle] || templates[visualStyle.songType] || templates.modern_music_video;
 
   return Array.from({ length: count }, (_, index) => {
     const item = pool[index % pool.length];
@@ -5865,12 +5902,16 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
     const perScene = duration / count;
     const start = Number((index * perScene).toFixed(2));
     const end = Number(((index + 1) * perScene).toFixed(2));
+    const fullPrompt = `${item.prompt} High production cinematic music video, 35mm film still, photorealistic composition, 8k resolution, no text on screen.`;
+    const inferred = inferSceneFxFromPrompt(fullPrompt, zone.label || 'verse', songTypeHint, zone.energy || 0.5);
     return {
       index: index + 1,
       line: item.line,
       caption: item.line,
-      visualPrompt: `${item.prompt} High production cinematic music video, 35mm film still, photorealistic composition, 8k resolution, no text on screen.`,
-      prompt: `${item.prompt} High production cinematic music video, 35mm film still, photorealistic composition, 8k resolution, no text on screen.`,
+      visualPrompt: fullPrompt,
+      prompt: fullPrompt,
+      fx: inferred.fx,
+      motionFx: inferred.motionFx,
       zone: zone.label || 'verse',
       energy: zone.energy || 0.5,
       start,
@@ -5917,8 +5958,10 @@ async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, cr
     '}',
     'Rules:',
     '1. Return ONLY the raw JSON array inside ```json ... ``` codeblock, no explanation.',
-    '2. Follow the specific genre aesthetic faithfully (e.g. for Drill Bhakti: Shiva Tandav + storm + lightning + 808 drill energy; for Indian Classical: heritage temples + sitar/tabla maestro + oil lamps; for UK Drill: London night streets + dark streetwear + wet asphalt).',
-    '3. Keep consistent subject/character faces across all scenes.',
+    '2. DO NOT generate repetitive standing portraits! Direct a real high-budget Hollywood/Indian music video with constant visual variety across scenes: cars (inside cockpit driving POV, car racing, cars drifting in open ground/backyard raising tire smoke while protagonist stands center-frame), buses, auto-rickshaws, gardens, neon stores, schools/colleges, hospitals, misty mountains, rainy streets, moons/starlit skies, dance/drill choreography, and shattering glass impacts.',
+    '3. If the song is instrumental (no lyrics), design shots featuring musical instruments (sitar, guitar, piano, drums, flute, violin) and soaring scenic landscapes rather than singers.',
+    '4. Describe each shot concrete weather & lighting cues (e.g. heavy rain, snowfall, clouds, sunrays, moonlight, tire smoke, shattering glass) naturally so dynamic Hollywood overlays match the scene.',
+    '5. When characters appear, keep them consistent with the chosen aesthetic/region without turning every frame into a close-up face portrait.',
   ].join('\n');
 
   try {
@@ -5953,18 +5996,27 @@ async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, cr
     if (!Array.isArray(parsed) || parsed.length < 2) throw new Error('Not enough scenes generated.');
 
     const perScene = duration / parsed.length;
+    const songTypeHint = visualStyle.songType || visualStyle.visualStyle || '';
     return parsed.map((item, index) => {
       const line = String(item.line || `Beat ${index + 1}`).trim();
       const visualPrompt = String(item.visualPrompt || item.prompt || line).trim();
+      const fullPrompt = `${visualPrompt} 35mm film still, cinematic lighting, 8k resolution, photorealistic, no text.`;
+      const zoneStr = String(item.zone || 'verse').toLowerCase();
+      const energyVal = typeof item.energy === 'number'
+        ? item.energy
+        : (String(item.energy).toLowerCase() === 'high' ? 0.85 : String(item.energy).toLowerCase() === 'low' ? 0.28 : 0.55);
+      const inferred = inferSceneFxFromPrompt(fullPrompt, zoneStr, songTypeHint, energyVal);
       const start = Number((index * perScene).toFixed(2));
       const end = Number(((index + 1) * perScene).toFixed(2));
       return {
         index: index + 1,
         line,
         caption: line,
-        visualPrompt: `${visualPrompt} 35mm film still, cinematic lighting, 8k resolution, photorealistic, no text.`,
-        prompt: `${visualPrompt} 35mm film still, cinematic lighting, 8k resolution, photorealistic, no text.`,
-        zone: String(item.zone || 'verse').toLowerCase(),
+        visualPrompt: fullPrompt,
+        prompt: fullPrompt,
+        fx: Array.isArray(item.fx) && item.fx.length ? item.fx : inferred.fx,
+        motionFx: item.motionFx || inferred.motionFx,
+        zone: zoneStr,
         energy: item.energy || 'medium',
         start,
         end,
@@ -6238,6 +6290,8 @@ async function runMediaJob(job) {
       visualBeats = scenes.map((s, idx) => ({
         lineIndex: idx,
         prompt: s.visualPrompt || s.prompt,
+        fx: Array.isArray(s.fx) ? s.fx : undefined,
+        motionFx: s.motionFx || undefined,
         start: s.start,
         end: s.end,
         zone: s.zone,
@@ -6428,11 +6482,17 @@ async function runMediaJob(job) {
       });
       for (let index = 0; index < visualBeats.length; index += 1) {
         const asset = visualAssets[index % visualAssets.length];
+        const beat = visualBeats[index] || {};
         const scene = job.scenes[index] || { index: index + 1 };
         scene.image = asset.kind === 'image' ? asset.path : null;
         scene.video = asset.kind === 'video' ? asset.path : null;
         scene.sourceAsset = asset.name;
-        scene.imagePrompt = visualBeats[index]?.prompt || scene.imagePrompt;
+        scene.imagePrompt = beat.prompt || scene.imagePrompt;
+        const inferred = (!scene.fx?.length || !scene.motionFx)
+          ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat.zone, job.songProfile?.songType || job.songGenre, beat.energy)
+          : null;
+        if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat.fx || inferred?.fx || [];
+        if (!scene.motionFx) scene.motionFx = beat.motionFx || inferred?.motionFx;
         job.scenes[index] = scene;
       }
       await updateMediaJob(job, {
@@ -6453,6 +6513,11 @@ async function runMediaJob(job) {
         scene.lineIndex = lineIndex;
         scene.caption = captions[lineIndex] || scene.caption || `Scene ${index + 1}`;
         scene.imagePrompt = beat.prompt || scene.imagePrompt;
+        const inferred = (!scene.fx?.length || !scene.motionFx)
+          ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat.zone, job.songProfile?.songType || job.songGenre, beat.energy)
+          : null;
+        if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat.fx || inferred?.fx || [];
+        if (!scene.motionFx) scene.motionFx = beat.motionFx || inferred?.motionFx;
         scene.image = relativePath;
         scene.status = 'image-ready';
         job.scenes[index] = scene;
@@ -6494,6 +6559,11 @@ async function runMediaJob(job) {
       scene.lineIndex = lineIndex;
       scene.caption = captions[lineIndex] || scene.caption;
       scene.imagePrompt = beat?.prompt || job.imagePrompts?.[index] || scene.imagePrompt;
+      const inferred = (!scene.fx?.length || !scene.motionFx)
+        ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat?.zone, job.songProfile?.songType || job.songGenre, beat?.energy)
+        : null;
+      if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat?.fx || inferred?.fx || [];
+      if (!scene.motionFx) scene.motionFx = beat?.motionFx || inferred?.motionFx;
       scene.status = scene.status || 'pending';
       if (!scene.image && !scene.video && Array.isArray(imagePool)) {
         await updateMediaJob(job, {
@@ -14231,28 +14301,79 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
   }
 
-  // Particle / Weather / Sunray PNG sprite overlays (real translucent RGBA sheets, max 4 simultaneous)
+  // Precompute exact visual scene start/end timestamps matching plain concat vs xfade transitions
+  const resolvedTransitions = [];
+  for (let i = 1; i < count; i += 1) {
+    const rawName = transitionNames[(i - 1) % transitionNames.length];
+    resolvedTransitions.push(resolveXfadeTransition(rawName, transition));
+  }
+  const sceneWindows = [];
+  if (plain) {
+    let cursor = 0;
+    for (let i = 0; i < count; i += 1) {
+      sceneWindows.push({ start: cursor, end: cursor + durations[i] });
+      cursor += durations[i];
+    }
+  } else {
+    let acc = durations[0];
+    sceneWindows.push({ start: 0, end: durations[0] });
+    for (let i = 1; i < count; i += 1) {
+      const resolved = resolvedTransitions[i - 1];
+      const xDur = Math.min(resolved.duration, Math.max(0.2, durations[i] * 0.45), Math.max(0.2, acc * 0.45));
+      const offset = Math.max(0, acc - xDur);
+      sceneWindows.push({ start: offset, end: offset + durations[i] });
+      acc = offset + durations[i];
+    }
+  }
+
+  // Particle / Weather / Sunray / Moon / Glass PNG sprite overlays (global job.fx + per-scene enable windows, max 8 unique inputs)
   const spriteOverlays = [];
-  if (job.studio && !simple && !plain) {
-    const activeFxSet = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
-    const matchedSprites = STUDIO_FX_CATALOG.filter((item) => item.sprite && activeFxSet.has(item.id)).slice(0, 4);
-    for (const item of matchedSprites) {
+  if ((job.studio || job.type === 'song' || scenes.some((s) => Array.isArray(s.fx) && s.fx.length)) && !simple && !plain) {
+    const globalFxSet = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
+    const spriteSpecMap = new Map();
+    const registerSprite = (item, always, win) => {
+      if (!item?.sprite) return;
+      let entry = spriteSpecMap.get(item.id);
+      if (!entry) {
+        entry = { item, always: false, windows: [] };
+        spriteSpecMap.set(item.id, entry);
+      }
+      if (always) entry.always = true;
+      else if (win && win.end > win.start) entry.windows.push(win);
+    };
+    STUDIO_FX_CATALOG.filter((item) => item.sprite && globalFxSet.has(item.id))
+      .forEach((item) => registerSprite(item, true, null));
+    scenes.forEach((scene, i) => {
+      const win = sceneWindows[i];
+      const sceneFx = Array.isArray(scene.fx) ? scene.fx : [];
+      for (const fxId of sceneFx) {
+        const item = STUDIO_FX_CATALOG.find((cfg) => cfg.sprite && cfg.id === String(fxId).toLowerCase());
+        if (item) registerSprite(item, false, win);
+      }
+    });
+    const prioritized = [...spriteSpecMap.values()]
+      .sort((a, b) => (Number(b.always) - Number(a.always)) || (b.windows.length - a.windows.length))
+      .slice(0, 8);
+    for (const spec of prioritized) {
       try {
-        const spritePath = await ensureFxSpriteAsset(WORKSPACE, item.sprite, width, height);
+        const spritePath = await ensureFxSpriteAsset(WORKSPACE, spec.item.sprite, width, height);
         const index = audioIndex++;
         args.push('-loop', '1', '-framerate', String(fps), '-t', target.toFixed(3), '-i', spritePath);
-        spriteOverlays.push({ index, item });
+        spriteOverlays.push({ index, item: spec.item, always: spec.always, windows: spec.windows });
       } catch { /* skip broken sprite cleanly */ }
     }
   }
 
   const filters = [];
   const motionList = Array.isArray(job.motionFx) && job.motionFx.length ? job.motionFx : ['auto_cinematic'];
-  const bounceOn = Boolean(job.studio && (job.visualizers || []).includes('bounce'));
+  const hasCustomMotion = !(motionList.length === 1 && motionList[0] === 'auto_cinematic');
+  const bounceOn = Boolean((job.studio || job.type === 'song') && (job.visualizers || []).includes('bounce'));
   for (let index = 0; index < count; index += 1) {
     const inputDuration = index < count - 1 ? durations[index] + transition : durations[index];
     const frames = Math.max(2, Math.round(inputDuration * fps));
-    const motionId = motionList[index % motionList.length];
+    const motionId = hasCustomMotion
+      ? motionList[index % motionList.length]
+      : (scenes[index].motionFx || motionList[index % motionList.length]);
     const { z, x, y } = buildMotionZoompanExpr(motionId, index, frames, bounceFrames, bounceOn);
     const label = `s${index}base`;
     const baseChain = `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
@@ -14338,9 +14459,9 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     current = mergedLabel;
   });
 
-  // Composite animated particle / weather / sunray / fire / dust overlays seamlessly
+  // Composite animated particle / weather / sunray / moon / glass overlays (global + per-scene time-gated)
   spriteOverlays.forEach((sp, pos) => {
-    const { index: spIdx, item } = sp;
+    const { index: spIdx, item, always, windows } = sp;
     const speedY = Number(item.speed?.[1]) || 0;
     const speedX = Number(item.speed?.[0]) || 0;
     const alpha = Math.max(0.2, Math.min(0.95, Number(item.alpha) || 0.78));
@@ -14367,7 +14488,10 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     } else {
       filters.push(`[${spIdx}:v]scale=${width}:${height},format=rgba,colorchannelmixer=aa=${alpha.toFixed(2)}[${spBase}]`);
     }
-    filters.push(`[${current}][${spBase}]overlay=x=0:y=0:shortest=1[${spOut}]`);
+    const enableClause = (!always && Array.isArray(windows) && windows.length)
+      ? `:enable='${windows.map((w) => `between(t,${w.start.toFixed(2)},${w.end.toFixed(2)})`).join('+')}'`
+      : '';
+    filters.push(`[${current}][${spBase}]overlay=x=0:y=0:shortest=1${enableClause}[${spOut}]`);
     current = spOut;
   });
 

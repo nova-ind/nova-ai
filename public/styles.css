@@ -2563,21 +2563,22 @@ video:-webkit-full-screen {
 .studio-chip:hover { border-color: #5a5e66; color: #e9eaec; }
 .studio-chip.on { border-color: #e9eaec; background: #e9eaec; color: #0a0a0b; }
 .studio-pill { padding: 4px 9px; border: 1px solid #272a2f; border-radius: 99px; background: #191c20; color: #c9cbd0; font-size: 9.5px; }
-.render-dock { flex: 0 0 auto; margin-top: 0; padding: 10px 14px 12px; border-top: 1px solid #1e2125; background: #0c0d0f; }
-.studio-primary { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 14px; border: 0; border-radius: 10px; background: #f4f4f5; color: #0a0a0b; font-size: 12px; font-weight: 650; cursor: pointer; transition: .2s ease; }
+/* Compact render & generation dock inside scrollable panel body so the entire page scrolls smoothly */
+.render-dock { flex: 0 0 auto; margin-top: 14px; padding: 10px 0 4px; border-top: 1px solid #1e2125; background: transparent; }
+.studio-primary { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px; border: 0; border-radius: 8px; background: #f4f4f5; color: #0a0a0b; font-size: 11.5px; font-weight: 650; cursor: pointer; transition: .2s ease; }
 .studio-primary:hover { background: #fff; transform: translateY(-1px); }
 .studio-primary:disabled { opacity: .45; cursor: wait; transform: none; }
-.studio-primary span { font-size: 14px; }
-.render-dock p { margin: 6px 2px 0; color: #6e7177; font-size: 9.5px; line-height: 1.4; }
+.studio-primary span { font-size: 13px; }
+.render-dock p { margin: 5px 2px 0; color: #6e7177; font-size: 9.5px; line-height: 1.35; }
 
-/* Dedicated generation progress card & resume pinned in left dock */
-.studio-progress-card { margin-top: 8px; padding: 8px 10px; border-radius: 9px; background: #131519; border: 1px solid #25282f; display: flex; flex-direction: column; gap: 5px; }
-.studio-progress-card-header { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; color: #c9cbd0; font-weight: 600; }
+/* Compact generation progress card inside left scrollable page */
+.studio-progress-card { margin-top: 7px; padding: 6px 8px; border-radius: 8px; background: #131519; border: 1px solid #25282f; display: flex; flex-direction: column; gap: 4px; }
+.studio-progress-card-header { display: flex; align-items: center; justify-content: space-between; font-size: 10px; color: #c9cbd0; font-weight: 600; }
 .studio-progress-card-pct { color: #f0c674; font-weight: 700; font-variant-numeric: tabular-nums; }
-.studio-progress-bar-bg { width: 100%; height: 5px; border-radius: 4px; background: #1c1f26; overflow: hidden; }
+.studio-progress-bar-bg { width: 100%; height: 4px; border-radius: 4px; background: #1c1f26; overflow: hidden; }
 .studio-progress-bar-fill { width: 0%; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #b5864a, #f0c674 60%, #fff); box-shadow: 0 0 8px rgba(240, 198, 116, 0.4); transition: width 0.3s ease; }
-.studio-progress-card-meta { display: flex; align-items: center; justify-content: space-between; font-size: 9.5px; color: #7d818a; font-variant-numeric: tabular-nums; }
-.studio-resume-card-btn { margin-top: 3px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border: 1px solid #d4a74a; border-radius: 7px; background: #241c10; color: #f0c674; font-size: 10.5px; font-weight: 600; cursor: pointer; transition: all 0.2s ease; }
+.studio-progress-card-meta { display: flex; align-items: center; justify-content: space-between; font-size: 9px; color: #7d818a; font-variant-numeric: tabular-nums; }
+.studio-resume-card-btn { margin-top: 2px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 8px; border: 1px solid #d4a74a; border-radius: 6px; background: #241c10; color: #f0c674; font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.2s ease; }
 .studio-resume-card-btn:hover { background: #362814; border-color: #f0c674; color: #fff; }
 .studio-resume-card-btn[hidden] { display: none !important; }
 

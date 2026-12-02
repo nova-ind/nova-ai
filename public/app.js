@@ -3652,6 +3652,7 @@ function syncStudioPreviewFrame(currentTime) {
     }
   }
 
+  let matchedScene = null;
   for (const { track, isPrimary } of [...overlayTracks, ...primaryTracks]) {
     if (activeMedia) break;
     const clips = studioTrackClips(job, track, isPrimary);
@@ -3663,6 +3664,12 @@ function syncStudioPreviewFrame(currentTime) {
         activeKind = c.kind || (track.type === 'video' ? 'video' : 'image');
         clipStart = start;
         activeLabel = c.label || '';
+        if (Number.isInteger(c.sceneIndex) && scenes[c.sceneIndex]) {
+          matchedScene = scenes[c.sceneIndex];
+        } else {
+          const idxMatch = String(c.id || '').match(/_(\d+)$/);
+          if (idxMatch && scenes.length) matchedScene = scenes[Math.min(scenes.length - 1, Math.max(0, Number(idxMatch[1])))] || null;
+        }
         break;
       }
     }
@@ -3670,7 +3677,6 @@ function syncStudioPreviewFrame(currentTime) {
 
   // 2. Fallback: match directly from job.scenes / visualBeats
   if (!activeMedia && scenes.length > 0 && !globalMuted.video && !globalMuted.image) {
-    let matchedScene = null;
     let matchedIdx = 0;
     if (Array.isArray(job?.visualBeats) && job.visualBeats.length === scenes.length) {
       for (let i = 0; i < scenes.length; i++) {
@@ -3746,13 +3752,13 @@ function syncStudioPreviewFrame(currentTime) {
       }
     }
     syncStudioDraftOverlay(activeLabel);
-    syncStudioLiveEffectsPreview(clampedTime);
+    syncStudioLiveEffectsPreview(clampedTime, matchedScene);
   } else {
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = false;
     if (els.studioPreviewImg) els.studioPreviewImg.style.display = 'none';
     if (els.studioPreview) els.studioPreview.style.display = 'none';
     syncStudioDraftOverlay('');
-    syncStudioLiveEffectsPreview(clampedTime);
+    syncStudioLiveEffectsPreview(clampedTime, null);
   }
 }
 
@@ -3768,27 +3774,67 @@ function build3DCssTextShadow(preset) {
   return parts.join(', ');
 }
 
-function syncStudioLiveEffectsPreview(currentTime = 0) {
+function resolveActiveStudioScene(job, currentTime) {
+  const scenes = Array.isArray(job?.scenes) ? job.scenes : [];
+  if (!scenes.length) return null;
+  if (Array.isArray(job?.visualBeats) && job.visualBeats.length === scenes.length) {
+    const idx = job.visualBeats.findIndex((b) => b && currentTime >= Number(b.start || 0) && currentTime < Number(b.end || 0));
+    if (idx >= 0) return scenes[idx];
+  }
+  const dur = Math.max(1, Number(job?.durationSeconds) || scenes.length * 5);
+  return scenes[Math.min(scenes.length - 1, Math.max(0, Math.floor((currentTime / dur) * scenes.length)))] || null;
+}
+
+function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null) {
   const catalog = studioState.catalog || studioFallbackCatalog();
   const job = currentStudioJob();
+  const scene = activeScene || resolveActiveStudioScene(job, currentTime);
   const fxIds = new Set(studioState.fx.size ? [...studioState.fx] : (Array.isArray(job?.fx) ? job.fx : []));
+  if (Array.isArray(scene?.fx)) {
+    for (const sfx of scene.fx) {
+      if (sfx) fxIds.add(String(sfx).toLowerCase());
+    }
+  }
   const fxList = Array.isArray(catalog.fxCatalog) ? catalog.fxCatalog : [];
 
-  // 1. Live CSS filter grades on video/image preview element
+  // 1. Live CSS filter grades + beat-kick bounce/shake on video/image preview element
   const cssParts = [];
   for (const id of fxIds) {
     const cfg = fxList.find((item) => item.id === id);
     if (cfg?.css) cssParts.push(cfg.css);
   }
   const cssFilter = cssParts.slice(0, 4).join(' ');
-  if (els.studioPreviewImg) els.studioPreviewImg.style.filter = cssFilter;
+  const motionId = String(scene?.motionFx || [...(studioState.motionFx || [])][0] || (Array.isArray(job?.motionFx) ? job.motionFx[0] : '') || '');
+  const bounceOn = (studioState.visualizers?.has?.('bounce')) || (Array.isArray(job?.visualizers) && job.visualizers.includes('bounce'));
+  const hasBeatMotion = bounceOn || /^beat_/i.test(motionId);
+  const hasKickShake = /drill|kick_shake|thump_hard|drop|jitter|tandav/i.test(motionId);
+  let beatTransform = '';
+  if (studioState.playing && (hasBeatMotion || hasKickShake)) {
+    const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
+    const phase = Math.abs(Math.sin(Math.PI * currentTime * (bpm / 60)));
+    const scale = 1.0 + (hasKickShake && phase > 0.72 ? 0.085 : phase * 0.038);
+    if (hasKickShake && phase > 0.72) {
+      const tick = currentTime * 42;
+      const dx = (Math.sin(tick * 1.9) * 5).toFixed(1);
+      const dy = (Math.cos(tick * 2.3) * 4).toFixed(1);
+      const rot = (Math.sin(tick * 2.7) * 0.9).toFixed(2);
+      beatTransform = `scale(${scale.toFixed(3)}) translate(${dx}px, ${dy}px) rotate(${rot}deg)`;
+    } else {
+      beatTransform = `scale(${scale.toFixed(3)})`;
+    }
+  }
+  if (els.studioPreviewImg) {
+    els.studioPreviewImg.style.filter = cssFilter;
+    els.studioPreviewImg.style.transform = beatTransform;
+  }
   if (els.studioPreview && els.studioPreview.dataset?.mode !== 'final') {
     els.studioPreview.style.filter = cssFilter;
+    els.studioPreview.style.transform = beatTransform;
   }
 
-  // 2. Live animated PNG particle / weather / sunray / fire sprite overlays
+  // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (merged global + per-scene)
   if (els.studioFxOverlayLayer) {
-    const spriteItems = fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 4);
+    const spriteItems = fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 5);
     const key = spriteItems.map((i) => i.id).join(',');
     if (els.studioFxOverlayLayer.dataset.key !== key) {
       els.studioFxOverlayLayer.dataset.key = key;
@@ -3796,10 +3842,13 @@ function syncStudioLiveEffectsPreview(currentTime = 0) {
       for (const item of spriteItems) {
         const tile = document.createElement('div');
         tile.className = 'studio-fx-sprite-tile';
+        tile.dataset.fx = item.id;
         tile.style.backgroundImage = `url(/api/video-studio/fx-sprite?id=${encodeURIComponent(item.id)})`;
         tile.style.opacity = String(Math.max(0.25, Math.min(0.95, Number(item.alpha) || 0.78)));
+        const vx = Number(item.speed?.[0]) || 0;
         const vy = Number(item.speed?.[1]) || 0;
         if (vy < -5) tile.style.animationName = 'studioSpriteRise';
+        else if (Math.abs(vy) < 4 && Math.abs(vx) < 2) tile.style.animation = 'none';
         else if (Math.abs(vy) < 4) tile.style.animationDuration = '22s';
         els.studioFxOverlayLayer.append(tile);
       }
@@ -4682,7 +4731,7 @@ function studioFallbackCatalog() {
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
     regionFeels: [
       { id: 'auto', label: '🌐 Auto · Song / Prompt ke hisab se' },
-      { id: 'indian', label: '🇮🇳 Pure Indian Feel (Desi / Bhartiya Look)' },
+      { id: 'indian', label: '🇮🇳 Indian Vibe (People, Vehicles & Locations)' },
       { id: 'punjabi', label: '🦁 Punjabi / Pind & Swagger Feel' },
       { id: 'devotional', label: '🕉️ Sanatan / Indian Bhakti Feel' },
       { id: 'bollywood', label: '🎬 Bollywood / Royal Indian Cinema' },
