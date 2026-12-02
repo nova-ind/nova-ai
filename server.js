@@ -1,6 +1,9 @@
 import http from 'node:http';
 import https from 'node:https';
+import dns from 'node:dns';
 import os from 'node:os';
+
+dns.setDefaultResultOrder('ipv4first');
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import tls from 'node:tls';
@@ -864,20 +867,29 @@ async function handleChat(req, res, key) {
   const base = baseUrlFrom(req);
 
   let upstream;
-  try {
-    upstream = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-        authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify(upstreamBody),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (controller.signal.aborted) return;
-    return sendJson(res, 502, { error: `Could not reach the model provider: ${err.message}` });
+  let lastFetchErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      upstream = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'text/event-stream',
+          authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify(upstreamBody),
+        signal: controller.signal,
+      });
+      lastFetchErr = null;
+      break;
+    } catch (err) {
+      lastFetchErr = err;
+      if (controller.signal.aborted) return;
+      if (attempt === 0) await sleep(350);
+    }
+  }
+  if (lastFetchErr) {
+    return sendJson(res, 502, { error: `Could not reach the model provider: ${lastFetchErr.message}` });
   }
 
   if (!upstream.ok || !upstream.body) {
@@ -15731,9 +15743,40 @@ const server = http.createServer(async (req, res) => {
         } else if (action === 'remove-clip') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
           if (!track) return sendJson(res, 404, { error: 'Track not found.' });
-          const index = track.clips.findIndex((clip) => clip.id === String(payload.clipId || ''));
-          if (index < 0) return sendJson(res, 404, { error: 'Clip not found.' });
-          track.clips.splice(index, 1);
+          const clipId = String(payload.clipId || '');
+          const index = track.clips.findIndex((clip) => clip.id === clipId);
+          if (index >= 0) {
+            const [removed] = track.clips.splice(index, 1);
+            if (track.type === 'audio' && removed?.path) {
+              if (job.audioPath === removed.path) { job.audioPath = null; job.audioName = null; }
+              if (job.narrationPath === removed.path) job.narrationPath = null;
+              if (job.ambientPath === removed.path) job.ambientPath = null;
+              if (job.bgmPath === removed.path) job.bgmPath = null;
+            }
+          } else if (track.type === 'audio' && (clipId.startsWith('a_') || payload.path)) {
+            const targetPath = String(payload.path || '');
+            let cleared = false;
+            for (const field of ['narrationPath', 'audioPath', 'ambientPath', 'bgmPath']) {
+              if (targetPath && job[field] === targetPath) {
+                job[field] = null;
+                if (field === 'audioPath') job.audioName = null;
+                cleared = true;
+              }
+            }
+            if (!cleared && clipId.startsWith('a_')) {
+              const slotOrder = ['narrationPath', 'audioPath', 'ambientPath', 'bgmPath'].filter((k) => Boolean(job[k]));
+              const slotIdx = parseInt(clipId.slice(2), 10);
+              const field = Number.isFinite(slotIdx) ? slotOrder[slotIdx] : null;
+              if (field) {
+                job[field] = null;
+                if (field === 'audioPath') job.audioName = null;
+                cleared = true;
+              }
+            }
+            if (!cleared) return sendJson(res, 404, { error: 'Audio clip not found.' });
+          } else {
+            return sendJson(res, 404, { error: 'Clip not found.' });
+          }
         } else if (action === 'update-clip') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
           let clip = track ? track.clips.find((item) => item.id === String(payload.clipId || '')) : null;
@@ -15801,6 +15844,9 @@ const server = http.createServer(async (req, res) => {
             beat.end = Math.round((start + duration) * 100) / 100;
             beat.customTiming = true;
             job.visualBeats[sceneIndex] = beat;
+            job.scenes[sceneIndex].start = beat.start;
+            job.scenes[sceneIndex].end = beat.end;
+            job.scenes[sceneIndex].duration = Math.round(duration * 100) / 100;
             const maxEnd = Math.max(...job.visualBeats.map((b) => Number(b?.end) || 0), 0);
             if (maxEnd > (Number(job.durationSeconds) || 0)) {
               job.durationSeconds = Math.min(1200, Math.ceil(maxEnd));
@@ -15870,7 +15916,7 @@ const server = http.createServer(async (req, res) => {
           trackList: tracks,
           ...(job.status === 'rendering' ? {} : { step: 'Timeline update saved — autosave on' }),
         });
-        return sendJson(res, 200, { ok: true, jobId: job.id, tracks });
+        return sendJson(res, 200, { ok: true, jobId: job.id, tracks, job });
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Track update fail.' });
       }
@@ -16339,9 +16385,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'POST' && mediaJobMatch[2] === 'patch') {
-        // Timeline editing — select/copy/paste/delete ke baad yahin autosave hota hai.
-        if (mediaRunning.has(job.id)) {
-          return sendJson(res, 409, { error: 'Job abhi chal raha hai — edit tabhi karein jab render ruk gaya ho.' });
+        // Timeline editing — select/copy/paste/delete/undo ke baad yahin autosave hota hai.
+        if (activeFfmpegRenders.has(job.id) || job.status === 'rendering') {
+          return sendJson(res, 409, { error: 'Final MP4 render abhi chal raha hai — stop karke edit/undo karein.' });
         }
         let payload;
         try {
@@ -16350,11 +16396,14 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 400, { error: 'Invalid JSON body.' });
         }
         const patch = {};
-        for (const key of ['scenes', 'visualBeats', 'imagePrompts', 'lineImagePrompts']) {
+        for (const key of ['scenes', 'visualBeats', 'imagePrompts', 'lineImagePrompts', 'sourceAssets']) {
           if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 500);
         }
-        for (const key of ['audioPath', 'narrationPath', 'ambientPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel']) {
+        for (const key of ['audioPath', 'audioName', 'narrationPath', 'ambientPath', 'bgmPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel']) {
           if (key in payload) patch[key] = payload[key] == null ? null : String(payload[key]).slice(0, 2000);
+        }
+        if ('audioDurationSeconds' in payload) {
+          patch.audioDurationSeconds = payload.audioDurationSeconds == null ? 0 : Math.max(0, Number(payload.audioDurationSeconds) || 0);
         }
         for (const key of ['fx', 'transitions', 'visualizers', 'audioFx', 'motionFx']) {
           if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
@@ -16410,7 +16459,9 @@ const server = http.createServer(async (req, res) => {
               duration: Math.max(0.1, Number(clip?.duration) || 5),
               muted: Boolean(clip?.muted),
               locked: Boolean(clip?.locked),
-              sceneIndex: Number.isFinite(Number(clip?.sceneIndex)) ? Number(clip.sceneIndex) : null,
+              sceneIndex: (clip?.sceneIndex !== null && clip?.sceneIndex !== undefined && clip?.sceneIndex !== '' && Number.isFinite(Number(clip.sceneIndex)))
+                ? Number(clip.sceneIndex)
+                : null,
               fx: Array.isArray(clip?.fx) ? clip.fx.slice(0, 30) : [],
               transition: clip?.transition ? String(clip.transition).slice(0, 60) : null,
             })),

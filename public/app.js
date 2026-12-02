@@ -47,6 +47,7 @@ const studioState = {
   previewRes: readJson('nova.studio.previewRes.v1', '480p') === '320p' ? '320p' : '480p',
   playerSpeed: 1,
   playerMuted: false,
+  timelineHistory: readJson('nova.studio.undo.v1', { past: [], future: [] }) || { past: [], future: [] },
   vizConfig: {
     enabled: false,
     styleId: 'ncs_circle_cyan',
@@ -57,7 +58,6 @@ const studioState = {
     loopMode: 'single',
     loopSec: 2,
   },
-  timelineHistory: { past: [], future: [] },
 };
 
 // Purana face-reference feature hata diya gaya — stale saved value kabhi apply na ho.
@@ -3262,6 +3262,16 @@ function syncStudioUndoButtons() {
   if (els.studioRedo) els.studioRedo.disabled = !canRedo;
 }
 
+function persistStudioTimelineHistory() {
+  try {
+    const trimmed = {
+      past: (studioState.timelineHistory.past || []).slice(-20),
+      future: (studioState.timelineHistory.future || []).slice(-20),
+    };
+    localStorage.setItem('nova.studio.undo.v1', JSON.stringify(trimmed));
+  } catch { /* ignore quota */ }
+}
+
 function snapshotStudioJobTimeline(job) {
   if (!job?.id) return null;
   return {
@@ -3271,9 +3281,13 @@ function snapshotStudioJobTimeline(job) {
     visualBeats: JSON.parse(JSON.stringify(job.visualBeats || [])),
     imagePrompts: JSON.parse(JSON.stringify(job.imagePrompts || [])),
     trackList: JSON.parse(JSON.stringify(job.trackList || [])),
+    sourceAssets: JSON.parse(JSON.stringify(job.sourceAssets || [])),
     audioPath: job.audioPath || null,
+    audioName: job.audioName || null,
+    audioDurationSeconds: Number(job.audioDurationSeconds) || 0,
     narrationPath: job.narrationPath || null,
     ambientPath: job.ambientPath || null,
+    bgmPath: job.bgmPath || null,
     sceneCount: Number(job.sceneCount) || (job.scenes?.length || 0),
     status: job.status || 'awaiting-render',
     progress: Number(job.progress) || 0,
@@ -3287,17 +3301,24 @@ function pushStudioTimelineSnapshot(job) {
   const snap = snapshotStudioJobTimeline(job);
   if (!snap) return;
   studioState.timelineHistory.past.push(snap);
-  if (studioState.timelineHistory.past.length > 35) studioState.timelineHistory.past.shift();
+  if (studioState.timelineHistory.past.length > 25) studioState.timelineHistory.past.shift();
   studioState.timelineHistory.future.length = 0;
+  persistStudioTimelineHistory();
   syncStudioUndoButtons();
 }
 
 async function applyStudioTimelineSnapshot(snapshot) {
   if (!snapshot?.jobId) return false;
   const { jobId, ...patch } = snapshot;
-  await patchStudioJob(jobId, patch);
+  const updated = await patchStudioJob(jobId, patch);
+  if (updated?.id) {
+    const idx = mediaJobs.findIndex((item) => item.id === updated.id);
+    if (idx >= 0) mediaJobs[idx] = updated;
+    else mediaJobs.unshift(updated);
+  } else {
+    await loadMediaJobs();
+  }
   studioState.jobId = jobId;
-  await loadMediaJobs();
   studioState.selection.clear();
   studioState.lastSelected = null;
   renderStudioDashboard();
@@ -3310,11 +3331,14 @@ async function undoStudioAction() {
     const previous = studioState.timelineHistory.past.pop();
     const job = mediaJobs.find((item) => item.id === previous.jobId) || currentStudioJob();
     const currentSnap = snapshotStudioJobTimeline(job);
-    if (currentSnap) studioState.timelineHistory.future.push(currentSnap);
     try {
       await applyStudioTimelineSnapshot(previous);
-      toast('↩ Timeline edit undo ho gaya');
+      if (currentSnap) studioState.timelineHistory.future.push(currentSnap);
+      persistStudioTimelineHistory();
+      toast('↩ Timeline edit undo ho gaya — wapis aa gaya');
     } catch (err) {
+      // Restore snapshot back on stack so Undo never gets lost!
+      studioState.timelineHistory.past.push(previous);
       toast(err?.message || 'Timeline undo fail hua');
     }
     syncStudioUndoButtons();
@@ -3329,11 +3353,13 @@ async function redoStudioAction() {
     const next = studioState.timelineHistory.future.pop();
     const job = mediaJobs.find((item) => item.id === next.jobId) || currentStudioJob();
     const currentSnap = snapshotStudioJobTimeline(job);
-    if (currentSnap) studioState.timelineHistory.past.push(currentSnap);
     try {
       await applyStudioTimelineSnapshot(next);
+      if (currentSnap) studioState.timelineHistory.past.push(currentSnap);
+      persistStudioTimelineHistory();
       toast('↪ Timeline edit redo ho gaya');
     } catch (err) {
+      studioState.timelineHistory.future.push(next);
       toast(err?.message || 'Timeline redo fail hua');
     }
     syncStudioUndoButtons();
@@ -4788,11 +4814,17 @@ async function pasteStudioClips() {
   patch.output = null;
   patch.step = `${items.length} clip paste ho gaye — final render dobara karein`;
   try {
-    await patchStudioJob(job.id, patch);
-    await loadMediaJobs();
+    const updated = await patchStudioJob(job.id, patch);
+    if (updated?.id) {
+      const idx = mediaJobs.findIndex((item) => item.id === updated.id);
+      if (idx >= 0) mediaJobs[idx] = updated;
+      else mediaJobs.unshift(updated);
+    } else {
+      await loadMediaJobs();
+    }
     studioState.selection.clear();
     studioState.lastSelected = null;
-    applyStudioSelection();
+    renderStudioDashboard();
     toast(`${items.length} clip paste ho gaye`);
   } catch (error) {
     toast(error?.message || 'Paste fail ho gaya');
@@ -4843,11 +4875,17 @@ async function deleteStudioSelection() {
   patch.output = null;
   patch.step = 'Timeline edit hua — final render dobara karein';
   try {
-    await patchStudioJob(job.id, patch);
-    await loadMediaJobs();
+    const updated = await patchStudioJob(job.id, patch);
+    if (updated?.id) {
+      const idx = mediaJobs.findIndex((item) => item.id === updated.id);
+      if (idx >= 0) mediaJobs[idx] = updated;
+      else mediaJobs.unshift(updated);
+    } else {
+      await loadMediaJobs();
+    }
     studioState.selection.clear();
     studioState.lastSelected = null;
-    applyStudioSelection();
+    renderStudioDashboard();
     toast('Selected clips delete ho gaye');
   } catch (error) {
     toast(error?.message || 'Delete fail ho gaya');
@@ -4858,6 +4896,9 @@ function handleStudioKey(event) {
   if (!els.studio || els.studio.hidden) return;
   const tag = String(event.target?.tagName || '');
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+  if (event.target?.isContentEditable || event.target?.closest?.('.studio-panel, .studio-scene-fx-popover')) {
+    if (['Delete', 'Backspace', ' '].includes(event.key)) return;
+  }
   const mod = event.ctrlKey || event.metaKey;
   const key = String(event.key || '').toLowerCase();
   if (mod && key === 'z' && !event.shiftKey) {
@@ -7318,25 +7359,52 @@ function openStudioSceneMediaPicker(job, sceneIndex, customClip = null) {
   });
 }
 
+function studioAudioEndSeconds(job) {
+  if (!job) return 0;
+  let maxEnd = Number(job.audioDurationSeconds) || 0;
+  const tracks = Array.isArray(job.trackList) ? job.trackList : [];
+  for (const t of tracks) {
+    if (t?.type !== 'audio') continue;
+    for (const c of t.clips || []) {
+      const end = (Number(c?.start) || 0) + (Number(c?.duration) || 0);
+      if (end > maxEnd) maxEnd = end;
+    }
+  }
+  return Math.max(0, Math.round(maxEnd * 100) / 100);
+}
+
 function attachClipTrimHandlers(node, track, clip, job) {
   const leftHandle = document.createElement('div');
   leftHandle.className = 'clip-handle clip-handle-left';
-  leftHandle.title = 'Drag to trim in-point / start';
+  leftHandle.title = 'Drag to trim start';
+  leftHandle.draggable = false;
 
   const rightHandle = document.createElement('div');
   rightHandle.className = 'clip-handle clip-handle-right';
-  rightHandle.title = 'Drag to trim duration / end';
+  rightHandle.title = 'Drag to extend / match audio end';
+  rightHandle.draggable = false;
 
   node.append(leftHandle, rightHandle);
 
   const durLabel = node.querySelector('.clip-dur');
 
   const setupHandle = (handle, isLeft) => {
+    // Prevent native HTML5 clip drag from hijacking right/left edge resizing
+    handle.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      node.draggable = false;
+    });
+    handle.addEventListener('dragstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
     handle.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
       const wasDraggable = node.draggable;
       node.draggable = false;
+      try { handle.setPointerCapture?.(e.pointerId); } catch {}
       handle.classList.add('active');
       node.classList.add('trimming');
       const startX = e.clientX;
@@ -7344,13 +7412,15 @@ function attachClipTrimHandlers(node, track, clip, job) {
       const initialDuration = Number(clip.duration) || 5;
       const initialEnd = initialStart + initialDuration;
       const pps = studioState.timelinePps || studioTimelinePixelsPerSecond(studioTimelineDuration());
+      const audioEnd = track.type !== 'audio' ? studioAudioEndSeconds(job) : 0;
+      const canvas = node.closest('.multi-track-canvas');
 
       let currentStart = initialStart;
       let currentDuration = initialDuration;
 
       const onPointerMove = (moveEvt) => {
         const deltaPx = moveEvt.clientX - startX;
-        const deltaSec = deltaPx / pps;
+        const deltaSec = deltaPx / Math.max(0.5, pps);
         if (isLeft) {
           const maxStart = Math.max(0, initialEnd - 0.3);
           const newStart = Math.max(0, Math.min(maxStart, initialStart + deltaSec));
@@ -7360,17 +7430,28 @@ function attachClipTrimHandlers(node, track, clip, job) {
           node.style.left = `${Math.round(currentStart * pps)}px`;
           node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
         } else {
-          const newDur = Math.max(0.3, initialDuration + deltaSec);
+          let newDur = Math.max(0.3, initialDuration + deltaSec);
+          const targetEnd = initialStart + newDur;
+          // Magnetic snap to audio end when dragging near audio length (especially Single Image mode!)
+          if (audioEnd > 1 && Math.abs(targetEnd - audioEnd) <= 1.5 && audioEnd > initialStart + 0.3) {
+            newDur = audioEnd - initialStart;
+          }
           currentDuration = Math.round(newDur * 100) / 100;
+          const reqPx = Math.round((initialStart + currentDuration) * pps);
+          if (canvas && reqPx + 40 > (canvas.offsetWidth || 0)) {
+            canvas.style.width = `${reqPx + 80}px`;
+          }
           node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
         }
         if (durLabel) durLabel.textContent = formatStudioClock(currentDuration);
         node.title = `${clip.label} · ${formatStudioClock(currentDuration)}`;
       };
 
-      const onPointerUp = async () => {
+      const finishTrim = async () => {
         window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointerup', finishTrim);
+        window.removeEventListener('pointercancel', finishTrim);
+        try { handle.releasePointerCapture?.(e.pointerId); } catch {}
         handle.classList.remove('active');
         node.classList.remove('trimming');
         node.draggable = wasDraggable;
@@ -7390,7 +7471,8 @@ function attachClipTrimHandlers(node, track, clip, job) {
       };
 
       window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointerup', finishTrim);
+      window.addEventListener('pointercancel', finishTrim);
     });
   };
 
@@ -7652,7 +7734,11 @@ function renderStudioDashboard() {
 function renderStudioAudioTrack(job) {
   const track = els.studioAudioTrack;
   if (!track) return;
-  const srcPath = job.narrationPath || job.audioPath || job.ambientPath || '';
+  const clipAudioPath = studioTrackList(job)
+    .filter((t) => t.type === 'audio')
+    .flatMap((t) => t.clips || [])
+    .find((c) => c?.path)?.path || '';
+  const srcPath = job.narrationPath || job.audioPath || job.ambientPath || job.bgmPath || clipAudioPath || '';
   if (studioState.audio && studioState.audioPath === srcPath) return;
   if (studioState.audio) {
     studioState.audio.pause();
@@ -7841,9 +7927,9 @@ function studioTrackClips(job, track, isPrimary = true) {
       });
     }
   }
-  // User ke manually add kiye clips (extra tracks) — unhe merge karo.
+  // User ke manually add kiye clips (extra tracks / audio) — sceneIndex >= 0 sirf V1/I1/FX/T1 placeholders par check hota hai.
   for (const clip of track.clips || []) {
-    if (clip?.sceneIndex !== null && clip?.sceneIndex !== undefined && clip.sceneIndex >= 0) continue;
+    if (track.type !== 'audio' && clip?.sceneIndex !== null && clip?.sceneIndex !== undefined && Number(clip.sceneIndex) >= 0) continue;
     clips.push({ ...clip });
   }
   if (isPrimary && track.type === 'audio') {
@@ -8068,7 +8154,7 @@ function renderStudioTracks(job) {
         del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19" /></svg>';
         del.addEventListener('click', (event) => {
           event.stopPropagation();
-          studioTrackAction(job.id, 'remove-clip', { trackId: track.id, clipId: clip.id });
+          studioTrackAction(job.id, 'remove-clip', { trackId: track.id, clipId: clip.id, path: clip.path || undefined });
         });
         node.append(del);
       }
@@ -8101,6 +8187,28 @@ function renderStudioTracks(job) {
           openStudioSceneMediaPicker(job, clip.sceneIndex, { trackId: track.id, clipId: clip.id, label: clip.label });
         });
         node.append(fxBtn, regenBtn, repBtn);
+        const targetAudioEnd = studioAudioEndSeconds(job);
+        if (targetAudioEnd > clipStart + 0.5) {
+          const matchBtn = document.createElement('button');
+          matchBtn.type = 'button';
+          matchBtn.className = 'clip-match-btn';
+          matchBtn.title = `Audio length (${formatStudioClock(targetAudioEnd)}) ke barabar extend karein`;
+          matchBtn.textContent = '↔ Audio';
+          matchBtn.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            const fullDur = Math.round((targetAudioEnd - clipStart) * 100) / 100;
+            await studioTrackAction(job.id, 'update-clip', {
+              trackId: track.id,
+              clipId: clip.id,
+              sceneIndex: clip.sceneIndex,
+              path: clip.path || undefined,
+              label: clip.label || undefined,
+              start: clipStart,
+              duration: fullDur,
+            });
+          });
+          node.append(matchBtn);
+        }
       }
       attachClipTrimHandlers(node, track, clip, job);
       canvas.append(node);
@@ -8413,7 +8521,13 @@ async function studioTrackAction(jobId, action, payload = {}) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Track update fail');
-    await loadMediaJobs();
+    if (data?.job?.id) {
+      const idx = mediaJobs.findIndex((item) => item.id === data.job.id);
+      if (idx >= 0) mediaJobs[idx] = data.job;
+      else mediaJobs.unshift(data.job);
+    } else {
+      await loadMediaJobs();
+    }
     renderStudioDashboard();
     toast(action === 'add-track' ? `${STUDIO_TRACK_LABEL[payload.type] || 'Track'} add ho gayi` : 'Timeline update saved');
   } catch (error) {
@@ -8661,9 +8775,17 @@ function browserRenderAllowed(job) {
 
 function syncMediaJobs(list) {
   if (!Array.isArray(list)) return;
-  // Delete ki hui video/chat server poll se dobara na aaye.
-  const visibleList = list.filter((job) =>
-    !cancelledJobs.has(job.id) && !deletedChatIds.has(String(job.chatId || '')));
+  const prevById = new Map(mediaJobs.map((j) => [j.id, j]));
+  // Delete ki hui video/chat server poll se dobara na aaye; purana stale poll naye local edit ko override na kare.
+  const visibleList = list
+    .filter((job) => !cancelledJobs.has(job.id) && !deletedChatIds.has(String(job.chatId || '')))
+    .map((incoming) => {
+      const existing = prevById.get(incoming.id);
+      if (existing && Number(existing.updatedAt || 0) > Number(incoming.updatedAt || 0)) {
+        return existing;
+      }
+      return incoming;
+    });
   for (const chat of chats) {
     chat.messages = chat.messages.filter((message) => {
       const id = message.job?.id || message.jobId;
