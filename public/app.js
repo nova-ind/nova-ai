@@ -192,6 +192,8 @@ const els = {
   studioDraftControls: $('studioDraftControls'),
   studioDraftPlayBtn: $('studioDraftPlayBtn'),
   studioDraftLabel: $('studioDraftLabel'),
+  studioDraftRatioBtn: $('studioDraftRatioBtn'),
+  studioDraftFullBtn: $('studioDraftFullBtn'),
   studioPreviewWrap: $('studioPreviewWrap'),
   studioPreviewEmpty: $('studioPreviewEmpty'),
   studioSave: $('studioSave'),
@@ -3611,6 +3613,11 @@ function syncStudioDraftOverlay(sceneLabel = '') {
     const total = formatStudioClock(studioTimelineDuration());
     els.studioDraftLabel.textContent = `${sceneLabel || 'Live Preview'} · ${t} / ${total}`;
   }
+  if (els.studioDraftRatioBtn) {
+    const ratio = (job?.ratio || els.studioRatio?.value || '16:9') === '9:16' ? '9:16' : '16:9';
+    els.studioDraftRatioBtn.textContent = ratio;
+    els.studioPreviewWrap?.classList.toggle('is-portrait', ratio === '9:16');
+  }
 }
 
 function syncStudioPreviewFrame(currentTime) {
@@ -3786,58 +3793,197 @@ function resolveActiveStudioScene(job, currentTime) {
   return scenes[Math.min(scenes.length - 1, Math.max(0, Math.floor((currentTime / dur) * scenes.length)))] || null;
 }
 
+// Real-time Web Audio bass/kick analyser + peak envelope (Vizzy.io bounce, shake & flicker engine)
+const studioAudioAnalyserMap = new WeakMap();
+let studioAudioCtx = null;
+const studioBeatEnvelope = { avgBass: 0.18, punch: 0, lastBins: null };
+
+function ensureMediaAnalyser(mediaEl) {
+  if (!mediaEl) return null;
+  if (studioAudioAnalyserMap.has(mediaEl)) {
+    const cached = studioAudioAnalyserMap.get(mediaEl);
+    if (studioAudioCtx?.state === 'suspended') studioAudioCtx.resume().catch(() => {});
+    return cached;
+  }
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!studioAudioCtx) studioAudioCtx = new AudioCtx();
+    if (studioAudioCtx.state === 'suspended') studioAudioCtx.resume().catch(() => {});
+    const src = studioAudioCtx.createMediaElementSource(mediaEl);
+    const analyser = studioAudioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.42;
+    src.connect(analyser);
+    analyser.connect(studioAudioCtx.destination);
+    const entry = { analyser, bins: new Uint8Array(analyser.frequencyBinCount) };
+    studioAudioAnalyserMap.set(mediaEl, entry);
+    return entry;
+  } catch {
+    studioAudioAnalyserMap.set(mediaEl, null);
+    return null;
+  }
+}
+
+function sampleStudioBeatPunch(currentTime, job) {
+  // 1. Live Web Audio sub-bass spectrum (20-180Hz bins 0..6) when audio/video element is playing
+  const activeMedia = (studioState.audio && !studioState.audio.paused)
+    ? studioState.audio
+    : (els.studioPreview && !els.studioPreview.paused ? els.studioPreview : null);
+  let livePunch = -1;
+  if (activeMedia) {
+    const node = ensureMediaAnalyser(activeMedia);
+    if (node) {
+      node.analyser.getByteFrequencyData(node.bins);
+      studioBeatEnvelope.lastBins = node.bins;
+      let bassSum = 0;
+      for (let i = 0; i < 7; i += 1) bassSum += node.bins[i] || 0;
+      const bass = bassSum / (7 * 255);
+      if (bass > 0.015) {
+        studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.92 + bass * 0.08;
+        const rel = Math.max(0, (bass - studioBeatEnvelope.avgBass * 0.85) / Math.max(0.12, 1 - studioBeatEnvelope.avgBass));
+        const snapped = Math.min(1, Math.pow(rel * 2.1 + bass * 0.55, 1.35));
+        studioBeatEnvelope.punch = Math.max(snapped, studioBeatEnvelope.punch * 0.82);
+        livePunch = studioBeatEnvelope.punch;
+      }
+    }
+  }
+  if (livePunch >= 0) return livePunch;
+
+  // 2. Precomputed actual song kick onset peaks (exponential decay like Vizzy.io spring)
+  const peaks = Array.isArray(job?.analysis?.peaks) ? job.analysis.peaks : null;
+  if (peaks && peaks.length) {
+    let lo = 0;
+    let hi = peaks.length - 1;
+    let nearestPast = -99;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (peaks[mid] <= currentTime) {
+        nearestPast = peaks[mid];
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (nearestPast >= 0) {
+      const dt = Math.max(0, currentTime - nearestPast);
+      if (dt < 0.55) return Math.exp(-dt * 11.0);
+    }
+  }
+
+  // 3. BPM sawtooth exponential kick punch fallback
+  const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
+  const beatSec = 60 / bpm;
+  const phase = (Math.max(0, currentTime) % beatSec) / beatSec;
+  return Math.exp(-phase * 6.5);
+}
+
 function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, options = {}) {
   const catalog = studioState.catalog || studioFallbackCatalog();
   const job = currentStudioJob();
   const scene = activeScene || resolveActiveStudioScene(job, currentTime);
   const hasFinalMode = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
   const onlyUnbaked = options?.onlyUnbaked !== undefined ? Boolean(options.onlyUnbaked) : hasFinalMode;
+  const fxTrackInactive = Boolean(job && typeof studioTrackList === 'function' && studioTrackList(job).some((t) => t.type === 'fx' && t.muted));
   const renderedFx = new Set(Array.isArray(job?.fx) ? job.fx.map((x) => String(x).toLowerCase()) : []);
-  const fxIds = new Set(
-    onlyUnbaked
+  const fxIds = new Set();
+  if (!fxTrackInactive) {
+    const sourceGlobal = onlyUnbaked
       ? [...studioState.fx].map((x) => String(x).toLowerCase()).filter((x) => !renderedFx.has(x))
-      : (studioState.fx.size ? [...studioState.fx] : [...renderedFx]),
-  );
-  if (!onlyUnbaked && Array.isArray(scene?.fx)) {
-    for (const sfx of scene.fx) {
-      if (sfx) fxIds.add(String(sfx).toLowerCase());
+      : (studioState.fx.size ? [...studioState.fx] : [...renderedFx]);
+    for (const gid of sourceGlobal) {
+      if (gid) fxIds.add(String(gid).toLowerCase());
+    }
+    if (!onlyUnbaked && Array.isArray(scene?.fx)) {
+      for (const sfx of scene.fx) {
+        if (sfx) fxIds.add(String(sfx).toLowerCase());
+      }
     }
   }
   const fxList = Array.isArray(catalog.fxCatalog) ? catalog.fxCatalog : [];
 
-  // 1. Live CSS filter grades + beat-kick bounce/shake on video/image preview element
+  // 1. Live CSS filter grades + Vizzy.io bass-reactive bounce, shake & flicker
   const cssParts = [];
   for (const id of fxIds) {
     const cfg = fxList.find((item) => item.id === id);
     if (cfg?.css) cssParts.push(cfg.css);
   }
-  const cssFilter = cssParts.slice(0, 4).join(' ');
-  const motionId = String(scene?.motionFx || [...(studioState.motionFx || [])][0] || (Array.isArray(job?.motionFx) ? job.motionFx[0] : '') || '');
-  const bounceOn = (studioState.visualizers?.has?.('bounce')) || (Array.isArray(job?.visualizers) && job.visualizers.includes('bounce'));
-  const hasBeatMotion = bounceOn || /^beat_/i.test(motionId);
-  const hasKickShake = /drill|kick_shake|thump_hard|drop|jitter|tandav/i.test(motionId);
+  const visSet = studioState.visualizers?.size
+    ? studioState.visualizers
+    : new Set(Array.isArray(job?.visualizers) ? job.visualizers : []);
+  const motionId = scene?.motionDisabled
+    ? ''
+    : String(scene?.motionFx || [...(studioState.motionFx || [])][0] || (Array.isArray(job?.motionFx) ? job.motionFx[0] : '') || '');
+  const bounceOn = visSet.has('bounce') || /^beat_/i.test(motionId);
+  const flickerOn = visSet.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse');
+  const chromaOn = visSet.has('chroma') || visSet.has('glitch');
+  const shakeOn = fxIds.has('shake') || /drill|kick_shake|thump_hard|drop|jitter|tandav/i.test(motionId) || bounceOn;
+
   let beatTransform = '';
-  if (!onlyUnbaked && studioState.playing && (hasBeatMotion || hasKickShake)) {
-    const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
-    const phase = Math.abs(Math.sin(Math.PI * currentTime * (bpm / 60)));
-    const scale = 1.0 + (hasKickShake && phase > 0.72 ? 0.085 : phase * 0.038);
-    if (hasKickShake && phase > 0.72) {
-      const tick = currentTime * 42;
-      const dx = (Math.sin(tick * 1.9) * 5).toFixed(1);
-      const dy = (Math.cos(tick * 2.3) * 4).toFixed(1);
-      const rot = (Math.sin(tick * 2.7) * 0.9).toFixed(2);
-      beatTransform = `scale(${scale.toFixed(3)}) translate(${dx}px, ${dy}px) rotate(${rot}deg)`;
-    } else {
-      beatTransform = `scale(${scale.toFixed(3)})`;
+  let beatGlow = '';
+  if (studioState.playing && (bounceOn || flickerOn || chromaOn || shakeOn)) {
+    const punch = sampleStudioBeatPunch(currentTime, job);
+    if (bounceOn) {
+      const scale = 1.0 + punch * 0.135;
+      if (shakeOn && punch > 0.24) {
+        const tick = performance.now() * 0.055;
+        const dx = (Math.sin(tick * 1.9) * (3 + punch * 8)).toFixed(1);
+        const dy = (Math.cos(tick * 2.4) * (2.5 + punch * 6)).toFixed(1);
+        const rot = (Math.sin(tick * 3.1) * (punch * 1.45)).toFixed(2);
+        beatTransform = `scale(${scale.toFixed(3)}) translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+      } else {
+        beatTransform = `scale(${scale.toFixed(3)})`;
+      }
+    }
+    if (flickerOn && punch > 0.14) {
+      cssParts.push(`brightness(${(1 + punch * 0.34).toFixed(2)}) contrast(${(1 + punch * 0.18).toFixed(2)})`);
+      beatGlow = `inset 0 0 ${Math.round(14 + punch * 48)}px rgba(240, 198, 116, ${(punch * 0.45).toFixed(2)})`;
+    }
+    if (chromaOn && punch > 0.32) {
+      cssParts.push(`saturate(${(1 + punch * 0.65).toFixed(2)}) hue-rotate(${Math.round(punch * 18)}deg)`);
     }
   }
+  const cssFilter = cssParts.slice(0, 6).join(' ');
   if (els.studioPreviewImg) {
     els.studioPreviewImg.style.filter = cssFilter;
     els.studioPreviewImg.style.transform = beatTransform;
   }
-  if (els.studioPreview && (!onlyUnbaked || cssFilter)) {
+  if (els.studioPreview) {
     els.studioPreview.style.filter = cssFilter;
-    if (!onlyUnbaked) els.studioPreview.style.transform = beatTransform;
+    els.studioPreview.style.transform = beatTransform;
+  }
+  if (els.studioPreviewWrap) {
+    els.studioPreviewWrap.style.boxShadow = beatGlow;
+  }
+
+  // 1b. Reactive Vizzy.io Spectrum / EQ Bars at bottom of preview when eqbars / wavelength is active
+  if (els.studioFxOverlayLayer) {
+    const showBars = studioState.playing && (visSet.has('eqbars') || visSet.has('wavelength'));
+    let barWrap = els.studioFxOverlayLayer.querySelector('.studio-vizzy-bars');
+    if (showBars) {
+      if (!barWrap) {
+        barWrap = document.createElement('div');
+        barWrap.className = 'studio-vizzy-bars';
+        for (let i = 0; i < 28; i += 1) {
+          const bar = document.createElement('span');
+          bar.className = 'studio-vizzy-bar';
+          barWrap.append(bar);
+        }
+        els.studioFxOverlayLayer.append(barWrap);
+      }
+      const bins = studioBeatEnvelope.lastBins;
+      const punchNow = sampleStudioBeatPunch(currentTime, job);
+      const bars = barWrap.children;
+      const tNow = performance.now() * 0.009;
+      for (let i = 0; i < bars.length; i += 1) {
+        const binVal = bins && bins.length ? (bins[Math.min(bins.length - 1, i * 2)] || 0) / 255 : 0;
+        const synthVal = (0.25 + 0.75 * punchNow) * (0.45 + 0.55 * Math.abs(Math.sin(tNow + i * 0.42)));
+        const hPct = Math.max(8, Math.min(100, Math.round((binVal > 0.02 ? binVal : synthVal) * 100)));
+        bars[i].style.height = `${hPct}%`;
+      }
+    } else if (barWrap) {
+      barWrap.remove();
+    }
   }
 
   // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (seamless 200% GPU flow)
@@ -3846,7 +3992,7 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
     const key = spriteItems.map((i) => i.id).join(',');
     if (els.studioFxOverlayLayer.dataset.key !== key) {
       els.studioFxOverlayLayer.dataset.key = key;
-      els.studioFxOverlayLayer.replaceChildren();
+      els.studioFxOverlayLayer.querySelectorAll('.studio-fx-sprite-tile').forEach((node) => node.remove());
       for (const item of spriteItems) {
         const tile = document.createElement('div');
         tile.className = 'studio-fx-sprite-tile';
@@ -4540,6 +4686,26 @@ function setupStudioTimeline() {
     event.stopPropagation();
     toggleStudioPlayback();
   });
+  els.studioDraftRatioBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const cur = (currentStudioJob()?.ratio || els.studioRatio?.value || '16:9') === '9:16' ? '9:16' : '16:9';
+    const next = cur === '16:9' ? '9:16' : '16:9';
+    if (els.studioRatio) els.studioRatio.value = next;
+    if (els.studioDraftRatioBtn) els.studioDraftRatioBtn.textContent = next;
+    els.studioPreviewWrap?.classList.toggle('is-portrait', next === '9:16');
+    const job = currentStudioJob();
+    if (job) {
+      job.ratio = next;
+      patchStudioJob(job.id, { ratio: next }).catch(() => {});
+    }
+  });
+  els.studioDraftFullBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const wrap = els.studioPreviewWrap || els.studioPreview;
+    if (!wrap) return;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else wrap.requestFullscreen?.().catch(() => {});
+  });
   els.studioPreviewImg?.addEventListener('click', toggleStudioPlayback);
   els.studioTimelineHome?.addEventListener('click', () => studioSeekTo(0));
   els.studioPrevFrame?.addEventListener('click', () => studioSeekTo(studioPlayheadTime() - 1 / 30));
@@ -4750,7 +4916,8 @@ function studioFallbackCatalog() {
       { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin'], visualizers: ['bounce', 'sparkle'] },
       { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize'], visualizers: ['flicker', 'glitch'] },
       { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic'], transitions: ['radial', 'hblur'], visualizers: ['chroma', 'orbit'] },
-      { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: ['eqbars', 'wavelength'] },
+      { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
+      { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
     ],
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
     regionFeels: [
@@ -4872,6 +5039,7 @@ function studioChips(container, values, selectedSet, group) {
         if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${selectedSet.size} active`;
         syncActiveJobEffectsPatch({ audioFx: [...selectedSet] });
       } else if (group === 'visualizers') {
+        syncStudioLiveEffectsPreview(studioPlayheadTime());
         syncActiveJobEffectsPatch({ visualizers: [...selectedSet] });
       }
     });
@@ -7087,7 +7255,7 @@ function renderStudioDashboard() {
   // Preview video — current project ka output, warna draft preview mode me timeline frame.
   const previewJob = job.outputUrl ? job : null;
   const previewUrl = previewJob?.outputUrl || '';
-  if (previewUrl && (els.studioPreview.dataset.src !== previewUrl || els.studioPreview.dataset.mode !== 'final')) {
+  if (previewUrl && els.studioPreview.dataset.src !== previewUrl) {
     els.studioPreview.src = previewUrl;
     els.studioPreview.dataset.src = previewUrl;
     els.studioPreview.dataset.job = previewJob.id;
@@ -7254,40 +7422,46 @@ function studioTrackClips(job, track, isPrimary = true) {
       });
     });
   } else if (isPrimary && track.type === 'fx') {
-    const fx = Array.isArray(job?.fx) ? job.fx : [];
-    if (fx.length) {
-      scenes.forEach((scene, sceneIndex) => {
-        const beat = job.visualBeats?.[sceneIndex];
-        const start = Number.isFinite(Number(beat?.start)) ? Number(beat.start) : perScene * sceneIndex;
-        const end = Number(beat?.end);
-        clips.push({
-          id: `fx_${sceneIndex}`,
-          kind: 'fx',
-          label: fx.join(' + '),
-          path: null,
-          start,
-          duration: end > start ? end - start : perScene,
-          sceneIndex,
-        });
+    const globalFx = Array.isArray(job?.fx) ? job.fx : [];
+    scenes.forEach((scene, sceneIndex) => {
+      const sceneFx = Array.isArray(scene?.fx) ? scene.fx : [];
+      const merged = [...new Set([...sceneFx, ...globalFx])];
+      const disabledCount = Array.isArray(scene?.fxDisabled) ? scene.fxDisabled.length : 0;
+      if (!merged.length && !disabledCount) return;
+      const beat = job.visualBeats?.[sceneIndex];
+      const start = Number.isFinite(Number(beat?.start)) ? Number(beat.start) : perScene * sceneIndex;
+      const end = Number(beat?.end);
+      clips.push({
+        id: `fx_${sceneIndex}`,
+        kind: 'fx',
+        label: merged.length ? merged.join(' + ') : `(${disabledCount} OFF)`,
+        path: null,
+        start,
+        duration: end > start ? end - start : perScene,
+        sceneIndex,
       });
-    }
+    });
   } else if (isPrimary && track.type === 'transition') {
     const transitions = Array.isArray(job?.transitions) ? job.transitions : [];
-    if (transitions.length) {
+    if (transitions.length || scenes.some((s) => s?.transition || s?.transitionDisabled)) {
       scenes.forEach((scene, sceneIndex) => {
         if (sceneIndex >= scenes.length - 1) return;
+        const nextScene = scenes[sceneIndex + 1] || {};
         const beat = job.visualBeats?.[sceneIndex];
         const start = Number.isFinite(Number(beat?.start)) ? Number(beat.start) : perScene * sceneIndex;
         const end = Number(beat?.end);
         const clipDuration = end > start ? end - start : perScene;
+        const tLabel = nextScene.transitionDisabled
+          ? 'Cut (OFF)'
+          : (nextScene.transition || transitions[sceneIndex % Math.max(1, transitions.length)] || 'fade');
         clips.push({
           id: `t_${sceneIndex}`,
           kind: 'transition',
-          label: transitions[sceneIndex % transitions.length],
+          label: tLabel,
           path: null,
           start: start + clipDuration,
           duration: Math.min(0.8, Math.max(0.2, clipDuration / 5)),
-          sceneIndex,
+          sceneIndex: sceneIndex + 1,
         });
       });
     }
@@ -7383,6 +7557,25 @@ function renderStudioTracks(job) {
       studioTrackAction(job.id, 'update-track', { trackId: track.id, locked: !track.locked });
     });
     rowTop.append(title, typeTag, muteBtn, lockBtn);
+    if (track.type === 'fx' || track.type === 'transition') {
+      const activeToggle = document.createElement('button');
+      activeToggle.type = 'button';
+      activeToggle.className = `mini-track-toggle ${track.muted ? 'off' : 'on'}`;
+      activeToggle.textContent = track.muted ? 'OFF' : 'ON';
+      activeToggle.title = track.muted
+        ? `${STUDIO_TRACK_LABEL[track.type]} track inactive hai — 1-click me ON karein`
+        : `${STUDIO_TRACK_LABEL[track.type]} track active hai — 1-click me OFF karein`;
+      activeToggle.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const nextMuted = !track.muted;
+        const idx = Array.isArray(job.trackList) ? job.trackList.findIndex((t) => t.id === track.id) : -1;
+        if (idx >= 0) job.trackList[idx].muted = nextMuted;
+        else job.trackList = studioTrackList(job).map((t) => (t.id === track.id ? { ...t, muted: nextMuted } : t));
+        syncStudioLiveEffectsPreview(studioPlayheadTime());
+        studioTrackAction(job.id, 'update-track', { trackId: track.id, muted: nextMuted });
+      });
+      rowTop.append(activeToggle);
+    }
     const clips = studioTrackClips(job, track, isPrimary);
     const count = document.createElement('small');
     count.textContent = `${clips.length} clips`;
@@ -7423,12 +7616,14 @@ function renderStudioTracks(job) {
       pendingClips.push({ node, clipStart, clipDuration });
       // Clip par click = select + Image Generator me prompt dikhao + playhead us clip ke start par.
       node.addEventListener('click', (event) => {
-        if (event.target.closest('.clip-del') || event.target.closest('.clip-replace-btn') || event.target.closest('.clip-regen-btn') || event.target.closest('.clip-handle')) return;
+        if (event.target.closest('.clip-del') || event.target.closest('.clip-replace-btn') || event.target.closest('.clip-regen-btn') || event.target.closest('.clip-fx-btn') || event.target.closest('.clip-handle')) return;
         if (node.dataset.index !== undefined) {
           selectStudioClip(track.type, Number(node.dataset.index), event);
         }
         if ((clip.kind === 'image' || clip.kind === 'video') && !(event.ctrlKey || event.metaKey || event.shiftKey)) {
           selectStudioClipForPromptEdit(job, track, clip);
+        } else if ((clip.kind === 'fx' || clip.kind === 'transition') && Number.isInteger(clip.sceneIndex)) {
+          openStudioSceneEffectsPopover(job, clip.sceneIndex, node);
         }
         if (!(event.ctrlKey || event.metaKey || event.shiftKey)) {
           studioSeekTo(clipStart);
@@ -7503,6 +7698,15 @@ function renderStudioTracks(job) {
         node.append(del);
       }
       if (clip.kind === 'image' || clip.kind === 'video') {
+        const fxBtn = document.createElement('button');
+        fxBtn.type = 'button';
+        fxBtn.className = 'clip-fx-btn';
+        fxBtn.title = 'Is scene ke FX, Motion & Transition dekhein (ON/OFF/Add/Delete)';
+        fxBtn.textContent = '✨ FX';
+        fxBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openStudioSceneEffectsPopover(job, clip.sceneIndex, fxBtn);
+        });
         const regenBtn = document.createElement('button');
         regenBtn.type = 'button';
         regenBtn.className = 'clip-regen-btn';
@@ -7521,7 +7725,7 @@ function renderStudioTracks(job) {
           event.stopPropagation();
           openStudioSceneMediaPicker(job, clip.sceneIndex, { trackId: track.id, clipId: clip.id, label: clip.label });
         });
-        node.append(regenBtn, repBtn);
+        node.append(fxBtn, regenBtn, repBtn);
       }
       attachClipTrimHandlers(node, track, clip, job);
       canvas.append(node);
@@ -7595,6 +7799,229 @@ function renderStudioTracks(job) {
   const maxScroll = firstLane ? Math.max(0, firstLane.scrollWidth - firstLane.clientWidth) : 0;
   studioState.timelineScroll = Math.min(preservedScroll, maxScroll);
   syncStudioTimelineScroll();
+}
+
+function closeStudioSceneEffectsPopover() {
+  document.getElementById('studioSceneFxPopover')?.remove();
+  if (window.__novaSceneFxOutside) {
+    document.removeEventListener('mousedown', window.__novaSceneFxOutside, true);
+    window.__novaSceneFxOutside = null;
+  }
+}
+
+function openStudioSceneEffectsPopover(job, sceneIndex, anchorEl) {
+  closeStudioSceneEffectsPopover();
+  if (!job || !Array.isArray(job.scenes) || !job.scenes[sceneIndex]) return;
+
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const fxCatalog = Array.isArray(catalog.fxCatalog) ? catalog.fxCatalog : [];
+  const motionCatalog = Array.isArray(catalog.motions) ? catalog.motions : [];
+  const transitionCatalog = Array.isArray(catalog.transitions) ? catalog.transitions : [];
+
+  const pop = document.createElement('div');
+  pop.id = 'studioSceneFxPopover';
+  pop.className = 'studio-scene-fx-popover';
+  const rect = anchorEl?.getBoundingClientRect ? anchorEl.getBoundingClientRect() : { left: 260, top: 380 };
+  const left = Math.max(12, Math.min(window.innerWidth - 336, rect.left));
+  const preferTop = rect.top > 360 ? rect.top - 320 : Math.min(window.innerHeight - 360, (rect.bottom || rect.top) + 8);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.max(12, Math.round(preferTop))}px`;
+
+  const saveAndRefresh = () => {
+    renderStudioTracks(job);
+    syncStudioLiveEffectsPreview(studioPlayheadTime());
+    renderContents();
+    patchStudioJob(job.id, { scenes: job.scenes }).catch(() => {});
+  };
+
+  const renderContents = () => {
+    const scene = job.scenes[sceneIndex];
+    if (!scene) return;
+    if (!Array.isArray(scene.fx)) scene.fx = [];
+    if (!Array.isArray(scene.fxDisabled)) scene.fxDisabled = [];
+
+    pop.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'studio-scene-fx-head';
+    const title = document.createElement('span');
+    title.textContent = `Scene ${sceneIndex + 1} · FX, Motion & Transition`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'studio-scene-fx-close';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', closeStudioSceneEffectsPopover);
+    head.append(title, closeBtn);
+    pop.append(head);
+
+    // 1. Per-scene FX list (ON/OFF toggle + Delete)
+    const fxField = document.createElement('div');
+    fxField.className = 'studio-scene-fx-list';
+    const entries = [
+      ...scene.fx.map((id) => ({ id, active: true })),
+      ...scene.fxDisabled.filter((id) => !scene.fx.includes(id)).map((id) => ({ id, active: false })),
+    ];
+    if (!entries.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'color:#7c818c;font-size:10.5px;padding:3px 2px;';
+      empty.textContent = 'Is scene par abhi koi custom FX nahi hai — neeche se add karein.';
+      fxField.append(empty);
+    } else {
+      for (const item of entries) {
+        const cfg = fxCatalog.find((c) => c.id === item.id);
+        const row = document.createElement('div');
+        row.className = `studio-scene-fx-row${item.active ? '' : ' off'}`;
+        row.dataset.fxId = item.id;
+        const name = document.createElement('span');
+        name.className = 'studio-scene-fx-name';
+        name.textContent = cfg?.label || item.id;
+
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `studio-scene-fx-pill${item.active ? '' : ' off'}`;
+        pill.textContent = item.active ? 'ON' : 'OFF';
+        pill.addEventListener('click', () => {
+          if (item.active) {
+            scene.fx = scene.fx.filter((x) => x !== item.id);
+            if (!scene.fxDisabled.includes(item.id)) scene.fxDisabled.push(item.id);
+          } else {
+            scene.fxDisabled = scene.fxDisabled.filter((x) => x !== item.id);
+            if (!scene.fx.includes(item.id)) scene.fx.push(item.id);
+          }
+          saveAndRefresh();
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'studio-scene-fx-del';
+        delBtn.title = 'Delete FX';
+        delBtn.textContent = '🗑';
+        delBtn.addEventListener('click', () => {
+          scene.fx = scene.fx.filter((x) => x !== item.id);
+          scene.fxDisabled = scene.fxDisabled.filter((x) => x !== item.id);
+          saveAndRefresh();
+        });
+
+        row.append(name, pill, delBtn);
+        fxField.append(row);
+      }
+    }
+    pop.append(fxField);
+
+    // 2. + Add FX picker
+    const addRow = document.createElement('div');
+    addRow.className = 'studio-scene-fx-add';
+    const fxSel = document.createElement('select');
+    const grouped = new Map();
+    for (const f of fxCatalog) {
+      const cat = f.cat || 'Effects';
+      if (!grouped.has(cat)) grouped.set(cat, []);
+      grouped.get(cat).push(f);
+    }
+    for (const [cat, items] of grouped) {
+      const grp = document.createElement('optgroup');
+      grp.label = cat;
+      for (const f of items) {
+        const opt = document.createElement('option');
+        opt.value = f.id;
+        opt.textContent = f.label || f.id;
+        grp.append(opt);
+      }
+      fxSel.append(grp);
+    }
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.textContent = '+ Add FX';
+    addBtn.addEventListener('click', () => {
+      const val = fxSel.value;
+      if (!val) return;
+      scene.fxDisabled = scene.fxDisabled.filter((x) => x !== val);
+      if (!scene.fx.includes(val)) scene.fx.push(val);
+      saveAndRefresh();
+    });
+    addRow.append(fxSel, addBtn);
+    pop.append(addRow);
+
+    // 3. Motion FX control (ON/OFF + select)
+    const motBox = document.createElement('div');
+    motBox.className = 'studio-scene-fx-field';
+    const motHead = document.createElement('div');
+    motHead.className = 'studio-scene-fx-field-head';
+    const motTitle = document.createElement('span');
+    motTitle.textContent = 'Scene Motion FX';
+    const motToggle = document.createElement('button');
+    motToggle.type = 'button';
+    motToggle.className = `studio-scene-fx-pill${scene.motionDisabled ? ' off' : ''}`;
+    motToggle.textContent = scene.motionDisabled ? 'OFF' : 'ON';
+    motToggle.addEventListener('click', () => {
+      scene.motionDisabled = !scene.motionDisabled;
+      saveAndRefresh();
+    });
+    motHead.append(motTitle, motToggle);
+    const motSel = document.createElement('select');
+    const autoMot = document.createElement('option');
+    autoMot.value = '';
+    autoMot.textContent = 'Auto / Project Default';
+    motSel.append(autoMot);
+    for (const m of motionCatalog) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label || m.id;
+      motSel.append(opt);
+    }
+    motSel.value = scene.motionFx || '';
+    motSel.addEventListener('change', () => {
+      scene.motionFx = motSel.value || undefined;
+      scene.motionDisabled = false;
+      saveAndRefresh();
+    });
+    motBox.append(motHead, motSel);
+    pop.append(motBox);
+
+    // 4. Transition control (ON/OFF + select)
+    const trBox = document.createElement('div');
+    trBox.className = 'studio-scene-fx-field';
+    const trHead = document.createElement('div');
+    trHead.className = 'studio-scene-fx-field-head';
+    const trTitle = document.createElement('span');
+    trTitle.textContent = 'Scene Transition';
+    const trToggle = document.createElement('button');
+    trToggle.type = 'button';
+    trToggle.className = `studio-scene-fx-pill${scene.transitionDisabled ? ' off' : ''}`;
+    trToggle.textContent = scene.transitionDisabled ? 'OFF' : 'ON';
+    trToggle.addEventListener('click', () => {
+      scene.transitionDisabled = !scene.transitionDisabled;
+      saveAndRefresh();
+    });
+    trHead.append(trTitle, trToggle);
+    const trSel = document.createElement('select');
+    const autoTr = document.createElement('option');
+    autoTr.value = '';
+    autoTr.textContent = 'Auto (Project Default)';
+    trSel.append(autoTr);
+    for (const trName of transitionCatalog) {
+      const opt = document.createElement('option');
+      opt.value = trName;
+      opt.textContent = trName;
+      trSel.append(opt);
+    }
+    trSel.value = scene.transition || '';
+    trSel.addEventListener('change', () => {
+      scene.transition = trSel.value || undefined;
+      scene.transitionDisabled = false;
+      saveAndRefresh();
+    });
+    trBox.append(trHead, trSel);
+    pop.append(trBox);
+  };
+
+  renderContents();
+  document.body.append(pop);
+  window.__novaSceneFxOutside = (ev) => {
+    if (!pop.contains(ev.target) && !ev.target.closest?.('.clip-fx-btn')) {
+      closeStudioSceneEffectsPopover();
+    }
+  };
+  document.addEventListener('mousedown', window.__novaSceneFxOutside, true);
 }
 
 async function studioTrackAction(jobId, action, payload = {}) {

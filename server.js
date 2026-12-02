@@ -2540,7 +2540,7 @@ function ensureStudioTrackList(job) {
   for (const item of defaults) {
     if (has(item.type)) continue;
     tracks.push({
-      id: `tr_${item.type}_${tracks.length + 1}`,
+      id: `tr_${item.type}_1`,
       type: item.type,
       label: item.label,
       muted: false,
@@ -13141,7 +13141,8 @@ const VIDEO_STUDIO_PRESETS = [
   { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize', 'wipeleft'], visualizers: ['flicker', 'glitch'] },
   { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic', 'glow'], transitions: ['radial', 'hblur', 'fadewhite'], visualizers: ['chroma', 'orbit'] },
   { id: 'emotional', label: 'Emotional story', fx: ['cinematic', 'softblur'], transitions: ['fadeslow', 'dissolve', 'fadeblack'], visualizers: ['pulse'] },
-  { id: 'music', label: 'Music video', fx: ['neon', 'glow', 'chromatic'], transitions: ['wiperight', 'zoomin', 'hlwind'], visualizers: ['eqbars', 'wavelength'] },
+  { id: 'music', label: 'Music video', fx: ['neon', 'glow', 'chromatic'], transitions: ['wiperight', 'zoomin', 'hlwind'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
+  { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon', 'sharpen'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
 ];
 
 const VIDEO_STUDIO_EXPORT_SIZES = {
@@ -13364,6 +13365,7 @@ async function analyzeSongAudio(inputPath) {
       duration: finalDuration,
       bpm,
       onsetCount: peaks.length,
+      peaks: peaks.slice(0, 400).map((p) => Number(p.toFixed(3))),
       zones,
       suggestedSceneCount: Math.min(60, Math.max(8, Math.round((finalDuration || 60) / 10))),
       title: meta?.title || '',
@@ -14095,7 +14097,7 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   return { filters, current, count: sequence + (extended.seq || 0) };
 }
 
-function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
+function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720) {
   const filters = [];
   const ids = new Set(Array.isArray(job.visualizers) ? job.visualizers : []);
   if (!ids.size) return { filters, current: startLabel };
@@ -14103,21 +14105,26 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
   let sequence = 0;
   const beat = studioBeatSeconds(bpm);
   const wave = `2*PI*t/${beat.toFixed(3)}`;
+  const kickPulse = `exp(-6.5*mod(t,${beat.toFixed(3)})/${beat.toFixed(3)})`;
   const apply = (chain) => {
     const label = `s${sceneIndex}v${sequence += 1}`;
     filters.push(`[${current}]${chain}[${label}]`);
     current = label;
   };
-  // drawbox ke x/y/w/h expressions me input size = iw/ih. w/h khud box ke options hain,
-  // unhe yahin use karne se FFmpeg "Error reinitializing filters" deta tha.
+  // Vizzy.io style image bounce, kick shake & flicker synced to exponential beat decay
   if (ids.has('bounce')) {
-    apply(`drawbox=x='iw/2-46+46*sin(${wave})':y='ih-26':w=92:h=5:color=cyan@0.5:t=fill`);
+    apply(
+      `crop=w='iw*0.93':h='ih*0.93'`
+      + `:x='(iw-ow)/2+12*sin(t*28)*gt(${kickPulse},0.36)'`
+      + `:y='(ih-oh)/2+9*cos(t*31)*gt(${kickPulse},0.36)',scale=${width}:${height}:flags=bilinear,setsar=1`,
+    );
   }
   if (ids.has('flicker')) {
-    apply(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.11:t=fill:enable='gt(sin(${wave}),0.72)'`);
+    apply(`eq=brightness='0.13*${kickPulse}':contrast='1+0.12*${kickPulse}':eval=frame`);
+    apply(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.09:t=fill:enable='gt(${kickPulse},0.55)'`);
   }
   if (ids.has('pulse')) {
-    apply(`drawbox=x='iw*0.025':y='ih*0.045':w='iw*0.95':h='ih*0.91':color='0x7cf7ff@0.38':t=7:enable='gt(sin(${wave}),0.12)'`);
+    apply(`drawbox=x='iw*0.025':y='ih*0.045':w='iw*0.95':h='ih*0.91':color='0x7cf7ff@0.38':t=7:enable='gt(${kickPulse},0.28)'`);
   }
   if (ids.has('eqbars')) {
     for (let bar = 0; bar < 6; bar += 1) {
@@ -14129,8 +14136,8 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
     apply(`drawbox=x='iw/2+(iw*0.31)*cos(${wave})':y='ih/2+(ih*0.27)*sin(${wave})':w=16:h=16:color='0xffd166@0.6':t=fill`);
   }
   if (ids.has('glitch')) {
-    apply(`drawbox=x=0:y='ih*0.2':w=iw:h=8:color=cyan@0.38:t=fill:enable='gt(sin(${wave}),0.8)'`);
-    apply(`drawbox=x=0:y='ih*0.51':w=iw:h=5:color=magenta@0.34:t=fill:enable='gt(sin(${wave}+1.2),0.82)'`);
+    apply(`drawbox=x=0:y='ih*0.2':w=iw:h=8:color=cyan@0.38:t=fill:enable='gt(${kickPulse},0.58)'`);
+    apply(`drawbox=x=0:y='ih*0.51':w=iw:h=5:color=magenta@0.34:t=fill:enable='gt(${kickPulse},0.65)'`);
   }
   if (ids.has('sparkle')) {
     for (let dot = 0; dot < 4; dot += 1) {
@@ -14139,11 +14146,11 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm) {
     }
   }
   if (ids.has('glowpulse')) {
-    apply(`drawbox=x='iw*0.018':y='ih*0.03':w='iw*0.964':h='ih*0.94':color='0x9ef01a@0.28':t=10:enable='gt(sin(${wave}),0.35)'`);
+    apply(`drawbox=x='iw*0.018':y='ih*0.03':w='iw*0.964':h='ih*0.94':color='0x9ef01a@0.28':t=10:enable='gt(${kickPulse},0.35)'`);
   }
   if (ids.has('chroma')) {
     apply('chromashift=cbh=5:crh=-5');
-    apply(`drawbox=x=0:y=0:w=iw:h=ih:color='0x4361ee@0.08':t=fill:enable='gt(sin(${wave}),0.65)'`);
+    apply(`drawbox=x=0:y=0:w=iw:h=ih:color='0x4361ee@0.09':t=fill:enable='gt(${kickPulse},0.55)'`);
   }
   if (ids.has('wavelength')) {
     for (let line = 0; line < 3; line += 1) {
@@ -14301,11 +14308,18 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
   }
 
+  // Check FX / Transition track active states from multi-track timeline
+  const fxTrackInactive = timelineTracks.some((t) => t?.type === 'fx' && t.muted);
+  const trTrackInactive = timelineTracks.some((t) => t?.type === 'transition' && t.muted);
+
   // Precompute exact visual scene start/end timestamps matching plain concat vs xfade transitions
   const resolvedTransitions = [];
   for (let i = 1; i < count; i += 1) {
-    const rawName = transitionNames[(i - 1) % transitionNames.length];
-    resolvedTransitions.push(resolveXfadeTransition(rawName, transition));
+    const sc = scenes[i] || {};
+    const cutOnly = trTrackInactive || Boolean(sc.transitionDisabled) || String(sc.transition || '').toLowerCase() === 'none';
+    const rawName = cutOnly ? 'fade' : (sc.transition || transitionNames[(i - 1) % transitionNames.length]);
+    const res = resolveXfadeTransition(rawName, cutOnly ? 0.04 : transition);
+    resolvedTransitions.push({ ...res, cutOnly });
   }
   const sceneWindows = [];
   if (plain) {
@@ -14319,7 +14333,9 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     sceneWindows.push({ start: 0, end: durations[0] });
     for (let i = 1; i < count; i += 1) {
       const resolved = resolvedTransitions[i - 1];
-      const xDur = Math.min(resolved.duration, Math.max(0.2, durations[i] * 0.45), Math.max(0.2, acc * 0.45));
+      const xDur = resolved.cutOnly
+        ? 0.04
+        : Math.min(resolved.duration, Math.max(0.2, durations[i] * 0.45), Math.max(0.2, acc * 0.45));
       const offset = Math.max(0, acc - xDur);
       sceneWindows.push({ start: offset, end: offset + durations[i] });
       acc = offset + durations[i];
@@ -14328,7 +14344,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
 
   // Particle / Weather / Sunray / Moon / Glass PNG sprite overlays (global job.fx + per-scene enable windows, max 8 unique inputs)
   const spriteOverlays = [];
-  if ((job.studio || job.type === 'song' || scenes.some((s) => Array.isArray(s.fx) && s.fx.length)) && !simple && !plain) {
+  if (!fxTrackInactive && (job.studio || job.type === 'song' || scenes.some((s) => Array.isArray(s.fx) && s.fx.length)) && !simple && !plain) {
     const globalFxSet = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
     const spriteSpecMap = new Map();
     const registerSprite = (item, always, win) => {
@@ -14371,9 +14387,11 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   for (let index = 0; index < count; index += 1) {
     const inputDuration = index < count - 1 ? durations[index] + transition : durations[index];
     const frames = Math.max(2, Math.round(inputDuration * fps));
-    const motionId = hasCustomMotion
-      ? motionList[index % motionList.length]
-      : (scenes[index].motionFx || motionList[index % motionList.length]);
+    const motionId = scenes[index].motionDisabled
+      ? 'zoom_in_slow'
+      : (hasCustomMotion
+        ? motionList[index % motionList.length]
+        : (scenes[index].motionFx || motionList[index % motionList.length]));
     const { z, x, y } = buildMotionZoompanExpr(motionId, index, frames, bounceFrames, bounceOn);
     const label = `s${index}base`;
     const baseChain = `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
@@ -14409,9 +14427,10 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   } else {
     for (let index = 1; index < count; index += 1) {
       const label = `x${index}`;
-      const rawName = transitionNames[(index - 1) % transitionNames.length];
-      const resolved = resolveXfadeTransition(rawName, transition);
-      const xDur = Math.min(resolved.duration, Math.max(0.2, durations[index] * 0.45), Math.max(0.2, accumulated * 0.45));
+      const resolved = resolvedTransitions[index - 1];
+      const xDur = resolved.cutOnly
+        ? 0.04
+        : Math.min(resolved.duration, Math.max(0.2, durations[index] * 0.45), Math.max(0.2, accumulated * 0.45));
       const offset = Math.max(0, accumulated - xDur);
       filters.push(
         `[${current}][${scenes[index].renderLabel}]xfade=transition=${resolved.xfade}:duration=${xDur.toFixed(3)}`
@@ -14423,10 +14442,12 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   }
   // Apply FX & Beat Visualizers ONCE on the joined stream (saves ~90% RAM and 5x render time vs per-scene)!
   if (job.studio && !simple && !plain) {
-    const fx = studioFxFilters(job, 999, current, width, height, fps);
-    filters.push(...fx.filters);
-    current = fx.current;
-    const visual = studioVisualizerFilters(job, 999, current, bpm);
+    if (!fxTrackInactive) {
+      const fx = studioFxFilters(job, 999, current, width, height, fps);
+      filters.push(...fx.filters);
+      current = fx.current;
+    }
+    const visual = studioVisualizerFilters(job, 999, current, bpm, width, height);
     filters.push(...visual.filters);
     current = visual.current;
   }
@@ -14638,6 +14659,7 @@ async function renderWithFfmpegFallback(job, directory, options = {}) {
       && /filter|reinitial|invalid argument|failed to configure|error binding|unknown|option|conversion failed/i.test(text);
   };
   try {
+    job.fallbackUsed = Boolean(options.simple || options.plain);
     return await assembleVideoWithFfmpeg(job, directory, options);
   } catch (err) {
     if (options.simple || !isFilterFailure(err)) throw err;
@@ -15621,7 +15643,9 @@ const server = http.createServer(async (req, res) => {
             }
           }
         } else if (action === 'update-track') {
-          const track = tracks.find((item) => item.id === String(payload.trackId || ''));
+          const reqTrackId = String(payload.trackId || '');
+          const track = tracks.find((item) => item.id === reqTrackId)
+            || tracks.find((item) => reqTrackId.startsWith(`tr_${item.type}_`));
           if (!track) return sendJson(res, 404, { error: 'Track not found.' });
           if (payload.label !== undefined) track.label = String(payload.label).slice(0, 60);
           if (payload.muted !== undefined) track.muted = Boolean(payload.muted);
