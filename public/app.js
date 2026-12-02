@@ -3991,54 +3991,153 @@ async function toggleStudioPlayback() {
   syncStudioPlayButton();
 }
 
+function triggerStudioFileDownload(outputUrl, fallbackName = 'nova-export.mp4') {
+  if (!outputUrl) return;
+  const sep = outputUrl.includes('?') ? '&' : '?';
+  const dlUrl = `${outputUrl}${sep}download=1`;
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = fallbackName;
+  a.style.display = 'none';
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+function resetStudioExportButton() {
+  if (els.studioExportBtn) {
+    els.studioExportBtn.disabled = false;
+    els.studioExportBtn.textContent = '⬇ Export';
+  }
+}
+
 async function exportStudioMedia() {
   const job = mediaJobs.find((item) => item.id === studioState.jobId) || mediaJobs.find((item) => item.studio);
   if (!job) {
-    toast('Pehle Studio me video banayein');
+    toast('Pehle Studio me video ya scenes banayein');
     return;
   }
+  const { mainAudio, extraBgm } = studioAudioSelection();
   const payload = {
     jobId: job.id,
     format: els.studioExportFormat?.value || 'video',
     resolution: els.studioExportResolution?.value || '720p',
     quality: els.studioExportQuality?.value || 'standard',
+    audioPath: mainAudio?.path || undefined,
+    bgmPath: extraBgm?.path || undefined,
+    fx: [...studioState.fx],
+    transitions: [...studioState.transitions],
+    visualizers: [...studioState.visualizers],
+    audioFx: [...studioState.audioFx],
+    motionFx: [...studioState.motionFx],
+    textOverlays: [...studioState.textOverlays],
   };
+  const label = `${payload.format.toUpperCase()} · ${payload.resolution} · ${payload.quality}`;
+  if (els.studioExportBtn) {
+    els.studioExportBtn.disabled = true;
+    els.studioExportBtn.textContent = '⏳ Exporting…';
+  }
   try {
     const response = await fetch('/api/video-studio/export', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: apiHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Export shuru nahi hua');
-    const label = `${payload.format.toUpperCase()} · ${payload.resolution} · ${payload.quality}`;
+    if (data.instant && data.outputUrl) {
+      if (els.studioExportState) els.studioExportState.textContent = `${label} · ready`;
+      triggerStudioFileDownload(data.outputUrl, `${job.id}-${payload.resolution}.mp4`);
+      toast(`✓ ${label} download shuru ho gaya!`);
+      resetStudioExportButton();
+      return;
+    }
+    if (data.pendingRender && data.studioJobId) {
+      if (els.studioExportState) els.studioExportState.textContent = `Rendering before export…`;
+      toast(`Video pehle render ho raha hai — render hote hi ${label} download hoga`);
+      watchStudioPendingRenderForExport(data.studioJobId, payload, label);
+      return;
+    }
     if (els.studioExportState) els.studioExportState.textContent = `${label} · queued`;
     toast(`${label} export shuru — FFmpeg background me chal raha hai`);
-    watchStudioExport(data.job?.id, data.outputUrl, label);
+    watchStudioExport(data.job?.id, data.outputUrl, label, payload.format);
   } catch (error) {
+    resetStudioExportButton();
+    if (els.studioExportState) els.studioExportState.textContent = 'Export error';
     toast(error?.message || 'Export fail ho gaya');
   }
 }
 
-function watchStudioExport(jobId, outputUrl, label) {
-  if (!jobId) return;
+function watchStudioPendingRenderForExport(studioJobId, exportPayload, label) {
+  const timer = setInterval(async () => {
+    try {
+      const response = await fetch(`/api/media-jobs/${encodeURIComponent(studioJobId)}`);
+      if (!response.ok) return;
+      const job = await response.json();
+      const pct = Math.round(Number(job.progress) || 0);
+      if (els.studioExportBtn) els.studioExportBtn.textContent = `⏳ Render ${pct}%`;
+      if (els.studioExportState) els.studioExportState.textContent = `Render ${pct}%…`;
+      if (job.status === 'done' && job.outputUrl) {
+        clearInterval(timer);
+        if (exportPayload.resolution === '720p' && exportPayload.quality === 'standard') {
+          if (els.studioExportState) els.studioExportState.textContent = `${label} · ready`;
+          triggerStudioFileDownload(job.outputUrl, `${studioJobId}.mp4`);
+          toast(`✓ ${label} render + download ready!`);
+          resetStudioExportButton();
+        } else {
+          const res = await fetch('/api/video-studio/export', {
+            method: 'POST',
+            headers: apiHeaders(),
+            body: JSON.stringify(exportPayload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            resetStudioExportButton();
+            toast(data.error || 'Export fail ho gaya');
+            return;
+          }
+          watchStudioExport(data.job?.id, data.outputUrl, label, exportPayload.format);
+        }
+      } else if (job.status === 'error' || job.status === 'cancelled') {
+        clearInterval(timer);
+        resetStudioExportButton();
+        toast(job.error || 'Video render fail ho gaya');
+      }
+    } catch {
+      clearInterval(timer);
+      resetStudioExportButton();
+    }
+  }, 1400);
+}
+
+function watchStudioExport(jobId, outputUrl, label, format = 'video') {
+  if (!jobId) {
+    resetStudioExportButton();
+    return;
+  }
   const timer = setInterval(async () => {
     try {
       const response = await fetch(`/api/ffmpeg/jobs/${encodeURIComponent(jobId)}`);
       if (!response.ok) return;
       const job = await response.json();
+      const pct = Math.round(Number(job.progress) || 0);
+      if (els.studioExportBtn) els.studioExportBtn.textContent = `⏳ ${pct}%`;
       if (els.studioExportState) {
-        els.studioExportState.textContent = `${label} · ${job.status || 'working'} ${Math.round(Number(job.progress) || 0)}%`;
+        els.studioExportState.textContent = `${label} · ${job.status || 'working'} ${pct}%`;
       }
       if (job.status === 'done' || job.status === 'error') {
         clearInterval(timer);
-        if (job.status === 'done' && outputUrl) window.open(outputUrl, '_blank');
-        toast(job.status === 'done' ? `${label} export ready` : (job.error || `${label} export fail`));
+        resetStudioExportButton();
+        if (job.status === 'done' && outputUrl) {
+          triggerStudioFileDownload(outputUrl, `nova-export.${format === 'mp3' ? 'mp3' : 'mp4'}`);
+        }
+        toast(job.status === 'done' ? `✓ ${label} download ready!` : (job.error || `${label} export fail`));
       }
     } catch {
       clearInterval(timer);
+      resetStudioExportButton();
     }
-  }, 1500);
+  }, 1400);
 }
 
 const STUDIO_CLIPBOARD_KEY = 'nova.studio.clipboard.v1';
@@ -6351,15 +6450,17 @@ function studioPayload() {
 }
 
 async function renderStudioVideo() {
-  // Pehle se bani images + audio track hain to wahi render karo — naya job nahi.
+  // Pehle se bani images + audio track hain to wahi render karo — jab tak user new prompt/audio na de.
   const existing = mediaJobs.find((item) => item.id === studioState.jobId);
-  const reuse = existing && existing.status !== 'done'
+  const { mainAudio, extraBgm } = studioAudioSelection();
+  const sameAudio = !mainAudio?.path || !existing?.audioPath
+    || existing.audioPath === mainAudio.path
+    || String(existing.audioPath).endsWith(String(mainAudio.path));
+  const reuse = existing && sameAudio
     && (existing.scenes || []).some((scene) => scene.image || scene.video)
     ? existing
     : null;
-  const { mainAudio, extraBgm } = studioAudioSelection();
-  // Reuse me bhi nayi imported audio/BGM server tak bhejo — warna purana
-  // track hi render hota aur nayi file timeline me dikhti hi nahi.
+  // Reuse me bhi nayi imported audio/BGM aur updated FX/3D Text server tak bhejo.
   const payload = reuse
     ? {
       jobId: reuse.id,

@@ -429,7 +429,9 @@ async function sendFileBytes(req, res, target, type, options = {}) {
     'content-length': partial ? range.end - range.start + 1 : data.length,
     'accept-ranges': 'bytes',
     'cache-control': options.cacheControl || 'no-store',
-    'content-disposition': 'inline',
+    'content-disposition': options.download
+      ? `attachment; filename="${path.basename(target).replace(/["\r\n]/g, '_')}"`
+      : 'inline',
   };
   if (partial) headers['content-range'] = `bytes ${range.start}-${range.end}/${range.total}`;
   res.writeHead(partial ? 206 : 200, headers);
@@ -12864,11 +12866,40 @@ async function createFfmpegJob(payload = {}) {
   return sanitizeFfmpegJob(job);
 }
 
+const ffmpegFilterFlagCache = new Map();
+async function ffmpegFilterScriptFlag(bin) {
+  if (ffmpegFilterFlagCache.has(bin)) return ffmpegFilterFlagCache.get(bin);
+  let flag = '-/filter_complex';
+  try {
+    const res = spawnSync(bin, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+    const first = String(res.stdout || '').split('\n')[0] || '';
+    const m = /ffmpeg version (?:n)?(\d+)/i.exec(first);
+    if (m && Number(m[1]) > 0 && Number(m[1]) < 7) flag = '-filter_complex_script';
+  } catch { /* default to modern FFmpeg -/filter_complex */ }
+  ffmpegFilterFlagCache.set(bin, flag);
+  return flag;
+}
+
 async function runFfmpegCommand(bin, args, duration, onProgress, jobId) {
+  let runArgs = args[0] === '-y'
+    ? ['-y', '-progress', 'pipe:1', '-nostats', ...args.slice(1)]
+    : ['-y', '-progress', 'pipe:1', '-nostats', ...args];
+  let tempFilterScript = null;
+  const fcIndex = runArgs.indexOf('-filter_complex');
+  if (fcIndex >= 0 && runArgs[fcIndex + 1]) {
+    try {
+      const fxCache = path.join(WORKSPACE, '.fx-cache');
+      await mkdir(fxCache, { recursive: true });
+      tempFilterScript = path.join(fxCache, `fg_${jobId || 'ff'}_${Date.now().toString(36)}_${randomBytes(2).toString('hex')}.txt`);
+      await writeFile(tempFilterScript, String(runArgs[fcIndex + 1]), 'utf8');
+      runArgs = [...runArgs];
+      runArgs[fcIndex] = await ffmpegFilterScriptFlag(bin);
+      runArgs[fcIndex + 1] = tempFilterScript;
+    } catch {
+      tempFilterScript = null;
+    }
+  }
   return new Promise((resolve, reject) => {
-    const runArgs = args[0] === '-y'
-      ? ['-y', '-progress', 'pipe:1', '-nostats', ...args.slice(1)]
-      : ['-y', '-progress', 'pipe:1', '-nostats', ...args];
     const child = spawn(bin, runArgs, { cwd: WORKSPACE, windowsHide: true });
     if (jobId) ffmpegChildren.set(jobId, child);
     let stderr = '';
@@ -12876,6 +12907,7 @@ async function runFfmpegCommand(bin, args, duration, onProgress, jobId) {
     let lastUpdate = 0;
     const finish = () => {
       if (jobId) ffmpegChildren.delete(jobId);
+      if (tempFilterScript) rm(tempFilterScript, { force: true }).catch(() => {});
     };
     child.stdout?.on('data', (chunk) => {
       const text = chunk.toString();
@@ -13929,7 +13961,7 @@ function studioBeatSeconds(bpm) {
   return Math.max(0.25, 60 / (Number(bpm) > 0 ? Number(bpm) : 120));
 }
 
-function studioFxFilters(job, sceneIndex, startLabel) {
+function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720, fps = 24) {
   const filters = [];
   let current = startLabel;
   let sequence = 0;
@@ -13976,10 +14008,10 @@ function studioFxFilters(job, sceneIndex, startLabel) {
     current = out;
   }
   if (fx.has('shake')) {
-    apply(`crop=w='iw*0.94':h='ih*0.94':x='(iw-ow)/2+10*sin(2*PI*t/0.7)':y='(ih-oh)/2+8*cos(2*PI*t/0.55)'`);
+    apply(`crop=w='iw*0.94':h='ih*0.94':x='(iw-ow)/2+10*sin(2*PI*t/0.7)':y='(ih-oh)/2+8*cos(2*PI*t/0.55)',scale=${width}:${height}:flags=bilinear,setsar=1`);
   }
   if (fx.has('slowmo')) apply('tblend=all_mode=average');
-  if (fx.has('fastcut')) apply('select=not(mod(n\\,2)),setpts=N/FRAME_RATE/TB');
+  if (fx.has('fastcut')) apply(`select=not(mod(n\\,2)),fps=${fps},setpts=PTS-STARTPTS`);
   const extended = buildExtendedFxFilters(job, sceneIndex, current);
   filters.push(...extended.filters);
   current = extended.current;
@@ -14233,7 +14265,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
     let tail = label;
     if (job.studio && !simple && !plain) {
-      const fx = studioFxFilters(job, index, tail);
+      const fx = studioFxFilters(job, index, tail, width, height, fps);
       filters.push(...fx.filters);
       tail = fx.current;
       const visual = studioVisualizerFilters(job, index, tail, bpm);
@@ -15659,6 +15691,14 @@ const server = http.createServer(async (req, res) => {
           const existing = mediaJobs.find((item) => item.id === String(payload.jobId));
           const ready = (existing?.scenes || []).filter((scene) => scene.image || scene.video);
           if (existing && ready.length) {
+            if (mediaRunning.has(existing.id) && existing.scenes?.length && ready.length < existing.scenes.length) {
+              throw new Error(`Abhi ${ready.length}/${existing.scenes.length} scenes ban rahi hain — poori hone dein ya Stop/Resume karein.`);
+            }
+            if (mediaRunning.has(existing.id)) {
+              cancelledJobs.add(existing.id);
+              await new Promise((r) => setTimeout(r, 250));
+              cancelledJobs.delete(existing.id);
+            }
             // Naya imported audio/video reuse ke time bhi apply ho — purana
             // track na chhode, warna nayi file timeline me dikhti hi nahi.
             await applyStudioTimelinePayload(existing, payload);
@@ -15701,12 +15741,32 @@ const server = http.createServer(async (req, res) => {
         const source = format === 'mp3'
           ? (job.output || job.narrationPath || job.audioPath || job.ambientPath)
           : job.output;
-        if (!source) throw new Error(format === 'mp3'
-          ? 'MP3 ke liye voice/audio track abhi ready nahi hua.'
-          : 'Video export ke liye pehle final render karein.');
+        if (!source) {
+          const readyScenes = (job.scenes || []).filter((scene) => scene.image || scene.video);
+          if (format === 'video' && readyScenes.length) {
+            if (job.status !== 'rendering') {
+              await applyStudioTimelinePayload(job, payload);
+              await renderExistingStudioJob(job);
+            }
+            return sendJson(res, 202, {
+              ok: true,
+              pendingRender: true,
+              studioJobId: job.id,
+              format,
+              resolution,
+              quality,
+            });
+          }
+          throw new Error(format === 'mp3'
+            ? 'MP3 ke liye voice/audio track abhi ready nahi hua.'
+            : 'Video export ke liye pehle scenes ya images banayein.');
+        }
         const sourceAbs = resolveJobAudioPath(source);
         if (!sourceAbs) throw new Error('Source file allowed folder ke bahar hai.');
         await stat(sourceAbs);
+        if (format === 'video' && resolution === '720p' && quality === 'standard' && job.status === 'done' && job.outputUrl) {
+          return sendJson(res, 200, { ok: true, instant: true, outputUrl: job.outputUrl });
+        }
         const [baseWidth, baseHeight] = size;
         const vertical = job.ratio === '9:16';
         const width = vertical ? baseHeight : baseWidth;
@@ -16228,7 +16288,8 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         const type = MIME[path.extname(target).toLowerCase()] || 'application/octet-stream';
-        return await sendFileBytes(req, res, target, type);
+        const download = url.searchParams.get('download') === '1';
+        return await sendFileBytes(req, res, target, type, { download });
       } catch {
         return sendJson(res, 404, { error: 'File not found.' });
       }
