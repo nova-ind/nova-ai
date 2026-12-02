@@ -3621,6 +3621,7 @@ function syncStudioPreviewFrame(currentTime) {
     if (els.studioPreview) els.studioPreview.style.display = 'block';
     if (els.studioPreviewEmpty) els.studioPreviewEmpty.hidden = true;
     if (els.studioDraftControls) els.studioDraftControls.hidden = true;
+    syncStudioLiveEffectsPreview(Number(els.studioPreview?.currentTime) || currentTime || 0, null, { onlyUnbaked: true });
     return;
   }
 
@@ -3785,12 +3786,19 @@ function resolveActiveStudioScene(job, currentTime) {
   return scenes[Math.min(scenes.length - 1, Math.max(0, Math.floor((currentTime / dur) * scenes.length)))] || null;
 }
 
-function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null) {
+function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, options = {}) {
   const catalog = studioState.catalog || studioFallbackCatalog();
   const job = currentStudioJob();
   const scene = activeScene || resolveActiveStudioScene(job, currentTime);
-  const fxIds = new Set(studioState.fx.size ? [...studioState.fx] : (Array.isArray(job?.fx) ? job.fx : []));
-  if (Array.isArray(scene?.fx)) {
+  const hasFinalMode = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
+  const onlyUnbaked = options?.onlyUnbaked !== undefined ? Boolean(options.onlyUnbaked) : hasFinalMode;
+  const renderedFx = new Set(Array.isArray(job?.fx) ? job.fx.map((x) => String(x).toLowerCase()) : []);
+  const fxIds = new Set(
+    onlyUnbaked
+      ? [...studioState.fx].map((x) => String(x).toLowerCase()).filter((x) => !renderedFx.has(x))
+      : (studioState.fx.size ? [...studioState.fx] : [...renderedFx]),
+  );
+  if (!onlyUnbaked && Array.isArray(scene?.fx)) {
     for (const sfx of scene.fx) {
       if (sfx) fxIds.add(String(sfx).toLowerCase());
     }
@@ -3809,7 +3817,7 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null) {
   const hasBeatMotion = bounceOn || /^beat_/i.test(motionId);
   const hasKickShake = /drill|kick_shake|thump_hard|drop|jitter|tandav/i.test(motionId);
   let beatTransform = '';
-  if (studioState.playing && (hasBeatMotion || hasKickShake)) {
+  if (!onlyUnbaked && studioState.playing && (hasBeatMotion || hasKickShake)) {
     const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
     const phase = Math.abs(Math.sin(Math.PI * currentTime * (bpm / 60)));
     const scale = 1.0 + (hasKickShake && phase > 0.72 ? 0.085 : phase * 0.038);
@@ -3827,12 +3835,12 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null) {
     els.studioPreviewImg.style.filter = cssFilter;
     els.studioPreviewImg.style.transform = beatTransform;
   }
-  if (els.studioPreview && els.studioPreview.dataset?.mode !== 'final') {
+  if (els.studioPreview && (!onlyUnbaked || cssFilter)) {
     els.studioPreview.style.filter = cssFilter;
-    els.studioPreview.style.transform = beatTransform;
+    if (!onlyUnbaked) els.studioPreview.style.transform = beatTransform;
   }
 
-  // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (merged global + per-scene)
+  // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (seamless 200% GPU flow)
   if (els.studioFxOverlayLayer) {
     const spriteItems = fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 5);
     const key = spriteItems.map((i) => i.id).join(',');
@@ -3844,12 +3852,28 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null) {
         tile.className = 'studio-fx-sprite-tile';
         tile.dataset.fx = item.id;
         tile.style.backgroundImage = `url(/api/video-studio/fx-sprite?id=${encodeURIComponent(item.id)})`;
-        tile.style.opacity = String(Math.max(0.25, Math.min(0.95, Number(item.alpha) || 0.78)));
+        tile.style.opacity = String(Math.max(0.28, Math.min(0.95, Number(item.alpha) || 0.78)));
         const vx = Number(item.speed?.[0]) || 0;
         const vy = Number(item.speed?.[1]) || 0;
-        if (vy < -5) tile.style.animationName = 'studioSpriteRise';
-        else if (Math.abs(vy) < 4 && Math.abs(vx) < 2) tile.style.animation = 'none';
-        else if (Math.abs(vy) < 4) tile.style.animationDuration = '22s';
+        const mag = Math.hypot(vx, vy);
+        if (mag < 2) {
+          tile.style.animation = 'none';
+          tile.style.width = '100%';
+          tile.style.height = '100%';
+          tile.style.backgroundSize = '100% 100%';
+        } else {
+          // Seamless [-50%, 0%] coordinate span keeps 200%x200% tiled layer covering viewport continuously
+          const x0 = vx > 2 ? '-50%' : '0%';
+          const x1 = vx < -2 ? '-50%' : '0%';
+          const y0 = vy > 2 ? '-50%' : '0%';
+          const y1 = vy < -2 ? '-50%' : '0%';
+          const durSec = Math.max(1.6, Math.min(18, 220 / mag));
+          tile.style.setProperty('--fx-x0', x0);
+          tile.style.setProperty('--fx-x1', x1);
+          tile.style.setProperty('--fx-y0', y0);
+          tile.style.setProperty('--fx-y1', y1);
+          tile.style.animation = `studioSpriteFlow ${durSec.toFixed(2)}s linear infinite`;
+        }
         els.studioFxOverlayLayer.append(tile);
       }
     }
@@ -4827,6 +4851,7 @@ function studioChips(container, values, selectedSet, group) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `studio-chip${selectedSet.has(id) ? ' on' : ''}`;
+    chip.dataset.id = id;
     chip.textContent = label;
     chip.title = `${group}: ${label}`;
     chip.addEventListener('click', () => {

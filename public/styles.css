@@ -2372,7 +2372,7 @@ video:-webkit-full-screen {
 .studio-preview { position: relative; flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1px solid #23262b; border-radius: 16px; background: #050607; box-shadow: 0 24px 60px rgba(0,0,0,.45); }
 .studio-preview video { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .studio-preview-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; display: none; z-index: 2; cursor: pointer; }
-.studio-draft-controls { position: absolute; left: 50%; bottom: 12px; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 5px 11px 5px 7px; border: 1px solid rgba(255,255,255,.16); border-radius: 99px; background: rgba(10,12,15,.84); color: #f2f3f5; font-size: 10.5px; font-variant-numeric: tabular-nums; transform: translateX(-50%); backdrop-filter: blur(10px); }
+.studio-draft-controls { position: absolute; left: 50%; bottom: 12px; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 5px 11px 5px 7px; border: 1px solid rgba(255,255,255,.16); border-radius: 99px; background: rgba(10,12,15,.84); color: #f2f3f5; font-size: 10.5px; font-variant-numeric: tabular-nums; transform: translateX(-50%); backdrop-filter: blur(10px); }
 .studio-draft-controls[hidden] { display: none !important; }
 .studio-draft-play { width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 50%; background: #f0c674; color: #0a0a0b; cursor: pointer; transition: transform .15s ease; }
 .studio-draft-play:hover { transform: scale(1.08); }
@@ -2668,16 +2668,13 @@ video:-webkit-full-screen {
 .studio-text-style-btn:hover { border-color: #f0c674; }
 .studio-text-style-btn.on { border-color: #f0c674; background: #211a0f; box-shadow: 0 0 0 1px #f0c674 inset; }
 
-/* Live FX Sprite + 3D Text Preview Layers */
-.studio-fx-overlay-layer, .studio-text-overlay-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 3; }
-.studio-fx-sprite-tile { position: absolute; inset: 0; background-size: 100% 100%; background-repeat: repeat; mix-blend-mode: screen; pointer-events: none; will-change: background-position; animation: studioSpriteDrift 9s linear infinite; }
-@keyframes studioSpriteDrift {
-  0% { background-position: 0% 0%; }
-  100% { background-position: 0% 100%; }
-}
-@keyframes studioSpriteRise {
-  0% { background-position: 0% 100%; }
-  100% { background-position: 0% 0%; }
+/* Live FX Sprite + 3D Text Preview Layers (200% 2x2 seamless tile + GPU translate3d so rain/stardust/bubbles flow smoothly) */
+.studio-fx-overlay-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 4; }
+.studio-text-overlay-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 5; }
+.studio-fx-sprite-tile { position: absolute; left: 0; top: 0; width: 200%; height: 200%; background-size: 50% 50%; background-repeat: repeat; mix-blend-mode: screen; pointer-events: none; will-change: transform; animation: studioSpriteFlow 6s linear infinite; }
+@keyframes studioSpriteFlow {
+  0% { transform: translate3d(var(--fx-x0, 0%), var(--fx-y0, -50%), 0); }
+  100% { transform: translate3d(var(--fx-x1, 0%), var(--fx-y1, 0%), 0); }
 }
 .studio-live-3d-text { position: absolute; left: 50%; transform: translateX(-50%); max-width: 88%; text-align: center; font-weight: 800; line-height: 1.15; letter-spacing: .02em; padding: 4px 12px; border-radius: 7px; white-space: pre-wrap; pointer-events: none; }
 @media (max-width: 1180px) {
