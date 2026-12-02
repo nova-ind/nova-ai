@@ -12541,7 +12541,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'You are an AGENT. Complete the user\'s request end-to-end instead of only explaining how. Use tools whenever the task needs fresh information, files, code execution, or generated images, and keep using them until the task is actually done.',
     'CODE RULE: For any request to create/fix an app, website, code file, script or project, ALWAYS call write_file (and create_folder when needed). Write real complete files into the allowed folder. If the folder is empty, scaffold the whole project. Never only describe or paste code in chat without saving it.',
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
-    'VIDEO RULE: If the user asks for any video — story, cartoon, cinematic, meme/funny, or a video from an MP3 song — call create_media_job, never just describe it. Convert the requested length into durationSeconds (6 minutes = 360, 5 minutes = 300, 3 minutes = 180) and repeat the same length at the top of the prompt. Never leave durationSeconds unset for a timed request. Infer style (cinematic/cartoon/meme/anime/realistic), fx and transitions. Use ratio 9:16 for reels/stories/short-form and 16:9 for normal video. If the user attached an MP3, pass its workspace audioPath. If the user named main characters, include a CHARACTER LOCK line in the prompt with their exact unchanging appearance. Default video provider is ltx (free open-source); Pollinations is disabled.',
+    'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (6 min = 360, 5 min = 300, 3 min = 180), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
     'VIDEO STUDIO RULE: For any request that says "video studio", "pro editor", "CapCut-like", "edit this uploaded video/image/MP3", or asks for stacked FX/transitions/visualizers, call create_video_studio_project instead of plain create_media_job. One command must handle the whole job: first analyze_media for every uploaded path, then create_video_studio_project with exact durationSeconds, category, sourceAssets, audioPath/bgmPath, fx, transitions, 10-type beat visualizers and narration. Never ask the user to choose each effect. The job autosaves every scene; if it already has completed scenes, resuming must continue from the next unfinished scene, never restart from scene 1.',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
@@ -12682,6 +12682,13 @@ async function handleAgent(req, res, key) {
           ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),
         });
 
+        const lastUserMessage = [...messages].reverse().find((item) => item.role === 'user');
+        const lastUserText = plainText(lastUserMessage?.content || '');
+        const explicitVideoIntent = (
+          /\b(video|reel|reels|shorts|clip|animation|movie|studio|timeline|render)\b/i.test(lastUserText)
+          && /\b(ban|bana|bnao|banao|bna|bno|create|make|generate|render|edit|editing)\b/i.test(lastUserText)
+          && !/\b(mat\s+banao|nahi\s+banana|don't|likh|likho|lyrics|kaise|kya\s+hai)\b/i.test(lastUserText)
+        );
         const results = [];
         for (const call of calls) {
           sse(res, { type: 'tool', name: call.name, label: TOOL_LABELS[call.name] || `Using ${call.name}…`, args: call.args });
@@ -12689,7 +12696,11 @@ async function handleAgent(req, res, key) {
           const toolArgs = needsChatId && !call.args.chatId && payload.chatId
             ? { ...call.args, chatId: payload.chatId }
             : call.args;
-          const result = await runTool(call.name, toolArgs, root);
+          const isVideoTool = ['generate_video', 'create_media_job', 'create_video_studio_project'].includes(call.name);
+          const allowsVideoTool = !isVideoTool || explicitVideoIntent || Boolean(call.args?.audioPath);
+          const result = allowsVideoTool
+            ? await runTool(call.name, toolArgs, root)
+            : 'Blocked: user asked a normal chat/writing/coding prompt rather than explicitly commanding video rendering. Answer in direct Markdown text instead.';
           results.push(`${call.name}: ${result}`);
           for (const fileMatch of result.matchAll(/FILE:(.+)$/gm)) {
             const fullPath = fileMatch[1].trim();

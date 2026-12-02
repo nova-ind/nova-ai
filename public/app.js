@@ -521,13 +521,20 @@ const DEFAULT_SETTINGS = {
   autoMode: true,
   soundEnabled: true,
   codingFolder: '',
-  modes: { agent: true, think: false, search: false, imagine: false, video: false, fun: false },
+  // Unified Antigravity chat: Coding toggle default OFF; code tabhi likhe jab user Coding ON kare.
+  modes: { agent: false, think: false, search: false, imagine: false, video: false, fun: false },
 };
 
 let chats = readJson(CHATS_KEY, []).filter((chat) => !deletedChatIds.has(String(chat?.id)));
 const storedSettings = readJson(SETTINGS_KEY, {});
 let settings = { ...DEFAULT_SETTINGS, ...storedSettings };
 settings.modes = { ...DEFAULT_SETTINGS.modes, ...(storedSettings.modes || {}) };
+if (!localStorage.getItem('nova.unifiedChat.v1')) {
+  settings.modes.agent = false;
+  settings.modes.imagine = false;
+  settings.modes.video = false;
+  localStorage.setItem('nova.unifiedChat.v1', '1');
+}
 // Purana "6 scenes" wala saved option ab 3/5 min videos ke liye auto ho jata hai.
 const legacySceneCount = Number(settings.videoSceneCount) || 0;
 if (legacySceneCount > 0 && legacySceneCount < 20) settings.videoSceneCount = 'auto';
@@ -1807,13 +1814,11 @@ function renderModes() {
   for (const button of els.modes.querySelectorAll('.mode')) {
     button.classList.toggle('on', Boolean(settings.modes[button.dataset.mode]));
   }
-  els.input.placeholder = settings.modes.video
-    ? 'Describe the video — story, cartoon, meme, cinematic, ratio 9:16 ya 16:9'
-    : settings.modes.imagine
-      ? 'Describe the image you want to create'
-      : settings.modes.search
-        ? 'Ask anything — web search on'
-        : 'Ask anything';
+  els.input.placeholder = settings.modes.agent
+    ? 'Coding ON — code, project file, bug fix ya app task likhein'
+    : settings.modes.search
+      ? 'Ask anything — web search on'
+      : 'Ask anything — chat, image banao, ai video banao, ya song/story video bnao';
 }
 
 function renderAttachments() {
@@ -2335,10 +2340,9 @@ async function sendSimpleGreeting(chat, text) {
 }
 
 async function handleUserTurn(chat, text, audio) {
-  // User ne khud Imagine/Video button dabaya ho to text detection us mode ko override
-  // nahi karega (master prompt me "command/script/prompt" likha ho to bhi image hi bane).
-  const explicitImageMode = Boolean(settings.modes.imagine);
-  const explicitVideoMode = Boolean(settings.modes.video);
+  // Ek hi Antigravity-style chat box: text intent se automatically chat, image, AI video ya song/story video route hota hai.
+  // Workspace coding/files sirf tab chalega jab "Coding" option select (ON) ho.
+  const codingEnabled = Boolean(settings.modes.agent);
 
   // Studio layout voice commands — local me apply hote hain, API call nahi.
   if (await handleStudioVoiceCommand(chat, text)) return;
@@ -2351,37 +2355,28 @@ async function handleUserTurn(chat, text, audio) {
     return;
   }
 
-  // User prompt/idea/caption maang raha hai to media mode ignore karo — video mat banao.
-  const asksForText = /\b(prompt|prompts|idea|ideas|caption|captions|script|likh|likho)\b/i.test(text || '');
+  const hasAudio = Boolean(audio);
   const wantsImage = wantsImageRequest(text);
-  const wantsVideo = wantsVideoRequest(text);
+  const wantsAiClip = wantsAiVideoClipRequest(text);
+  const wantsVideoEdit = wantsVideoRequest(text, hasAudio);
   const wantsCoding = wantsCodingRequest(text) || wantsAgentOpsRequest(text);
-  const wantsAgent = !explicitImageMode && !explicitVideoMode
-    && wantsCoding && !wantsVideo && !wantsImage;
-  if (asksForText && !explicitImageMode && !explicitVideoMode
-      && (settings.modes.video || settings.modes.imagine)) {
-    settings.modes.video = false;
-    settings.modes.imagine = false;
-    saveSettings();
-    renderModes();
-  }
 
-  // Imagine button ON hai to master prompt/chat text kis bhi tarah ho, image hi banega.
-  if (explicitImageMode) {
-    await generateImage(chat, text || 'A creative interpretation of the attached image');
+  // Image prompt ("photo banao", "image banao") — directly generate image in the same chat.
+  if (wantsImage && !wantsAiClip && !wantsVideoEdit) {
+    await generateImage(chat, text);
     return;
   }
 
-  // "Is song ki video bno" / "story video banao" — seedha pehle images, phir FFmpeg assembly.
-  if (wantsVideo) {
+  // "ai video banao" -> seedha AI video generate kare (story/song video editing start NA kare).
+  if (wantsAiClip && !wantsVideoEdit) {
+    await generateVideo(chat, text);
+    return;
+  }
+
+  // Multi-scene Song / Story Video ya Video Editing — tabhi jab user clearly song/story video ya edit bole.
+  if (wantsVideoEdit) {
     const mode = detectVideoMode(text) || String(settings.videoCreationMode || 'images');
     const videoProvider = resolveVideoProviderForMode(text, mode);
-    // Chhota clip + direct API provider → seedha usi API se video (poor story pipeline nahi).
-    const directProvider = ['agnes', 'nvidia', 'ltx'].includes(videoProvider);
-    if (mode !== 'ai' && directProvider && wantsDirectClip(text)) {
-      await generateVideo(chat, text);
-      return;
-    }
     if (mode === 'edit') {
       toast('Video Editing mode — Studio khul gaya, wahan timeline se edit karein.');
       openStudio();
@@ -2390,33 +2385,8 @@ async function handleUserTurn(chat, text, audio) {
     return;
   }
 
-  // "App banao", "cmd chalao", "test/run karo", "git push" — agent auto mode me chalao.
-  if (wantsAgent) {
-    settings.modes.agent = true;
-    settings.modes.imagine = false;
-    settings.modes.video = false;
-    saveSettings();
-    renderModes();
-    await runAgent(chat);
-    return;
-  }
-
-  // Image prompt ("photo banao", "draw a cat") — seedha selected image API se image.
-  if (wantsImage) {
-    await generateImage(chat, text);
-    return;
-  }
-
-  if (settings.modes.video) {
-    const mode = detectVideoMode(text) || String(settings.videoCreationMode || 'images');
-    await startVideoJob(chat, text || 'A cinematic music video from the uploaded song', audio, mode);
-    // Video mode one-shot hai — agla prompt chat maange to dobara video na ban jaye.
-    settings.modes.video = false;
-    saveSettings();
-    renderModes();
-  } else if (settings.modes.imagine) {
-    await generateImage(chat, text || 'A creative interpretation of the attached image');
-  } else if (settings.modes.agent) {
+  // Jab Coding toggle ON ho tabhi coding agent / workspace tools chalenge (off ho to sirf chat).
+  if (codingEnabled && !isPureCreativeWritingPrompt(text) && (wantsCoding || Boolean(lastUser?.files?.length) || !isConversationalQuestionOrChat(text))) {
     await runAgent(chat);
   } else {
     await runChat(chat);
@@ -2468,22 +2438,62 @@ function resolveVideoModelForMode(mode, provider) {
   return settings.mediaModels.video;
 }
 
-function wantsVideoRequest(text) {
-  const value = String(text || '');
-  if (/\b(prompt|prompts|idea|ideas|caption|captions|script|likh|likho)\b/i.test(value)) return false;
-  const noun = /\b(video|reel|reels|shorts|clip|music\s*video|song|aong|gaana|geet)\b/i;
-  const verb = /\b(ban|bana|bna|bno|bnao|banayein|banaye|banao|create|make|generate|chahiye|do|de)\b/i;
-  const reverseVerb = /\b(ban|bana|bna|bno|bnao|banayein|banaye|banao|create|make|generate)\b/i;
-  return (noun.test(value) && verb.test(value)) || (reverseVerb.test(value) && noun.test(value));
+function isPureCreativeWritingPrompt(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (/\b(video|reel|reels|shorts|image|photo|picture|code|coding|app|website|script\s*file|bug|cmd|terminal)\b/i.test(value)) return false;
+  return /\b(song|gaana|geet|lyrics|story|kahani|poem|shayari|essay|caption|captions|joke|dialogue|letter|email|blog|post)\b/i.test(value)
+    && /\b(likh|likho|likhiye|suna|sunao|batao|write|compose|suggest|give|do|de)\b/i.test(value);
 }
 
-// "ek photo banao", "draw a cat", "poster banao" — seedha image (no extra button).
+function isConversationalQuestionOrChat(text) {
+  const value = String(text || '').trim();
+  if (!value) return true;
+  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|don't\s+create|sirf\s+jawab|only\s+reply|only\s+chat)\b/i.test(value)) return true;
+  if (isPureCreativeWritingPrompt(value)) return true;
+  if (/[?]\s*$/.test(value)) return true;
+  if (/\b(kya|kaise|kyun|kyu|kahan|kab|kaun|kitna|kitne|kaunsa|what|how\s+(?:to|do|can|does|is|are)|do\s+you\s+know|can\s+you\s+tell|why|which|who|where|when|explain|samjhao|batao|bataiye|batana|review|suggest|advice|recommend|summary|meaning)\b/i.test(value)) {
+    return true;
+  }
+  const explicitRenderVerb = /\b(render\s+karo|export\s+karo|video\s+bana\s*do|video\s+banao|ai\s+video\s+bana\s*do|ai\s+video\s+banao|image\s+banao|photo\s+banao|create\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image)|generate\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image)|make\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image))\b/i;
+  if (/\b(prompt|prompts|idea|ideas|caption|captions|script|lyrics|likh|likho|sunao)\b/i.test(value)) {
+    return !explicitRenderVerb.test(value);
+  }
+  return false;
+}
+
+// "ai video banao", "ai se clip banao" -> seedha AI Video generate ho (editing studio nahi).
+function wantsAiVideoClipRequest(text) {
+  const value = String(text || '').trim();
+  if (!value || isConversationalQuestionOrChat(value)) return false;
+  if (/\b(song|gaana|geet|music\s*video|story|kahani|katha|cartoon|documentary|comedy|meme|poem|shayari|visualizer|video\s*edit|editing|timeline|studio)\b/i.test(value)) {
+    return false;
+  }
+  const hasVideoNoun = /\b(ai\s*video|ai\s*se\b.*\bvideo|ai\s*clip|video\s*clip|short\s*clip|ai\s*animation|ltx|agnes|video|clip|animation)\b/i;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|render)\b/i;
+  return hasVideoNoun.test(value) && createVerb.test(value);
+}
+
+// Multi-scene video editing tabhi jab user song video, story video ya video editing bole (ya MP3 attached ho).
+function wantsVideoRequest(text, hasAudio = false) {
+  const value = String(text || '').trim();
+  if (!value && !hasAudio) return false;
+  if (isConversationalQuestionOrChat(value)) return false;
+  if (wantsAiVideoClipRequest(value)) return false;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|render|edit|editing)\b/i;
+  if (hasAudio) {
+    return /\b(video|reel|reels|shorts|song|gaana|geet|visualizer|edit)\b/i.test(value) && createVerb.test(value);
+  }
+  const storyOrSongVideo = /\b(?:(?:song|gaana|geet|music|mp3|story|kahani|katha|cartoon|documentary|comedy|meme|poem|shayari|visualizer)\s+(?:ki|ka|ke|par|wali|wala)?\s*(?:video|videos|reel|reels|shorts|movie)|music\s*video|story\s*video|visualizer\s*video|video\s*(?:edit|editing)|edit\s+(?:this\s+|my\s+)?video)\b/i;
+  return storyOrSongVideo.test(value) && createVerb.test(value);
+}
+
+// "ek photo banao", "draw a cat", "poster banao" — seedha image (simple chat par nahi).
 function wantsImageRequest(text) {
-  const value = String(text || '');
-  if (!value.trim()) return false;
-  if (/\b(prompt|prompts|idea|ideas|caption|captions|script|likh|likho)\b/i.test(value)) return false;
-  const noun = /\b(image|images|photo|photos|photograph|picture|pictures|wallpaper|poster|logo|drawing|painting|portrait|thumbnail|banner|avatar|illustration|artwork|art)\b/i;
-  const verb = /\b(bana|bana|bano|bna|bnao|banayein|banaye|banao|create|make|generate|draw|paint|dikhao|de|do|chahiye|chahta|chahti)\b/i;
+  const value = String(text || '').trim();
+  if (!value || isConversationalQuestionOrChat(value)) return false;
+  const noun = /\b(image|images|photo|photos|photograph|picture|pictures|wallpaper|poster|logo|drawing|painting|portrait|thumbnail|banner|avatar|illustration|artwork)\b/i;
+  const verb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|draw|paint|dikhao)\b/i;
   return noun.test(value) && verb.test(value);
 }
 
