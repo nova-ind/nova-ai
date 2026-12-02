@@ -120,6 +120,7 @@ const cancelledJobs = new Set();
 const ffmpegJobs = [];
 const ffmpegRunning = new Set();
 const ffmpegChildren = new Map();
+const activeFfmpegRenders = new Set();
 let ffmpegVersionCache = null;
 let ffmpegEncodersCache = null;
 const stockImageCache = new Map();
@@ -5415,10 +5416,11 @@ async function renderExistingStudioJob(job, options = {}) {
     });
     return job;
   }
-  if (ffmpegChildren.has(job.id)) {
+  if (ffmpegChildren.has(job.id) || activeFfmpegRenders.has(job.id)) {
     if (!options.force) return job;
     try { ffmpegChildren.get(job.id)?.kill('SIGKILL'); } catch {}
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 350));
+    activeFfmpegRenders.delete(job.id);
   }
   const directory = path.join(WORKSPACE, 'media-jobs', job.id);
   const narration = job.narrationPath ? resolveJobAudioPath(job.narrationPath) : null;
@@ -14467,10 +14469,13 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     bin,
     args,
     target,
-    (progress) => updateMediaJob(job, {
-      progress: 75 + Math.round(progress * 0.24),
-      step: `Render ${progress}% — timeline autosave ho rahi hai…`,
-    }),
+    (progress) => {
+      if (job.status !== 'rendering') return;
+      updateMediaJob(job, {
+        progress: 75 + Math.round(progress * 0.24),
+        step: `Render ${progress}% — timeline autosave ho rahi hai…`,
+      });
+    },
     job.id,
   );
   const info = await stat(output);
@@ -14498,6 +14503,11 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
 // FFmpeg filter support kabhi-kabhi limited hoti hai (custom builds). Pehle full FX,
 // phir simple zoom/pan ke bina, phir plain concat — teeno me wahi saved images/audio.
 async function renderWithFfmpegFallback(job, directory, options = {}) {
+  const isRootAttempt = !options.simple && !options.plain;
+  if (isRootAttempt) {
+    if (activeFfmpegRenders.has(job.id)) return path.join(directory, 'final.mp4');
+    activeFfmpegRenders.add(job.id);
+  }
   const isFilterFailure = (error) => {
     const text = String(error?.message || error);
     return !/Scene image missing|cancelled|available nahi/i.test(text)
@@ -14522,7 +14532,9 @@ async function renderWithFfmpegFallback(job, directory, options = {}) {
       step: 'Transitions bhi skip — plain FFmpeg editor saved images se final video bana raha hai…',
       progress: 77,
     }).catch(() => {});
-    return assembleVideoWithFfmpeg(job, directory, { ...options, simple: true, plain: true });
+    return await assembleVideoWithFfmpeg(job, directory, { ...options, simple: true, plain: true });
+  } finally {
+    if (isRootAttempt) activeFfmpegRenders.delete(job.id);
   }
 }
 
