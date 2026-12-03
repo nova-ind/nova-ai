@@ -2126,7 +2126,9 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   // Enable-thinking off rakhne aur 10-scene chunks me likhne par Minimax fast JSON deta hai.
   const storyTimeoutMs = Math.max(20_000, Math.min(180_000, Number(process.env.STORY_MODEL_TIMEOUT_MS) || 90_000));
   const secondsPerScene = Math.max(5, Math.round(duration / count));
-  const targetWords = Math.max(24, Math.min(95, Math.round(secondsPerScene * 2.2)));
+  const hindiScript = /[\u0900-\u097F]|\b(hindi|hinglish|bhakti|kahani|katha|gyan|bnao|banao|sunao)\b/i.test(prompt);
+  const wordsPerSec = hindiScript ? 1.55 : 2.1;
+  const targetWords = Math.max(14, Math.min(75, Math.round(secondsPerScene * wordsPerSec)));
 
   const chunkSize = 10;
   const lines = [];
@@ -6571,7 +6573,7 @@ async function runMediaJob(job) {
       } else {
         await updateMediaJob(job, { stage: 'voice', step: 'Natural AI voice se har scene ki story line uske time par boli ja rahi hai…', progress: 22 });
         try {
-          narrationPath = await buildTimedNarration(
+          const timed = await buildTimedNarration(
             captions,
             job.storyboardStarts,
             job.storyboardEnds,
@@ -6586,12 +6588,46 @@ async function runMediaJob(job) {
                 progress: 21 + Math.round((done / Math.max(1, total)) * 4),
               });
             },
+            { allowExpand: !audioPath && !job.storyAudioPath },
           );
-          await updateMediaJob(job, {
+          narrationPath = timed.outPath;
+          // Voice timings ke hisaab se visualBeats & duration sync karo — koi bhi line half-cut na ho!
+          const timingPatch = {
             narrationPath: path.relative(WORKSPACE, narrationPath).replace(/\\/g, '/'),
-            step: 'Pro natural voice ready — story scene ke saath sync hai…',
+            step: 'Pro natural voice ready — har scene poori voice ke baad shift hoga…',
             progress: 26,
-          });
+          };
+          if (Array.isArray(timed.lineTimings) && timed.lineTimings.length === captions.length) {
+            job.storyboardStarts = timed.lineTimings.map((t) => t.sceneStart);
+            job.storyboardEnds = timed.lineTimings.map((t) => t.sceneEnd);
+            timingPatch.storyboardStarts = job.storyboardStarts;
+            timingPatch.storyboardEnds = job.storyboardEnds;
+            if (!audioPath && !job.storyAudioPath && timed.actualDuration) {
+              job.durationSeconds = timed.actualDuration;
+              timingPatch.durationSeconds = timed.actualDuration;
+            }
+            if (Array.isArray(visualBeats) && visualBeats.length) {
+              const beatsByLine = new Map();
+              visualBeats.forEach((b, idx) => {
+                const li = Number.isInteger(Number(b?.lineIndex)) ? Number(b.lineIndex) : idx;
+                if (!beatsByLine.has(li)) beatsByLine.set(li, []);
+                beatsByLine.get(li).push(b);
+              });
+              for (const [li, group] of beatsByLine.entries()) {
+                const slot = timed.lineTimings[li];
+                if (!slot) continue;
+                const span = Math.max(1, slot.sceneEnd - slot.sceneStart);
+                group.forEach((b, k) => {
+                  b.start = Number((slot.sceneStart + (span * k) / group.length).toFixed(3));
+                  b.end = Number((slot.sceneStart + (span * (k + 1)) / group.length).toFixed(3));
+                  b.voiceSynced = true;
+                });
+              }
+              job.visualBeats = visualBeats;
+              timingPatch.visualBeats = visualBeats;
+            }
+          }
+          await updateMediaJob(job, timingPatch);
         } catch (err) {
           await updateMediaJob(job, { step: `AI voice unavailable (${String(err.message || err).slice(0, 90)}) — local film voice se banana…`, progress: 22 });
           try {
@@ -13919,6 +13955,7 @@ async function edgeSpeakChunk(text, style) {
       )));
     });
     let headerDone = false;
+    let turnEnded = false;
     let buffer = Buffer.alloc(0);
     const chunks = [];
     let settled = false;
@@ -13931,10 +13968,10 @@ async function edgeSpeakChunk(text, style) {
       else if (!chunks.length) reject(new Error('Edge neural voice ne audio nahi diya.'));
       else resolve(Buffer.concat(chunks));
     };
-    const timer = setTimeout(() => finish(chunks.length ? null : new Error('Edge neural voice timeout.')), 30_000);
+    const timer = setTimeout(() => finish(turnEnded && chunks.length ? null : new Error('Edge neural voice timeout.')), 30_000);
     socket.on('error', (error) => finish(error));
-    socket.on('end', () => finish(chunks.length ? null : new Error('Edge neural voice stream closed.')));
-    socket.on('close', () => finish(chunks.length ? null : new Error('Edge neural voice connection closed.')));
+    socket.on('end', () => finish(turnEnded && chunks.length ? null : new Error('Edge neural voice stream closed early.')));
+    socket.on('close', () => finish(turnEnded && chunks.length ? null : new Error('Edge neural voice connection closed early.')));
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
       if (!headerDone) {
@@ -13953,7 +13990,10 @@ async function edgeSpeakChunk(text, style) {
       buffer = parsed.rest;
       for (const frame of parsed.frames) {
         if (frame.opcode === 1) {
-          if (frame.payload.toString().includes('Path:turn.end')) finish(null, null);
+          if (frame.payload.toString().includes('Path:turn.end')) {
+            turnEnded = true;
+            finish(null, null);
+          }
         } else if (frame.opcode === 2 && frame.payload.length >= 4) {
           const headerLength = frame.payload.readUInt16BE(0);
           const headerText = frame.payload.subarray(2, 2 + headerLength).toString();
@@ -14154,16 +14194,17 @@ function tempoChain(factor) {
   return `${parts.map((value) => `atempo=${value.toFixed(4)}`).join(',')},`;
 }
 
-// Storyboard ke har scene ki line us scene ke time par boli jaye — parallel TTS + exact input index + verified non-empty WAV.
-async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, creds, directory, onProgress = null) {
+// Storyboard ke har scene ki line bina cut/overlap ke poori boli jaye — parallel TTS + voice-synced timeline.
+async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, creds, directory, onProgress = null, options = {}) {
   const bin = await ffmpegExecutable('ffmpeg');
   if (!bin) throw new Error('FFmpeg unavailable.');
   const target = Math.min(1200, Math.max(5, Math.round(durationSeconds || 30)));
+  const allowExpand = options?.allowExpand !== false;
   const list = Array.isArray(lines) ? lines.map((line) => String(line || '').trim()).filter(Boolean) : [];
   if (!list.length) throw new Error('Narration ke liye story lines nahi mili.');
 
   // Step 1: Parallel (up to 5 concurrent) + cache duplicate text + resume already saved valid chunks.
-  const results = new Array(list.length).fill(null);
+  const synthFiles = new Array(list.length).fill(null);
   const textCache = new Map();
   let completed = 0;
   let nextIdx = 0;
@@ -14219,24 +14260,10 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
         // Ek line fail ho to baaki story chalti rahe (input index sync niche handle hota hai).
       }
       if (chosenFile && await fileUsable(chosenFile, 1024)) {
-        const rawStart = Number(starts?.[index]);
-        const start = Number.isFinite(rawStart) ? rawStart : (index * target) / list.length;
-        const at = Math.max(0, Math.min(target - 1, start + 0.5));
-        const rawEnd = Number(ends?.[index]);
-        const fallbackEnd = ((index + 1) * target) / list.length;
-        const end = Number.isFinite(rawEnd) && rawEnd > at ? rawEnd : fallbackEnd;
-        const available = Math.max(3, Math.min(target - at, end - at - 0.8));
-        const spoken = await probeAudioDuration(chosenFile).catch(() => 0);
-        let tempo = '';
-        if (spoken > 0 && available > 0) {
-          const factor = Math.max(0.9, Math.min(1.1, spoken / available));
-          if (Math.abs(factor - 1) > 0.01) tempo = `atempo=${factor.toFixed(3)},`;
-        }
-        results[index] = {
-          file: chosenFile,
-          delay: Math.round(at * 1000),
-          tempo,
-        };
+        const spoken = (await probeAudioDuration(chosenFile).catch(() => 0))
+          || (await estimateStoryAudioDuration(chosenFile).catch(() => 0))
+          || 3;
+        synthFiles[index] = { file: chosenFile, spoken: Math.max(0.5, spoken) };
       }
       completed += 1;
       if (onProgress && (completed === list.length || completed % 4 === 0)) {
@@ -14247,26 +14274,75 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-  // Step 2: Build FFmpeg filter_complex using exact packed `inputIdx` (never skipped `index`!)
+  const validItems = synthFiles.filter(Boolean);
+  if (!validItems.length) throw new Error('Koi bhi story line voice me nahi bani.');
+
+  // Step 2: Calculate ZERO-OVERLAP sequential timings — pichhli line 100% khatam hone ke baad hi agli line & scene shuru ho!
+  const leadGap = 0.25;
+  const betweenGap = 0.38; // clean natural pause between lines (no overlap, no word cutoff)
+  const totalSpoken = synthFiles.reduce((sum, item) => sum + (item ? item.spoken : 2.5), 0);
+  const totalGaps = Math.max(0, list.length - 1) * betweenGap + leadGap + 0.4;
+  const naturalTotal = totalSpoken + totalGaps;
+
+  let speedFactor = 1.0;
+  let actualDuration = target;
+  if (naturalTotal > target) {
+    if (allowExpand && naturalTotal > target * 1.1) {
+      // Story ko bolne ke liye jitna time chahiye utna do — kabhi shabd mat kato!
+      speedFactor = 1.04;
+      actualDuration = Math.min(1200, Math.ceil((totalSpoken / speedFactor) + totalGaps));
+    } else {
+      speedFactor = Math.max(1.0, Math.min(allowExpand ? 1.12 : 1.35, totalSpoken / Math.max(2, target - totalGaps)));
+      actualDuration = Math.min(1200, Math.max(target, Math.ceil((totalSpoken / speedFactor) + totalGaps)));
+    }
+  }
+
+  const adjustedDurs = synthFiles.map((item) => (item ? item.spoken / speedFactor : 2.5));
+  const usedBody = adjustedDurs.reduce((s, d) => s + d, 0) + Math.max(0, list.length - 1) * betweenGap + 0.5;
+  const extraPadPerScene = actualDuration > usedBody
+    ? (actualDuration - usedBody) / list.length
+    : 0;
+
+  const lineTimings = [];
   const inputs = [];
   const filters = [];
   const labels = [];
-  for (let i = 0; i < results.length; i += 1) {
-    const item = results[i];
+  let cursor = 0;
+
+  for (let i = 0; i < list.length; i += 1) {
+    const item = synthFiles[i];
+    const spokenAdj = adjustedDurs[i];
+    const sceneStart = cursor;
+    const speechStart = sceneStart + (i === 0 ? leadGap : betweenGap * 0.5);
+    const speechEnd = speechStart + spokenAdj;
+    const sceneEnd = speechEnd + (betweenGap * 0.5) + extraPadPerScene;
+    cursor = sceneEnd;
+
+    lineTimings.push({
+      lineIndex: i,
+      speechStart: Number(speechStart.toFixed(3)),
+      speechEnd: Number(speechEnd.toFixed(3)),
+      sceneStart: Number(sceneStart.toFixed(3)),
+      sceneEnd: Number(sceneEnd.toFixed(3)),
+      spoken: Number(spokenAdj.toFixed(3)),
+    });
+
     if (!item) continue;
     const inputIdx = inputs.length / 2;
     const label = `line${inputIdx}`;
+    const delayMs = Math.max(0, Math.round(speechStart * 1000));
+    const tempo = Math.abs(speedFactor - 1) > 0.01 ? `atempo=${speedFactor.toFixed(3)},` : '';
     inputs.push('-i', item.file);
-    filters.push(`[${inputIdx}:a]${item.tempo}adelay=${item.delay},volume=1.05[${label}]`);
+    filters.push(`[${inputIdx}:a]${tempo}adelay=${delayMs},volume=1.05[${label}]`);
     labels.push(`[${label}]`);
   }
-  if (!labels.length) throw new Error('Koi bhi story line voice me nahi bani.');
 
+  const finalTarget = Math.min(1200, Math.max(actualDuration, Math.ceil(cursor + 0.25)));
   const outPath = path.join(directory, 'narration.wav');
   const mix = labels.length === 1
-    ? `[${labels[0].slice(1, -1)}]apad,atrim=0:${target.toFixed(3)}[aout]`
+    ? `[${labels[0].slice(1, -1)}]apad,atrim=0:${finalTarget.toFixed(3)}[aout]`
     : `${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,`
-      + `apad,atrim=0:${target.toFixed(3)}[aout]`;
+      + `apad,atrim=0:${finalTarget.toFixed(3)}[aout]`;
   const ffRes = await runCommand(bin, [
     '-y',
     ...inputs,
@@ -14281,7 +14357,7 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
     await rm(outPath, { force: true }).catch(() => {});
     throw new Error(`Voice track mix failed${ffRes?.err ? `: ${String(ffRes.err).slice(-140)}` : '.'}`);
   }
-  return outPath;
+  return { outPath, actualDuration: finalTarget, lineTimings };
 }
 
 async function generateAmbientBed(outPath, durationSeconds, options = {}) {
@@ -14557,8 +14633,8 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     const start = Number(beat?.start);
     const end = Number(beat?.end);
     const dur = end > start ? end - start : target / count;
-    // User ne khud clip trim kiya ho to 0.3s tak allow karo; auto-beats kam se kam 3.2s ruke
-    return beat?.customTiming ? Math.max(0.3, dur) : Math.max(3.2, dur);
+    // User ne khud clip trim kiya ho ya voice-synced beat ho to uski exact duration rakho; warna min 3.2s
+    return (beat?.customTiming || beat?.voiceSynced) ? Math.max(1.0, dur) : Math.max(3.2, dur);
   });
   const rawTotal = rawDurations.reduce((sum, value) => sum + value, 0) || target;
   const durations = rawDurations.map((value) => (value * target) / rawTotal);
