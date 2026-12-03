@@ -12,7 +12,7 @@ const studioState = {
   preset: 'hollywood',
   fx: new Set(['cinematic', 'glow']),
   transitions: new Set(['zoomin', 'fadeblack']),
-  visualizers: new Set(['bounce', 'glowpulse']),
+  visualizers: new Set(),
   audioFx: new Set(),
   jobId: null,
   timer: null,
@@ -4109,18 +4109,24 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
 
   const activeVizCfg = job?.visualizerConfig?.enabled ? job.visualizerConfig : studioState.vizConfig;
   const vizEnabled = Boolean(activeVizCfg?.enabled);
+  const hasMusicAudio = Boolean(studioAudioSelection().mainAudio?.path || job?.audioPath);
+  const jobIsStoryLike = ['story', 'cartoon', 'meme'].includes(String(job?.type || ''));
+  const allowsBeatViz = vizEnabled || (job ? (['song', 'visualizer'].includes(String(job.type || '')) || (Boolean(job.audioPath) && !jobIsStoryLike)) : hasMusicAudio);
+
   let kickMode = vizEnabled
     ? String(activeVizCfg?.kickMode || 'bounce_flicker')
-    : (visSet.has('bounce')
-      ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
-      : ((fxIds.has('shake') || /kick_shake|drill|jitter|drop/i.test(motionId))
-        ? (visSet.has('flicker') ? 'shake_flicker' : 'shake')
-        : (/^beat_/i.test(motionId) ? 'bounce_flicker' : (visSet.has('flicker') ? 'bounce_flicker' : 'none'))));
+    : !allowsBeatViz
+      ? 'none'
+      : (visSet.has('bounce')
+        ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
+        : ((fxIds.has('shake') || /kick_shake|drill|jitter|drop/i.test(motionId))
+          ? (visSet.has('flicker') ? 'shake_flicker' : 'shake')
+          : (/^beat_/i.test(motionId) ? 'bounce_flicker' : (visSet.has('flicker') ? 'bounce_flicker' : 'none'))));
 
-  const wantsBounce = kickMode === 'bounce_flicker' || kickMode === 'bounce';
-  const wantsShake = !wantsBounce && (kickMode === 'shake_flicker' || kickMode === 'shake');
-  const wantsFlicker = /flicker/i.test(kickMode) || visSet.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse');
-  const chromaOn = visSet.has('chroma') || visSet.has('glitch');
+  const wantsBounce = allowsBeatViz && (kickMode === 'bounce_flicker' || kickMode === 'bounce');
+  const wantsShake = allowsBeatViz && !wantsBounce && (kickMode === 'shake_flicker' || kickMode === 'shake');
+  const wantsFlicker = allowsBeatViz && (/flicker/i.test(kickMode) || visSet.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse'));
+  const chromaOn = allowsBeatViz && (visSet.has('chroma') || visSet.has('glitch'));
 
   let punch = 0;
   let beatTransform = '';
@@ -4509,7 +4515,9 @@ async function exportStudioMedia() {
     bgmPath: extraBgm?.path || undefined,
     fx: [...studioState.fx],
     transitions: [...studioState.transitions],
-    visualizers: [...studioState.visualizers],
+    visualizers: (job.type === 'song' || job.type === 'visualizer' || job.visualizerConfig?.enabled || studioState.vizConfig?.enabled)
+      ? [...studioState.visualizers]
+      : [...studioState.visualizers].filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v)),
     audioFx: [...studioState.audioFx],
     motionFx: [...studioState.motionFx],
     textOverlays: [...studioState.textOverlays],
@@ -5215,10 +5223,10 @@ function studioFallbackCatalog() {
       { id: 'chroma', label: 'Chromatic flash' }, { id: 'wavelength', label: 'Wave lines' },
     ],
     presets: [
-      { id: 'hollywood', label: 'Hollywood magical', fx: ['cinematic', 'glow'], transitions: ['zoomin', 'fadeblack'], visualizers: ['bounce', 'glowpulse'] },
-      { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin'], visualizers: ['bounce', 'sparkle'] },
-      { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize'], visualizers: ['flicker', 'glitch'] },
-      { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic'], transitions: ['radial', 'hblur'], visualizers: ['chroma', 'orbit'] },
+      { id: 'hollywood', label: 'Hollywood magical', fx: ['cinematic', 'glow'], transitions: ['zoomin', 'fadeblack'], visualizers: [] },
+      { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin'], visualizers: ['sparkle'] },
+      { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize'], visualizers: ['glitch'] },
+      { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic'], transitions: ['radial', 'hblur'], visualizers: ['orbit'] },
       { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
       { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
     ],
@@ -7127,7 +7135,9 @@ function studioPayload() {
     bgmPath: extraBgm?.path || null,
     fx: [...studioState.fx],
     transitions: [...studioState.transitions],
-    visualizers: [...studioState.visualizers],
+    visualizers: (type === 'song' || type === 'visualizer' || studioState.vizConfig?.enabled)
+      ? [...studioState.visualizers]
+      : [...studioState.visualizers].filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v)),
     audioFx: [...studioState.audioFx],
     motionFx: [...studioState.motionFx],
     textOverlays: [...studioState.textOverlays],
@@ -7165,7 +7175,9 @@ async function renderStudioVideo() {
       bgmPath: extraBgm?.path || null,
       fx: [...studioState.fx],
       transitions: [...studioState.transitions],
-      visualizers: [...studioState.visualizers],
+      visualizers: (reuse.type === 'song' || reuse.type === 'visualizer' || reuse.visualizerConfig?.enabled || studioState.vizConfig?.enabled)
+        ? [...studioState.visualizers]
+        : [...studioState.visualizers].filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v)),
       audioFx: [...studioState.audioFx],
       motionFx: [...studioState.motionFx],
       textOverlays: [...studioState.textOverlays],
@@ -7487,7 +7499,14 @@ function syncStudioEffectsFromJob(job) {
   if (Array.isArray(job.transitions) && job.transitions.length) studioState.transitions = new Set(job.transitions);
   if (Array.isArray(job.motionFx) && job.motionFx.length) studioState.motionFx = new Set(job.motionFx);
   if (Array.isArray(job.audioFx)) studioState.audioFx = new Set(job.audioFx);
-  if (Array.isArray(job.visualizers) && job.visualizers.length) studioState.visualizers = new Set(job.visualizers);
+  const jobIsStory = ['story', 'cartoon', 'meme'].includes(String(job.type || '')) && !job.visualizerConfig?.enabled;
+  if (Array.isArray(job.visualizers)) {
+    studioState.visualizers = new Set(jobIsStory
+      ? job.visualizers.filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v))
+      : job.visualizers);
+  } else if (jobIsStory) {
+    studioState.visualizers = new Set();
+  }
   if (job.visualizerConfig && typeof job.visualizerConfig === 'object') {
     studioState.vizConfig = { ...studioState.vizConfig, ...job.visualizerConfig };
     if (els.studioVizEnable) els.studioVizEnable.checked = Boolean(studioState.vizConfig.enabled);

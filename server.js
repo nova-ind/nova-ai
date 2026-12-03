@@ -2081,6 +2081,40 @@ function splitCaptions(prompt, count) {
   ).slice(0, count);
 }
 
+async function fetchModelCompletionWithRetry(url, key, bodyObj, timeoutMs = 90_000, maxAttempts = 2) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify(bodyObj),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        const err = new Error(`Model failed (${response.status}): ${detail.slice(0, 180)}`);
+        if ([429, 500, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
+          lastErr = err;
+          await sleep(1500 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+      return await response.json();
+    } catch (err) {
+      lastErr = err;
+      const transient = /fetch failed|ECONNRESET|ETIMEDOUT|TimeoutError|aborted|network/i.test(String(err?.message || err));
+      if (!transient || attempt >= maxAttempts - 1) throw err;
+      await sleep(1500 * (attempt + 1));
+    }
+  }
+  throw lastErr || new Error('Model request failed.');
+}
+
 async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress = null) {
   const key = String(creds?.key || '').trim();
   if (!key) throw new Error('Story model key unavailable.');
@@ -2089,26 +2123,23 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   const prompt = String(job.prompt || '').trim();
   const duration = Math.max(10, Number(job.durationSeconds) || 60);
   const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
-  // Story model slow ho jaye to 3 minute tak "likh raha hai" par atakna nahi —
-  // 45s baad local script fallback. User ko audio turant mil jata hai.
-  const storyTimeoutMs = Math.max(15_000, Math.min(180_000, Number(process.env.STORY_MODEL_TIMEOUT_MS) || 45_000));
+  // Enable-thinking off rakhne aur 10-scene chunks me likhne par Minimax fast JSON deta hai.
+  const storyTimeoutMs = Math.max(20_000, Math.min(180_000, Number(process.env.STORY_MODEL_TIMEOUT_MS) || 90_000));
   const secondsPerScene = Math.max(5, Math.round(duration / count));
-  const targetWords = Math.max(35, Math.min(120, Math.round(secondsPerScene * 2.4)));
+  const targetWords = Math.max(24, Math.min(95, Math.round(secondsPerScene * 2.2)));
 
-  // Lambi video (1–20 min) me ek bada JSON array model se nahi aata —
-  // script 20-20 scenes ke chunks me banti hai, continuity ke saath.
-  const chunkSize = 20;
+  const chunkSize = 10;
   const lines = [];
   for (let start = 0; start < count; start += chunkSize) {
     const size = Math.min(chunkSize, count - start);
     const system = [
       'You are a master short-film screenwriter and narrator.',
-      `Write an original cinematic story for a ${duration}-second video, split into exactly ${count} scenes.`,
+      `Write an original cinematic story or narrated script for a ${duration}-second video, split into exactly ${count} scenes.`,
       `You are writing scenes ${start + 1} to ${start + size} of ${count}. Return ONLY a JSON array of exactly ${size} strings, one spoken narration line per scene.`,
-      `Each line must be about ${targetWords} words so natural speech fills its ${secondsPerScene}-second scene without speeding up or slowing down. Vivid, natural to speak, emotionally engaging, with hook, buildup, turn and payoff.`,
+      `Each line must be about ${targetWords} words so natural speech fills its ${secondsPerScene}-second scene naturally. Vivid, engaging, with hook, buildup, turn and payoff.`,
       'If the user named main characters, describe them with exactly the same appearance words in every line where they appear.',
       'Write in the same language/style as the user idea. Never copy the prompt word-for-word and never add headings, numbers or stage directions.',
-      lines.length ? 'Continue the same characters and plot from the previous scenes. Do not repeat them.' : 'This is the opening of the story.',
+      lines.length ? 'Continue the same characters and topic seamlessly from the previous scenes. Do not repeat them.' : 'This is the opening of the story/video.',
     ].join('\n');
     const user = [
       `User idea: ${prompt}`,
@@ -2116,55 +2147,55 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
       `Generate the ${size} narration lines for scenes ${start + 1} to ${start + size} now.`,
     ].filter(Boolean).join('\n\n');
     if (onProgress) {
-      try { await onProgress(`Story model scenes ${start + 1}-${start + size} likh raha hai…`); } catch { /* progress best-effort */ }
+      try { await onProgress(`Story model scenes ${start + 1}-${start + size}/${count} likh raha hai…`); } catch { /* progress best-effort */ }
     }
-    const response = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model,
-        stream: false,
-        temperature: 0.9,
-        max_tokens: Math.min(8000, Math.max(1200, size * 160)),
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-      }),
-      signal: AbortSignal.timeout(storyTimeoutMs),
-    });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      throw new Error(`Story model failed (${response.status}): ${detail.slice(0, 180)}`);
+    try {
+      const payload = await fetchModelCompletionWithRetry(
+        `${base}/chat/completions`,
+        key,
+        {
+          model,
+          stream: false,
+          temperature: 0.85,
+          max_tokens: Math.min(4500, Math.max(1000, size * 160)),
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+        },
+        storyTimeoutMs,
+        2,
+      );
+      const content = payload?.choices?.[0]?.message?.content;
+      const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
+      let chunkLines = [];
+      const arrayStart = raw.indexOf('[');
+      const arrayEnd = raw.lastIndexOf(']');
+      if (arrayStart !== -1 && arrayEnd > arrayStart) {
+        try {
+          const parsed = JSON.parse(raw.slice(arrayStart, arrayEnd + 1));
+          if (Array.isArray(parsed)) {
+            chunkLines = parsed.map((item) => String(typeof item === 'string' ? item : item?.text || item?.line || '').trim()).filter(Boolean);
+          }
+        } catch { /* try plain lines below */ }
+      }
+      if (!chunkLines.length) {
+        chunkLines = raw.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+      }
+      lines.push(...chunkLines.slice(0, size).map((line) => String(line).replace(/\s+/g, ' ').trim()));
+    } catch (err) {
+      if (!lines.length) throw err;
+      break;
     }
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content;
-    const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
-    let chunkLines = [];
-    const arrayStart = raw.indexOf('[');
-    const arrayEnd = raw.lastIndexOf(']');
-    if (arrayStart !== -1 && arrayEnd > arrayStart) {
-      try {
-        const parsed = JSON.parse(raw.slice(arrayStart, arrayEnd + 1));
-        if (Array.isArray(parsed)) {
-          chunkLines = parsed.map((item) => String(typeof item === 'string' ? item : item?.text || item?.line || '').trim()).filter(Boolean);
-        }
-      } catch { /* try plain lines below */ }
-    }
-    if (!chunkLines.length) {
-      chunkLines = raw.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim()).filter(Boolean);
-    }
-    lines.push(...chunkLines.slice(0, size).map((line) => String(line).replace(/\s+/g, ' ').trim()));
   }
 
   lines.length = Math.min(lines.length, count);
+  if (!lines.length) throw new Error('Story model ne koi script nahi di.');
   while (lines.length < count) {
-    lines.push(String(baseCaptions[lines.length] || prompt || `Scene ${lines.length + 1}`).replace(/\s+/g, ' ').trim());
+    const idx = lines.length;
+    lines.push(String(baseCaptions[idx] || lines[idx % lines.length] || `Scene ${idx + 1}`).replace(/\s+/g, ' ').trim());
   }
-  if (!lines.some(Boolean)) throw new Error('Story model ne koi script nahi di.');
   return lines.map((line, index) => line || baseCaptions[index] || `Scene ${index + 1}`);
 }
 
@@ -2298,90 +2329,96 @@ async function generateVisualBeatsWithModel(job, captions, creds, onProgress = n
   if (!key) throw new Error('Visual storyboard model key unavailable.');
   const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
   const model = String(process.env.STORYBOARD_MODEL || process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
-  // Visual storyboard bhi slow ho sakta hai — 45s baad local prompts se aage badho.
-  const storyboardTimeoutMs = Math.max(15_000, Math.min(180_000, Number(process.env.STORYBOARD_MODEL_TIMEOUT_MS) || 45_000));
+  const storyboardTimeoutMs = Math.max(20_000, Math.min(180_000, Number(process.env.STORYBOARD_MODEL_TIMEOUT_MS) || 90_000));
   const lines = captions.map((line) => String(line || '').trim()).filter(Boolean);
   if (!lines.length) throw new Error('Visual storyboard ke liye story lines nahi mili.');
   const count = lines.length;
-  const story = lines.map((line, index) => `Line ${index + 1}: ${line}`).join('\n');
   const knownBible = String(job.characterBible || '').trim();
-  const hints = Array.isArray(job.imagePrompts) && job.imagePrompts.length === count
-    ? job.imagePrompts.map((prompt, index) => `${index + 1}. ${prompt}`).join('\n')
-    : '';
-  const system = [
-    'You are a film storyboard director. Read the complete story below before writing anything.',
-    `There are exactly ${count} narration lines. For each line, create 1, 2 or 3 image prompts.`,
-    'Use 2 or 3 images only when that line clearly contains multiple distinct visual events, objects or actions. A single event gets exactly 1 image.',
-    'Example: "A big bell hangs near the temple entrance. Devotees ring it before entering, then see the deity." => 3 images: the bell at the entrance, devotees ringing it, and the devotee receiving darshan inside.',
-    'Each image prompt: 25-55 English words, exactly one coherent scene, matching the exact subject/action/emotion of that part of the line. Add shot language: wide establishing shot, medium shot or close-up detail, plus lighting, mood and lens feel. For cinematic/song videos it must read like a 35mm film still, never a poster or collage. Never split panel, text or watermark.',
-    'Every recurring character must keep the exact same age, face, hair, clothes and body proportions in every prompt.',
-    'If a visual identity lock is supplied, every single image prompt must contain that exact subject/style. Never replace it with generic people, random scenery, a poster, a collage or a different character/deity.',
-    job?.faceReferencePath
-      ? 'A face reference image is attached to this job. Every image prompt must explicitly keep the SAME face as that reference and only change setting, angle, pose and light. Never describe a different face.'
-      : '',
-    job?.songDirection ? `Song context: ${job.songDirection}` : '',
-    job?.songProfile?.isDevotional
-      ? 'This song is devotional — every scene must show matching divine/holy imagery and devotees, never random modern people, clubs or generic street scenes.'
-      : '',
-    'Return ONLY valid JSON: {"characterBible":"...","lineImages":[{"line":1,"images":["prompt 1","prompt 2"]}]}',
-    'lineImages must contain exactly one entry per narration line, in order. Do not add, skip, reorder or merge lines.',
-  ].filter(Boolean).join('\n');
-  const user = [
-    `Selected mood: ${String(job?.moodLabel || job?.mood || 'auto')}.`,
-    knownBible ? `MANDATORY visual identity lock: ${knownBible}` : '',
-    hints ? `One-image hints already supplied by the user:\n${hints}` : '',
-    `User idea: ${String(job.prompt || '').slice(0, 4000)}`,
-    `FULL STORY (${count} lines):\n${story}`,
-    `Return exactly ${count} line entries now.`,
-  ].filter(Boolean).join('\n\n');
-  if (onProgress) {
-    try { await onProgress(`Story padhi gayi — ${count} lines ke visual beats likhe ja rahe hain…`); } catch { /* progress best-effort */ }
+  let characterBible = knownBible;
+  const lineImages = [];
+  const chunkSize = 15;
+
+  for (let start = 0; start < count; start += chunkSize) {
+    const slice = lines.slice(start, start + chunkSize);
+    const size = slice.length;
+    const storyChunk = slice.map((line, idx) => `Line ${start + idx + 1}: ${line}`).join('\n');
+    const hints = Array.isArray(job.imagePrompts) && job.imagePrompts.length === count
+      ? slice.map((_, idx) => `${start + idx + 1}. ${job.imagePrompts[start + idx] || ''}`).join('\n')
+      : '';
+    const system = [
+      'You are a film storyboard director. Read the story lines below carefully before writing anything.',
+      `Write visual prompts for scenes ${start + 1} to ${start + size} of ${count}. For each line, create 1 or 2 concise English image prompts.`,
+      'Each image prompt: 25-50 English words, one coherent 35mm cinematic frame with clear subject, action, lighting and shot type. No collage, split panels, text or watermark.',
+      'Every recurring character must keep the exact same age, face, hair, clothes and appearance in every prompt.',
+      job?.faceReferencePath
+        ? 'A face reference image is attached. Every prompt must keep the SAME face and only change setting, angle, pose and light.'
+        : '',
+      job?.songDirection ? `Song context: ${job.songDirection}` : '',
+      job?.songProfile?.isDevotional
+        ? 'This song is devotional — every scene must show matching holy/divine imagery and devotees.'
+        : '',
+      'Return ONLY valid JSON: {"characterBible":"...","lineImages":[{"line":1,"images":["prompt 1"]}]}',
+      `lineImages must contain exactly ${size} entries in order.`,
+    ].filter(Boolean).join('\n');
+    const user = [
+      `Selected mood: ${String(job?.moodLabel || job?.mood || 'auto')}.`,
+      characterBible ? `MANDATORY visual identity lock: ${characterBible}` : '',
+      hints ? `Hints:\n${hints}` : '',
+      `User idea: ${String(job.prompt || '').slice(0, 1200)}`,
+      `STORY LINES (${start + 1}-${start + size} of ${count}):\n${storyChunk}`,
+      `Return exactly ${size} line entries now.`,
+    ].filter(Boolean).join('\n\n');
+    if (onProgress) {
+      try { await onProgress(`Visual beats ${start + 1}-${start + size}/${count} likhe ja rahe hain…`); } catch { /* best effort */ }
+    }
+    try {
+      const payload = await fetchModelCompletionWithRetry(
+        `${base}/chat/completions`,
+        key,
+        {
+          model,
+          stream: false,
+          temperature: 0.35,
+          max_tokens: Math.min(5000, Math.max(1200, size * 220)),
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+        },
+        storyboardTimeoutMs,
+        2,
+      );
+      const content = payload?.choices?.[0]?.message?.content;
+      const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
+      let parsed = null;
+      const objStart = raw.indexOf('{');
+      const objEnd = raw.lastIndexOf('}');
+      if (objStart !== -1 && objEnd > objStart) {
+        try { parsed = JSON.parse(raw.slice(objStart, objEnd + 1)); } catch { parsed = null; }
+      }
+      const rawLines = parsed?.lineImages || parsed?.lines || parsed?.scenes || [];
+      if (parsed?.characterBible && !characterBible) {
+        characterBible = String(parsed.characterBible).replace(/\s+/g, ' ').trim().slice(0, 800);
+      }
+      for (let idx = 0; idx < size; idx += 1) {
+        const entry = Array.isArray(rawLines) ? rawLines[idx] : null;
+        const rawPrompts = Array.isArray(entry)
+          ? entry
+          : (entry?.images || entry?.prompts || entry?.imagePrompts || (entry?.prompt ? [entry.prompt] : []));
+        const prompts = Array.isArray(rawPrompts)
+          ? rawPrompts.map((item) => String(typeof item === 'string' ? item : item?.prompt || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 2)
+          : [];
+        lineImages.push(prompts.length ? prompts : fallbackLineImagePrompts(job, slice[idx], job.imagePrompts?.[start + idx]));
+      }
+    } catch (err) {
+      if (!lineImages.length && start === 0) throw err;
+      for (let idx = 0; idx < size; idx += 1) {
+        lineImages.push(fallbackLineImagePrompts(job, slice[idx], job.imagePrompts?.[start + idx]));
+      }
+    }
   }
-  const response = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      temperature: 0.35,
-      max_tokens: Math.min(10_000, Math.max(1600, count * 260)),
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
-    signal: AbortSignal.timeout(storyboardTimeoutMs),
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`Visual storyboard model failed (${response.status}): ${detail.slice(0, 180)}`);
-  }
-  const payload = await response.json();
-  const content = payload?.choices?.[0]?.message?.content;
-  const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
-  let parsed = null;
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start !== -1 && end > start) {
-    try { parsed = JSON.parse(raw.slice(start, end + 1)); } catch { parsed = null; }
-  }
-  const rawLines = parsed?.lineImages || parsed?.lines || parsed?.scenes || [];
-  if (!Array.isArray(rawLines)) throw new Error('Model ne line-wise image plan nahi diya.');
-  const lineImages = lines.map((line, index) => {
-    const entry = rawLines[index];
-    const rawPrompts = Array.isArray(entry)
-      ? entry
-      : (entry?.images || entry?.prompts || entry?.imagePrompts || (entry?.prompt ? [entry.prompt] : []));
-    const prompts = Array.isArray(rawPrompts)
-      ? rawPrompts.map((item) => String(typeof item === 'string' ? item : item?.prompt || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3)
-      : [];
-    return prompts.length ? prompts : fallbackLineImagePrompts(job, line, job.imagePrompts?.[index]);
-  });
   if (!lineImages.some((images) => images.length)) throw new Error('Model ne koi visual image prompt nahi diya.');
-  const characterBible = String(parsed?.characterBible || knownBible || '').replace(/\s+/g, ' ').trim().slice(0, 800);
   return {
     characterBible,
     lineImages: lineImages.map((images) => images.map((prompt) => withCharacterBible(prompt, characterBible))),
@@ -2440,13 +2477,29 @@ function buildVisualBeats(job, captions, lineImages) {
 }
 
 function buildStoryScript(job, baseCaptions) {
+  const cleanPrompt = String(job.prompt || '').replace(/\s+/g, ' ').trim();
   if (Array.isArray(baseCaptions) && baseCaptions.length) {
-    return baseCaptions.map((c) => String(c || '').trim()).filter(Boolean);
+    const unique = new Set(baseCaptions.map((c) => String(c || '').trim().toLowerCase()));
+    // Agar baseCaptions me sirf ek hi raw prompt 50 baar repeat ho raha ho to alag angles banayein.
+    if (unique.size >= Math.min(4, Math.ceil(baseCaptions.length / 3))) {
+      return baseCaptions.map((c) => String(c || '').trim()).filter(Boolean);
+    }
   }
-  const prompt = String(job.prompt || '').trim();
-  const sentences = prompt.split(/[.!?।]+\s*|\n+/).map((item) => item.trim()).filter(Boolean);
-  if (sentences.length) return sentences;
-  return [prompt];
+  const sentences = cleanPrompt.split(/[.!?।]+\s*|\n+/).map((item) => item.trim()).filter((s) => s.length > 10);
+  if (sentences.length >= Math.max(2, Number(job.sceneCount) || 2)) return sentences;
+  const total = Math.max(1, Number(job.sceneCount) || 6);
+  const topic = cleanPrompt.replace(/\b(ek|1|video|bnao|banao|bno|create|make|minet|minute|minutes|ki)\b/gi, ' ').replace(/\s+/g, ' ').trim() || cleanPrompt;
+  const beats = [
+    `Aaj ke is khaas safar mein hum ${topic} ke sabse hairat-angez pehluon ko jaanenge.`,
+    `Shuruat hoti hai us rahasya se jisne hamesha insaan ki soch aur jigyasa ko jagaya hai.`,
+    `Jab hum gahrai se dekhte hain toh ${topic} ka ek bilkul naya aur adbhut roop saamne aata hai.`,
+    `Pracheen gyan aur aadhunik vigyan jab ek saath milte hain, toh har prashn ka uttar chamak uthta hai.`,
+    `Prakriti ke niyamon mein chhupi woh shakti aaj bhi vaigyanikon ko hairan kar deti hai.`,
+    `Har ek drishya humein yaad dilata hai ki brahmand aur aastha dono ek hi sutr mein bandhe hain.`,
+    `Ab aate hain is katha ke sabse rochak aur prerna-dayak adhyay ki aur.`,
+    `Jahan vishwas aur satya ki khoj milkar jeevan ko nayi disha aur shanti deti hai.`,
+  ];
+  return Array.from({ length: total }, (_, idx) => beats[idx % beats.length]);
 }
 
 async function loadMediaJobs() {
@@ -2455,7 +2508,10 @@ async function loadMediaJobs() {
     try {
       const parsed = JSON.parse(await readFile(file, 'utf8'));
       if (Array.isArray(parsed)) {
-        mediaJobs = parsed;
+        mediaJobs = parsed.map((item) => ({
+          ...item,
+          visualizers: normalizeVisualizersForJob(item?.visualizers, item?.type, item?.visualizerConfig),
+        }));
         return;
       }
     } catch {
@@ -2657,7 +2713,12 @@ async function applyStudioTimelinePayload(job, payload = {}) {
     }
   }
   for (const key of ['fx', 'transitions', 'visualizers', 'audioFx', 'motionFx']) {
-    if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+    if (Array.isArray(payload[key])) {
+      const vals = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+      patch[key] = key === 'visualizers'
+        ? normalizeVisualizersForJob(vals, job.type, job.visualizerConfig)
+        : vals;
+    }
   }
   if (Array.isArray(payload.textOverlays)) patch.textOverlays = payload.textOverlays.slice(0, 24);
   if (!Object.keys(patch).length) return false;
@@ -3600,8 +3661,8 @@ function validImageBytes(bytes) {
   return width >= 256 && height >= 256;
 }
 
-const SCENE_QA_MAX_ATTEMPTS = Math.max(5, Math.min(100, Number(process.env.SCENE_QA_MAX_ATTEMPTS) || 100));
-const VIDEO_QA_MAX_ATTEMPTS = Math.max(3, Math.min(100, Number(process.env.VIDEO_QA_MAX_ATTEMPTS) || 20));
+const SCENE_QA_MAX_ATTEMPTS = Math.max(4, Math.min(30, Number(process.env.SCENE_QA_MAX_ATTEMPTS) || 12));
+const VIDEO_QA_MAX_ATTEMPTS = Math.max(3, Math.min(30, Number(process.env.VIDEO_QA_MAX_ATTEMPTS) || 8));
 const VISION_QA_MODEL = process.env.VISION_QA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
 
 const UNSAFE_PROMPT_TERMS = /\b(nude|naked|nudity|nsfw|porn|pornographic|erotic|erotica|explicit|sexual|sex|lingerie|bikini|topless|bottomless|cleavage|seductive|sensual|boudoir|stripper|striptease|fetish|vulgar|obscene|hentai|lewd|bare[- ]?breasted|nipple|genital|underwear|bra|panties|skimpy|provocative|gore|bloody gore)\b/gi;
@@ -3866,7 +3927,7 @@ async function generateVerifiedSceneImage({
       ? [provider, provider, ...apiFallbacks]
       : [provider, ...apiFallbacks.filter((p) => p !== provider)];
 
-  const maxAttempts = SCENE_QA_MAX_ATTEMPTS;
+  const maxAttempts = totalScenes >= 15 ? Math.min(SCENE_QA_MAX_ATTEMPTS, 6) : SCENE_QA_MAX_ATTEMPTS;
   let lastQa = null;
   let lastProviderError = null;
   let chosen = null;
@@ -3943,7 +4004,7 @@ async function generateVerifiedSceneImage({
     // Track clean safe + intact anatomy candidate (only minor scene prop issue) after initial retries
     if (qa.safe && qa.anatomyOk) {
       bestSafeAnatomyCandidate = { bytes: candidate, qa, provider: usedProvider };
-      if (attempt >= 6) {
+      if (attempt >= (totalScenes >= 15 ? 2 : 4)) {
         usedHashes.add(createHash('sha1').update(candidate).digest('hex'));
         chosen = candidate;
         lastQa = { ...qa, ok: true, summary: qa.summary || 'Safe & clean anatomy verified' };
@@ -4085,7 +4146,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         onStatus: async (msg) => {
           await updateMediaJob(job, {
             step: msg,
-            progress: 20 + Math.round(((index + 0.5) / list.length) * 45),
+            progress: 26 + Math.round(((index + 0.5) / list.length) * 39),
           }).catch(() => {});
         },
       });
@@ -4112,7 +4173,7 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
           : provider === 'bing' ? 'Bing' : 'AI';
     await updateMediaJob(job, {
       step: `${providerLabel} se scene ${index + 1}/${list.length} verified & ready (safe + clean anatomy)…`,
-      progress: 20 + Math.round(((index + 1) / list.length) * 45),
+      progress: 26 + Math.round(((index + 1) / list.length) * 39),
       ...(file ? { resumeOnStart: true } : {}),
     });
     if (onImage) await onImage(index, relative);
@@ -4169,6 +4230,23 @@ async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, prov
   throw new Error('Media provider unavailable.');
 }
 
+const STUDIO_BEAT_VISUALIZERS = new Set(['bounce', 'shake', 'flicker', 'eqbars', 'wavelength']);
+
+function isBeatEligibleMediaJob(job = {}) {
+  return ['song', 'visualizer'].includes(String(job?.type || '')) || Boolean(job?.visualizerConfig?.enabled);
+}
+
+function normalizeVisualizersForJob(visualizers, type = 'story', visualizerConfig = null) {
+  const list = (Array.isArray(visualizers) ? visualizers : String(visualizers || '').split(','))
+    .map((item) => String(item || '').trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 12);
+  if (['song', 'visualizer'].includes(String(type || '')) || visualizerConfig?.enabled) {
+    return list;
+  }
+  return list.filter((id) => !STUDIO_BEAT_VISUALIZERS.has(id));
+}
+
 async function createMediaJob(payload = {}) {
   const id = `mj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   // MP3-only Studio project me user text nahi likhta — uploaded audio hi prompt ka kaam karta hai.
@@ -4192,10 +4270,7 @@ async function createMediaJob(payload = {}) {
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
     .slice(0, limitFx);
-  const visualizers = (Array.isArray(payload.visualizers) ? payload.visualizers : String(payload.visualizers || '').split(','))
-    .map((item) => String(item).trim().toLowerCase())
-    .filter(Boolean)
-    .slice(0, 12);
+  const visualizers = normalizeVisualizersForJob(payload.visualizers, type, payload.visualizerConfig);
   const audioFx = (Array.isArray(payload.audioFx) ? payload.audioFx : String(payload.audioFx || '').split(','))
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
@@ -6504,6 +6579,13 @@ async function runMediaJob(job) {
             job.voice,
             creds,
             directory,
+            async (done, total) => {
+              await updateMediaJob(job, {
+                stage: 'voice',
+                step: `Natural AI voice: ${done}/${total} scenes ready…`,
+                progress: 21 + Math.round((done / Math.max(1, total)) * 4),
+              });
+            },
           );
           await updateMediaJob(job, {
             narrationPath: path.relative(WORKSPACE, narrationPath).replace(/\\/g, '/'),
@@ -6559,7 +6641,7 @@ async function runMediaJob(job) {
         scene.sourceAsset = asset.name;
         scene.imagePrompt = beat.prompt || scene.imagePrompt;
         const inferred = (!scene.fx?.length || !scene.motionFx)
-          ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat.zone, job.songProfile?.songType || job.songGenre, beat.energy)
+          ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat.zone, job.songProfile?.songType || job.songGenre, beat.energy, isBeatEligibleMediaJob(job))
           : null;
         if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat.fx || inferred?.fx || [];
         if (!scene.motionFx) scene.motionFx = beat.motionFx || inferred?.motionFx;
@@ -6604,7 +6686,7 @@ async function runMediaJob(job) {
         scene.caption = captions[lineIndex] || scene.caption || `Scene ${index + 1}`;
         scene.imagePrompt = beat.prompt || scene.imagePrompt;
         const inferred = (!scene.fx?.length || !scene.motionFx)
-          ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat.zone, job.songProfile?.songType || job.songGenre, beat.energy)
+          ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat.zone, job.songProfile?.songType || job.songGenre, beat.energy, isBeatEligibleMediaJob(job))
           : null;
         if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat.fx || inferred?.fx || [];
         if (!scene.motionFx) scene.motionFx = beat.motionFx || inferred?.motionFx;
@@ -6650,7 +6732,7 @@ async function runMediaJob(job) {
       scene.caption = captions[lineIndex] || scene.caption;
       scene.imagePrompt = beat?.prompt || job.imagePrompts?.[index] || scene.imagePrompt;
       const inferred = (!scene.fx?.length || !scene.motionFx)
-        ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat?.zone, job.songProfile?.songType || job.songGenre, beat?.energy)
+        ? inferSceneFxFromPrompt(scene.imagePrompt || scene.caption || '', beat?.zone, job.songProfile?.songType || job.songGenre, beat?.energy, isBeatEligibleMediaJob(job))
         : null;
       if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat?.fx || inferred?.fx || [];
       if (!scene.motionFx) scene.motionFx = beat?.motionFx || inferred?.motionFx;
@@ -12570,15 +12652,27 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
 }
 
 async function agentFetch(url, options, res, step) {
+  let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const response = await fetch(url, options);
-    if (response.status !== 429 || attempt === 2) return response;
-    const detail = await response.text().catch(() => '');
-    const match = /try again in ([\d.]+)\s*s/i.exec(detail);
-    const wait = Math.min(30, Math.max(3, Math.ceil(Number(match?.[1]) || (attempt + 1) * 8)));
-    sse(res, { type: 'step', step, label: `Rate limit — ${wait}s baad retry…` });
-    await sleep(wait * 1000);
+    try {
+      const response = await fetch(url, options);
+      if (![429, 502, 503, 504].includes(response.status) || attempt === 2) return response;
+      const detail = await response.text().catch(() => '');
+      const match = /try again in ([\d.]+)\s*s/i.exec(detail);
+      const wait = Math.min(30, Math.max(3, Math.ceil(Number(match?.[1]) || (attempt + 1) * 5)));
+      sse(res, { type: 'step', step, label: `Provider busy (${response.status}) — ${wait}s baad retry…` });
+      await sleep(wait * 1000);
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || err);
+      const retryable = /fetch failed|ECONNRESET|ETIMEDOUT|TimeoutError|network|socket/i.test(msg);
+      if (!retryable || attempt === 2) throw err;
+      const wait = (attempt + 1) * 2;
+      sse(res, { type: 'step', step, label: `Connection drop — ${wait}s baad dobara try…` });
+      await sleep(wait * 1000);
+    }
   }
+  throw lastErr || new Error('Model provider unreachable.');
 }
 
 async function handleAgent(req, res, key) {
@@ -13308,11 +13402,11 @@ const VIDEO_STUDIO_VISUALIZERS = [
 ];
 
 const VIDEO_STUDIO_PRESETS = [
-  { id: 'hollywood', label: 'Hollywood magical', fx: ['cinematic', 'glow', 'sharpen'], transitions: ['zoomin', 'fadeblack', 'dissolve'], visualizers: ['bounce', 'glowpulse'] },
-  { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin', 'circleopen'], visualizers: ['bounce', 'sparkle'] },
-  { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize', 'wipeleft'], visualizers: ['flicker', 'glitch'] },
-  { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic', 'glow'], transitions: ['radial', 'hblur', 'fadewhite'], visualizers: ['chroma', 'orbit'] },
-  { id: 'emotional', label: 'Emotional story', fx: ['cinematic', 'softblur'], transitions: ['fadeslow', 'dissolve', 'fadeblack'], visualizers: ['pulse'] },
+  { id: 'hollywood', label: 'Hollywood magical', fx: ['cinematic', 'glow', 'sharpen'], transitions: ['zoomin', 'fadeblack', 'dissolve'], visualizers: [] },
+  { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin', 'circleopen'], visualizers: ['sparkle'] },
+  { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize', 'wipeleft'], visualizers: ['glitch'] },
+  { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic', 'glow'], transitions: ['radial', 'hblur', 'fadewhite'], visualizers: ['orbit'] },
+  { id: 'emotional', label: 'Emotional story', fx: ['cinematic', 'softblur'], transitions: ['fadeslow', 'dissolve', 'fadeblack'], visualizers: [] },
   { id: 'music', label: 'Music video', fx: ['neon', 'glow', 'chromatic'], transitions: ['wiperight', 'zoomin', 'hlwind'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
   { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon', 'sharpen'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
 ];
@@ -13837,8 +13931,10 @@ async function edgeSpeakChunk(text, style) {
       else if (!chunks.length) reject(new Error('Edge neural voice ne audio nahi diya.'));
       else resolve(Buffer.concat(chunks));
     };
-    const timer = setTimeout(() => finish(new Error('Edge neural voice timeout.')), 120_000);
+    const timer = setTimeout(() => finish(chunks.length ? null : new Error('Edge neural voice timeout.')), 30_000);
     socket.on('error', (error) => finish(error));
+    socket.on('end', () => finish(chunks.length ? null : new Error('Edge neural voice stream closed.')));
+    socket.on('close', () => finish(chunks.length ? null : new Error('Edge neural voice connection closed.')));
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
       if (!headerDone) {
@@ -14058,50 +14154,120 @@ function tempoChain(factor) {
   return `${parts.map((value) => `atempo=${value.toFixed(4)}`).join(',')},`;
 }
 
-// Storyboard ke har scene ki line us scene ke time par boli jaye — prompt nahi, aur 5 min me poori story.
-async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, creds, directory) {
+// Storyboard ke har scene ki line us scene ke time par boli jaye — parallel TTS + exact input index + verified non-empty WAV.
+async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, creds, directory, onProgress = null) {
   const bin = await ffmpegExecutable('ffmpeg');
   if (!bin) throw new Error('FFmpeg unavailable.');
   const target = Math.min(1200, Math.max(5, Math.round(durationSeconds || 30)));
+  const list = Array.isArray(lines) ? lines.map((line) => String(line || '').trim()).filter(Boolean) : [];
+  if (!list.length) throw new Error('Narration ke liye story lines nahi mili.');
+
+  // Step 1: Parallel (up to 5 concurrent) + cache duplicate text + resume already saved valid chunks.
+  const results = new Array(list.length).fill(null);
+  const textCache = new Map();
+  let completed = 0;
+  let nextIdx = 0;
+  const concurrency = Math.min(5, list.length);
+
+  const worker = async () => {
+    while (true) {
+      const index = nextIdx++;
+      if (index >= list.length) break;
+      const lineText = list[index];
+      const lineKey = `${String(voice || '')}::${lineText}`;
+      const lineFile = path.join(directory, `voice-line-${String(index + 1).padStart(2, '0')}.mp3`);
+      const wavFallback = path.join(directory, `voice-line-${String(index + 1).padStart(2, '0')}.wav`);
+      let chosenFile = null;
+      try {
+        if (await fileUsable(lineFile, 1024)) {
+          chosenFile = lineFile;
+        } else if (await fileUsable(wavFallback, 1024)) {
+          chosenFile = wavFallback;
+        } else {
+          const cachedPromise = textCache.get(lineKey);
+          if (cachedPromise) {
+            const cachedPath = await cachedPromise.catch(() => null);
+            if (cachedPath && await fileUsable(cachedPath, 1024)) {
+              const dest = cachedPath.endsWith('.wav') ? wavFallback : lineFile;
+              await copyFile(cachedPath, dest);
+              chosenFile = dest;
+            }
+          }
+          if (!chosenFile) {
+            const synthTask = (async () => {
+              try {
+                await synthesizeNaturalNarration(lineText, voice, lineFile, creds);
+                if (await fileUsable(lineFile, 1024)) return lineFile;
+              } catch { /* fallback to local neural SAPI below */ }
+              await synthesizeNarration(lineText, localVoiceName(voice), wavFallback);
+              return wavFallback;
+            })();
+            textCache.set(lineKey, synthTask);
+            const produced = await synthTask;
+            if (produced && await fileUsable(produced, 1024)) {
+              if (produced !== lineFile && produced !== wavFallback) {
+                const dest = produced.endsWith('.wav') ? wavFallback : lineFile;
+                await copyFile(produced, dest);
+                chosenFile = dest;
+              } else {
+                chosenFile = produced;
+              }
+            }
+          }
+        }
+      } catch {
+        // Ek line fail ho to baaki story chalti rahe (input index sync niche handle hota hai).
+      }
+      if (chosenFile && await fileUsable(chosenFile, 1024)) {
+        const rawStart = Number(starts?.[index]);
+        const start = Number.isFinite(rawStart) ? rawStart : (index * target) / list.length;
+        const at = Math.max(0, Math.min(target - 1, start + 0.5));
+        const rawEnd = Number(ends?.[index]);
+        const fallbackEnd = ((index + 1) * target) / list.length;
+        const end = Number.isFinite(rawEnd) && rawEnd > at ? rawEnd : fallbackEnd;
+        const available = Math.max(3, Math.min(target - at, end - at - 0.8));
+        const spoken = await probeAudioDuration(chosenFile).catch(() => 0);
+        let tempo = '';
+        if (spoken > 0 && available > 0) {
+          const factor = Math.max(0.9, Math.min(1.1, spoken / available));
+          if (Math.abs(factor - 1) > 0.01) tempo = `atempo=${factor.toFixed(3)},`;
+        }
+        results[index] = {
+          file: chosenFile,
+          delay: Math.round(at * 1000),
+          tempo,
+        };
+      }
+      completed += 1;
+      if (onProgress && (completed === list.length || completed % 4 === 0)) {
+        await onProgress(completed, list.length).catch(() => {});
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  // Step 2: Build FFmpeg filter_complex using exact packed `inputIdx` (never skipped `index`!)
   const inputs = [];
   const filters = [];
   const labels = [];
-  const list = Array.isArray(lines) ? lines.map((line) => String(line || '').trim()).filter(Boolean) : [];
-  if (!list.length) throw new Error('Narration ke liye story lines nahi mili.');
-  for (let index = 0; index < list.length; index += 1) {
-    const rawStart = Number(starts?.[index]);
-    const start = Number.isFinite(rawStart) ? rawStart : (index * target) / list.length;
-    const at = Math.max(0, Math.min(target - 1, start + 0.5));
-    const rawEnd = Number(ends?.[index]);
-    const fallbackEnd = ((index + 1) * target) / list.length;
-    const end = Number.isFinite(rawEnd) && rawEnd > at ? rawEnd : fallbackEnd;
-    const available = Math.max(3, Math.min(target - at, end - at - 0.8));
-    const lineFile = path.join(directory, `voice-line-${String(index + 1).padStart(2, '0')}.mp3`);
-    try {
-      await synthesizeNaturalNarration(list[index], voice, lineFile, creds);
-      // Speed kabhi badalna nahi — bas line ko natural length ka likha hai, yahan sirf chhoti correction.
-      const spoken = await probeAudioDuration(lineFile);
-      let tempo = '';
-      if (spoken > 0 && available > 0) {
-        const factor = Math.max(0.9, Math.min(1.1, spoken / available));
-        if (Math.abs(factor - 1) > 0.01) tempo = `atempo=${factor.toFixed(3)},`;
-      }
-      const delay = Math.round(at * 1000);
-      const label = `line${index}`;
-      inputs.push('-i', lineFile);
-      filters.push(`[${index}:a]${tempo}adelay=${delay},volume=1.05[${label}]`);
-      labels.push(`[${label}]`);
-    } catch {
-      // Ek line fail ho to baaki story chalti rehe.
-    }
+  for (let i = 0; i < results.length; i += 1) {
+    const item = results[i];
+    if (!item) continue;
+    const inputIdx = inputs.length / 2;
+    const label = `line${inputIdx}`;
+    inputs.push('-i', item.file);
+    filters.push(`[${inputIdx}:a]${item.tempo}adelay=${item.delay},volume=1.05[${label}]`);
+    labels.push(`[${label}]`);
   }
   if (!labels.length) throw new Error('Koi bhi story line voice me nahi bani.');
+
   const outPath = path.join(directory, 'narration.wav');
   const mix = labels.length === 1
     ? `[${labels[0].slice(1, -1)}]apad,atrim=0:${target.toFixed(3)}[aout]`
     : `${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,`
       + `apad,atrim=0:${target.toFixed(3)}[aout]`;
-  await runCommand(bin, [
+  const ffRes = await runCommand(bin, [
     '-y',
     ...inputs,
     '-filter_complex', `${filters.join(';')};${mix}`,
@@ -14111,6 +14277,10 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
     '-ac', '1',
     outPath,
   ], 300_000);
+  if (ffRes?.code !== 0 || !(await fileUsable(outPath, 1024))) {
+    await rm(outPath, { force: true }).catch(() => {});
+    throw new Error(`Voice track mix failed${ffRes?.err ? `: ${String(ffRes.err).slice(-140)}` : '.'}`);
+  }
   return outPath;
 }
 
@@ -14272,9 +14442,11 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
 
 function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720) {
   const filters = [];
-  const ids = new Set(Array.isArray(job.visualizers) ? job.visualizers : []);
-  const vcfg = job.visualizerConfig || {};
-  const kickMode = String(vcfg.kickMode || '').toLowerCase();
+  const beatEligible = isBeatEligibleMediaJob(job);
+  const rawIds = Array.isArray(job.visualizers) ? job.visualizers : [];
+  const ids = new Set(beatEligible ? rawIds : rawIds.filter((id) => !STUDIO_BEAT_VISUALIZERS.has(id)));
+  const vcfg = beatEligible ? (job.visualizerConfig || {}) : {};
+  const kickMode = beatEligible ? String(vcfg.kickMode || '').toLowerCase() : '';
   if (!ids.size && !kickMode) return { filters, current: startLabel };
   let current = startLabel;
   let sequence = 0;
@@ -14579,19 +14751,25 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const filters = [];
   const motionList = Array.isArray(job.motionFx) && job.motionFx.length ? job.motionFx : ['auto_cinematic'];
   const hasCustomMotion = !(motionList.length === 1 && motionList[0] === 'auto_cinematic');
-  // Check mutually exclusive bounce vs shake when Visualizer Video mode configures kickMode
-  const vKickMode = String(job.visualizerConfig?.kickMode || '').toLowerCase();
-  const bounceOn = vKickMode
-    ? /^bounce/.test(vKickMode)
-    : Boolean((job.studio || job.type === 'song') && (job.visualizers || []).includes('bounce') && !(job.visualizers || []).includes('shake'));
+  const allowsBeatEffects = isBeatEligibleMediaJob(job);
+  // Check mutually exclusive bounce vs shake ONLY for music/song/visualizer videos (never story videos)
+  const vKickMode = allowsBeatEffects ? String(job.visualizerConfig?.kickMode || '').toLowerCase() : '';
+  const bounceOn = allowsBeatEffects && (
+    vKickMode
+      ? /^bounce/.test(vKickMode)
+      : Boolean((job.visualizers || []).includes('bounce') && !(job.visualizers || []).includes('shake'))
+  );
   for (let index = 0; index < count; index += 1) {
     const inputDuration = index < count - 1 ? durations[index] + transition : durations[index];
     const frames = Math.max(2, Math.round(inputDuration * fps));
-    const motionId = scenes[index].motionDisabled
+    let motionId = scenes[index].motionDisabled
       ? 'zoom_in_slow'
       : (hasCustomMotion
         ? motionList[index % motionList.length]
         : (scenes[index].motionFx || motionList[index % motionList.length]));
+    if (!allowsBeatEffects && /^beat_/i.test(String(motionId || ''))) {
+      motionId = 'zoom_in_slow';
+    }
     const { z, x, y } = buildMotionZoompanExpr(motionId, index, frames, bounceFrames, bounceOn);
     const label = `s${index}base`;
     const baseChain = `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
@@ -16406,7 +16584,12 @@ const server = http.createServer(async (req, res) => {
           patch.audioDurationSeconds = payload.audioDurationSeconds == null ? 0 : Math.max(0, Number(payload.audioDurationSeconds) || 0);
         }
         for (const key of ['fx', 'transitions', 'visualizers', 'audioFx', 'motionFx']) {
-          if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+          if (Array.isArray(payload[key])) {
+            const vals = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
+            patch[key] = key === 'visualizers'
+              ? normalizeVisualizersForJob(vals, job.type, payload.visualizerConfig || job.visualizerConfig)
+              : vals;
+          }
         }
         if (payload.visualizerConfig && typeof payload.visualizerConfig === 'object') {
           patch.visualizerConfig = {
