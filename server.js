@@ -182,33 +182,32 @@ const AGNES_VIDEO_MODELS = ['agnes-video-v2.5', 'agnes-video-v2.0'];
 //   'locked'   → build.nvidia.com se "Get API Key" dabane par hi khulta hai (404)
 const NVIDIA_NIM_IMAGE_MODELS = [
   {
-    id: 'black-forest-labs/flux.1-schnell',
-    title: 'FLUX.1 Schnell',
-    note: 'NVIDIA NIM · free · abhi slow/timeout ho raha hai — auto ise skip karke Klein use karta hai',
-    status: 'slow',
-    kind: 'flux-schnell',
-    steps: 4,
-    cfgScale: null,
-    // Ye model abhi NVIDIA par hang ho raha hai — zyada intezaar mat karo, agla model try karo.
-    timeoutMs: 40_000,
-  },
-  {
     id: 'black-forest-labs/flux-3-image-klein',
     title: 'FLUX 3 Image Klein',
-    note: 'NVIDIA NIM · free · ~5s · verified',
+    note: 'NVIDIA NIM · free · ~3s · verified fast',
     status: 'works',
     kind: 'flux-klein3',
-    steps: 30,
+    steps: 4,
     cfgScale: 3.5,
   },
   {
     id: 'black-forest-labs/flux.2-klein-4b',
     title: 'FLUX.2 Klein 4B',
-    note: 'NVIDIA NIM · free · ~4s · verified',
+    note: 'NVIDIA NIM · free · ~4s · verified fast',
     status: 'works',
     kind: 'flux-klein2',
     steps: 4,
     cfgScale: 1,
+  },
+  {
+    id: 'black-forest-labs/flux.1-schnell',
+    title: 'FLUX.1 Schnell',
+    note: 'NVIDIA NIM · free · abhi slow/timeout ho raha hai — auto Klein use karta hai',
+    status: 'slow',
+    kind: 'flux-schnell',
+    steps: 4,
+    cfgScale: null,
+    timeoutMs: 30_000,
   },
   {
     id: 'black-forest-labs/flux.1-kontext-dev',
@@ -1493,7 +1492,7 @@ const REGION_FEEL_LIBRARY = [
   {
     id: 'indian',
     label: '🇮🇳 Indian Vibe (People, Vehicles & Locations)',
-    directive: 'AUTHENTIC INDIAN SETTING & LOOK: Set the world in vibrant contemporary or cinematic India (highways, Indian cars/SUVs/buses/auto-rickshaws, bustling stores, lush gardens, schools, hospitals, mountains, monsoon rain streets). Whenever people appear in the shot, portray distinctly South Asian Indian faces with warm wheatish/olive/brown skin tones; when a shot is a vehicle, race, instrument, or landscape, keep focus 100% on that dynamic subject.',
+    directive: 'AUTHENTIC INDIAN SETTING & LOOK: Match the exact story location in India; whenever human characters appear, depict distinctly South Asian Indian faces with warm wheatish/olive/brown skin tones and authentic Indian clothing.',
     isIndian: true,
   },
   {
@@ -1795,8 +1794,11 @@ function effectiveJobRegionFeel(job = {}) {
   if (genreCfg.id !== 'auto' && genreCfg.regionFeel && genreCfg.regionFeel !== 'auto') {
     return findRegionFeel(genreCfg.regionFeel);
   }
-  const source = `${job?.prompt || ''} ${job?.audioName || ''} ${job?.mood || ''} ${job?.lyrics || ''}`.toLowerCase();
-  if (/indian|hindi|bholenath|shiva|mahadev|krishna|punjabi|bhakti|deshbhakti|bollywood|sufi|raag|sitar|tabla|desi|हिन्दी|भक्ति|शिव|पंजाबी/.test(source)) {
+  const source = `${job?.prompt || ''} ${job?.audioName || ''} ${job?.mood || ''} ${job?.lyrics || ''} ${job?.storyText || ''}`.toLowerCase();
+  if (/\b(dharmik|bhakti|mandir|temple|puja|aarti|bhagwan|shiva|mahadev|bholenath|krishna|radha|ram|hanuman|durga|ganesh|vishnu|pandit|rishi|ashram|gurukul|sant|vedic|sanatan)\b|[\u0900-\u097F]*(?:धार्मिक|भक्ति|मंदिर|पूजा|आरती|भगवान|शिव|महादेव|कृष्ण|राधा|राम|हनुमान|ऋषि|आश्रम|संत)/.test(source)) {
+    return findRegionFeel('devotional');
+  }
+  if (/indian|hindi|punjabi|deshbhakti|bollywood|sufi|raag|sitar|tabla|desi|kahani|katha|हिन्दी|पंजाबी|कहानी|भारत/.test(source) || /[\u0900-\u097F]/.test(source)) {
     return findRegionFeel('indian');
   }
   return findRegionFeel('auto');
@@ -1969,20 +1971,34 @@ function withCharacterBible(prompt, bible) {
   const text = String(prompt || '').trim();
   if (!bible || !text) return text;
   if (text.toLowerCase().includes(bible.toLowerCase().slice(0, 60))) return text;
-  // Scene action/vehicle/environment tokens MUST come FIRST so diffusion models never collapse every scene into a static portrait.
-  const hasHumanInScene = /\b(man|woman|boy|girl|person|artist|singer|rapper|dancer|couple|driver|crowd|shiva|krishna|devotee|maestro|player|student|doctor|figure|silhouette|hero|protagonist)\b/i.test(text);
-  const compactBible = String(bible)
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, hasHumanInScene ? 220 : 140);
+  const hasHumanInScene = /\b(man|woman|boy|girl|person|artist|singer|rapper|dancer|couple|driver|crowd|shiva|krishna|devotee|pandit|rishi|saint|sadhu|sage|maestro|player|student|doctor|figure|silhouette|hero|protagonist|villager|king|queen|monk)\b/i.test(text);
+  const maxLen = hasHumanInScene ? 260 : 170;
+  let compactBible = String(bible).replace(/\s+/g, ' ').trim();
+  if (compactBible.length > maxLen) {
+    const cut = compactBible.slice(0, maxLen);
+    const lastSpace = cut.lastIndexOf(' ');
+    compactBible = (lastSpace > 80 ? cut.slice(0, lastSpace) : cut).trim();
+  }
   const joiner = /[.!?।]$/.test(text) ? ' ' : '. ';
-  return `${text}${joiner}Visual setting: ${compactBible}`;
+  return `${text}${joiner}Character & setting lock: ${compactBible}`;
+}
+
+function cleanMediaPrompt(raw) {
+  let text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  text = text
+    .replace(/^Video\s+Studio:\s*/i, '')
+    .replace(/\.\s*Complete\s+end-to-end\s+with\s+create_video_studio_project[\s\S]*$/i, '')
+    .replace(/Complete\s+end-to-end\s+with\s+create_video_studio_project[\s\S]*$/i, '')
+    .replace(/^\d+\s+second\s+[\w\s/-]+\s+pro\s+video\.\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text || String(raw || '').trim();
 }
 
 function collectDurationSeconds(text) {
   let max = 0;
   const candidates = [
-    /(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes|मिनट|मिंट|मिनटों)/gi,
+    /(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes|minet|minets|minit|minits|mint|mints|minuts|मिनट|मिंट|मिनटों)/gi,
     /(\d+(?:\.\d+)?)\s*(?:sec|secs|second|seconds|सेकंड|सेंकड)/gi,
   ];
   for (const pattern of candidates) {
@@ -2068,6 +2084,33 @@ function parseStoryboard(prompt) {
   return result;
 }
 
+function estimateStoryDurationFromText(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return 0;
+  const words = clean.split(/\s+/).filter(Boolean).length;
+  if (words < 90) return 0;
+  const hindi = /[\u0900-\u097F]|\b(hindi|hinglish|bhakti|dharmik|mandir|bhagwan|kahani|katha|aur|hai|ek|tha|thi)\b/i.test(clean);
+  return Math.min(1200, Math.max(60, Math.round(words / (hindi ? 1.55 : 2.1))));
+}
+
+function packWrittenStoryIntoScenes(text, targetScenes = 36) {
+  const clean = String(text || '').replace(/\r\n/g, '\n').trim();
+  const rawSentences = clean
+    .split(/(?<=[.!?।])\s+|\n+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (!rawSentences.length) return [];
+  const cap = Math.min(60, Math.max(4, Number(targetScenes) || 24));
+  if (rawSentences.length <= cap) return rawSentences;
+  // Lambi 7-10 min story ki SAARI lines ko <= cap scenes me group karo — ek bhi shabd drop na ho!
+  const grouped = [];
+  const perScene = Math.ceil(rawSentences.length / cap);
+  for (let i = 0; i < rawSentences.length; i += perScene) {
+    grouped.push(rawSentences.slice(i, i + perScene).join(' '));
+  }
+  return grouped;
+}
+
 function splitCaptions(prompt, count) {
   const text = String(prompt || '').trim();
   const parts = text.split(/[.!?।]+\s*|\n+/).map((item) => item.trim()).filter(Boolean);
@@ -2115,6 +2158,63 @@ async function fetchModelCompletionWithRetry(url, key, bodyObj, timeoutMs = 90_0
   throw lastErr || new Error('Model request failed.');
 }
 
+function detectStoryCastFromLines(lines = [], job = {}) {
+  const list = Array.isArray(lines) ? lines.map((l) => String(l || '').trim()).filter(Boolean) : [];
+  const fullText = `${job?.prompt || ''}\n${list.join('\n')}`;
+  const isHindiStory = /[\u0900-\u097F]/.test(fullText)
+    || /\b(hindi|hinglish|bhakti|dharmik|mandir|bhagwan|kahani|katha|rishi|sadhu|pandit|indian|gaon|raja|sant|bharat|maa|papa|beta|beti)\b/i.test(fullText);
+
+  // Explicit "Speaker: dialogue" lines check (ignore scene numbers/timestamps like "Scene 1:" or "Narrator:")
+  const extracted = list.map((line) => {
+    const m = /^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s]{1,22}):\s+(.+)$/.exec(line);
+    if (!m) return { speaker: 'Narrator', spoken: line, explicit: false };
+    const rawName = m[1].trim();
+    if (/^(scene|visual|note|stage|chapter|audio|time|narrator|storyteller|सूत्रधार|कथावाचक)$/i.test(rawName)) {
+      return { speaker: /^narrator|storyteller|सूत्रधार|कथावाचक$/i.test(rawName) ? 'Narrator' : 'Narrator', spoken: m[2].trim(), explicit: false };
+    }
+    return { speaker: rawName, spoken: m[2].trim(), explicit: true };
+  });
+
+  const existingSpeakers = Array.isArray(job?.storySpeakers) && job.storySpeakers.length === list.length
+    ? job.storySpeakers
+    : null;
+  if (existingSpeakers) {
+    const distinct = new Set(
+      existingSpeakers
+        .map((s) => String(s?.speaker || 'Narrator').trim().toLowerCase())
+        .filter((n) => n && !/^(narrator|storyteller|सूत्रधार|कथावाचक)$/.test(n)),
+    );
+    const hasExplicitMulti = job?.narrationMode === 'multi_character' && distinct.size >= 1
+      && (new Set(existingSpeakers.map((s) => String(s?.speaker || 'Narrator').trim().toLowerCase())).size >= 2);
+    return {
+      narrationMode: hasExplicitMulti ? 'multi_character' : 'single_narrator',
+      language: isHindiStory ? 'hindi' : 'english',
+      speakers: existingSpeakers,
+      spokenLines: extracted.map((e) => e.spoken),
+    };
+  }
+
+  const explicitSpeakers = new Set(extracted.filter((e) => e.explicit).map((e) => e.speaker.toLowerCase()));
+  const multi = explicitSpeakers.size >= 2;
+  const guessVoiceType = (name) => {
+    const n = String(name || '').toLowerCase();
+    if (/child|kid|boy|bachcha|balak|baccha|लड़का|बच्चा|बालक/.test(n)) return 'child';
+    if (/rishi|muni|guru|pandit|baba|dadaji|old|elder|sadhu|sant|ऋषि|मुनि|साधु|संत|बाबा|पंडित/.test(n)) return 'deep';
+    if (/sita|radha|meera|priya|maa|devi|rani|queen|girl|woman|ladki|mata|aarti|सीता|राधा|मीरा|माँ|देवी|रानी|लड़की/.test(n)) return 'female';
+    if (/ram|arjun|shiva|krishna|raja|king|man|bhai|papa|mohan|vikram|ramesh|rahul|राम|अर्जुन|राजा|भाई/.test(n)) return 'male';
+    return 'auto';
+  };
+  return {
+    narrationMode: multi ? 'multi_character' : 'single_narrator',
+    language: isHindiStory ? 'hindi' : 'english',
+    speakers: extracted.map((e) => ({
+      speaker: multi ? e.speaker : 'Narrator',
+      voiceType: multi ? guessVoiceType(e.speaker) : String(job?.voice || 'auto'),
+    })),
+    spokenLines: extracted.map((e) => e.spoken),
+  };
+}
+
 async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress = null) {
   const key = String(creds?.key || '').trim();
   if (!key) throw new Error('Story model key unavailable.');
@@ -2126,30 +2226,52 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   // Enable-thinking off rakhne aur 10-scene chunks me likhne par Minimax fast JSON deta hai.
   const storyTimeoutMs = Math.max(20_000, Math.min(180_000, Number(process.env.STORY_MODEL_TIMEOUT_MS) || 90_000));
   const secondsPerScene = Math.max(5, Math.round(duration / count));
-  const hindiScript = /[\u0900-\u097F]|\b(hindi|hinglish|bhakti|kahani|katha|gyan|bnao|banao|sunao)\b/i.test(prompt);
+  const hindiScript = /[\u0900-\u097F]|\b(hindi|hinglish|bhakti|dharmik|mandir|kahani|katha|gyan|bnao|banao|sunao)\b/i.test(prompt);
+  const dharmikStory = /\b(dharmik|bhakti|mandir|temple|puja|aarti|bhagwan|shiva|mahadev|bholenath|krishna|ram|hanuman|durga|ganesh|vishnu|pandit|rishi|ashram|gurukul|sant|katha|vedic|sanatan)\b|[\u0900-\u097F]*(?:धार्मिक|भक्ति|मंदिर|पूजा|आरती|भगवान|शिव|कृष्ण|राम|हनुमान|ऋषि|आश्रम|संत)/i.test(prompt);
+  const region = effectiveJobRegionFeel(job);
   const wordsPerSec = hindiScript ? 1.55 : 2.1;
-  const targetWords = Math.max(14, Math.min(75, Math.round(secondsPerScene * wordsPerSec)));
+  const targetWords = Math.max(14, Math.min(70, Math.round(secondsPerScene * wordsPerSec)));
 
   const chunkSize = 10;
   const lines = [];
+  const visuals = [];
+  const speakers = [];
+  let lockedMode = null;
+  let characterBible = String(job.characterBible || '').replace(/\s+/g, ' ').trim();
+  let charactersList = [];
+
   for (let start = 0; start < count; start += chunkSize) {
     const size = Math.min(chunkSize, count - start);
     const system = [
-      'You are a master short-film screenwriter and narrator.',
-      `Write an original cinematic story or narrated script for a ${duration}-second video, split into exactly ${count} scenes.`,
-      `You are writing scenes ${start + 1} to ${start + size} of ${count}. Return ONLY a JSON array of exactly ${size} strings, one spoken narration line per scene.`,
-      `Each line must be about ${targetWords} words so natural speech fills its ${secondsPerScene}-second scene naturally. Vivid, engaging, with hook, buildup, turn and payoff.`,
-      'If the user named main characters, describe them with exactly the same appearance words in every line where they appear.',
-      'Write in the same language/style as the user idea. Never copy the prompt word-for-word and never add headings, numbers or stage directions.',
-      lines.length ? 'Continue the same characters and topic seamlessly from the previous scenes. Do not repeat them.' : 'This is the opening of the story/video.',
-    ].join('\n');
+      'You are an award-winning film screenwriter, story narrator, and visual storyboard director.',
+      `Create a deeply engaging ${duration}-second story/video split into exactly ${count} scenes.`,
+      `You are writing scenes ${start + 1} to ${start + size} of ${count}.`,
+      'First analyze how many speaking characters exist in this story:',
+      '- Use "narrationMode": "single_narrator" whenever a narrator/single perspective tells the story (facts, history, devotional story, solo character story). In single_narrator mode, EVERY scene has speaker "Narrator".',
+      '- Use "narrationMode": "multi_character" ONLY when the story truly needs 2+ characters speaking direct dialogues back-and-forth (e.g. a conversation between two people). Keep speaker names consistent (e.g. "Narrator", "Arjun", "Meera").',
+      `Write spoken "narration" lines (~${targetWords} words each) in ${hindiScript ? 'natural Hindi (Devanagari script only, NEVER Romanized Hinglish/English fragments unless technical terms)' : 'the exact language of the user idea'} so natural speech fills each ${secondsPerScene}-second scene.`,
+      'CHARACTER & SETTING CONSISTENCY:',
+      region.isIndian || hindiScript
+        ? '- This is an INDIAN story: all human characters MUST be South Asian Indians with warm wheatish/brown Indian skin tones and authentic Indian clothing, homes, villages or cities.'
+        : '',
+      dharmikStory
+        ? '- THIS IS A HINDU / DHARMIK STORY: Every shrine/temple scene MUST explicitly describe a traditional Hindu stone Mandir (carved shikhara spire, saffron flags, brass temple bells, oil diyas, marigold garlands, murti/shivling sanctum) — NEVER a church, cross, cathedral, mosque or minaret!'
+        : '',
+      '- Define each recurring main character ONCE with exact visual traits (age, Indian face/skin tone, hair, exact clothing colors/style) and repeat those EXACT visual traits verbatim inside every "visual" field where that character appears!',
+      '- Each "visual" must be 22-45 English words depicting THAT exact narration line in one coherent 35mm cinematic frame (no collage, no split panels, no text/watermarks).',
+      'Return ONLY valid JSON matching:',
+      '{"narrationMode":"single_narrator"|"multi_character","characters":[{"name":"...","voiceType":"narrator|male|female|child|deep","appearance":"..."}],"characterBible":"concise <=220 char lock","scenes":[{"speaker":"Narrator","voiceType":"narrator","narration":"...","visual":"..."}]}',
+      `scenes MUST have exactly ${size} items in exact story order.`,
+    ].filter(Boolean).join('\n');
     const user = [
       `User idea: ${prompt}`,
-      lines.length ? `So far (do not repeat):\n${lines.slice(-4).join('\n')}` : '',
-      `Generate the ${size} narration lines for scenes ${start + 1} to ${start + size} now.`,
+      characterBible ? `LOCKED CHARACTER BIBLE & SETTING (MUST keep exact same appearance in every scene): ${characterBible}` : '',
+      charactersList.length ? `Cast so far: ${JSON.stringify(charactersList)}` : '',
+      lines.length ? `Previous scenes (continue seamlessly, do not repeat):\n${lines.slice(-4).map((l, idx) => `- ${l}`).join('\n')}` : '',
+      `Generate JSON for scenes ${start + 1} to ${start + size} now.`,
     ].filter(Boolean).join('\n\n');
     if (onProgress) {
-      try { await onProgress(`Story model scenes ${start + 1}-${start + size}/${count} likh raha hai…`); } catch { /* progress best-effort */ }
+      try { await onProgress(`Story & characters scenes ${start + 1}-${start + size}/${count} likhe ja rahe hain…`); } catch { /* progress best-effort */ }
     }
     try {
       const payload = await fetchModelCompletionWithRetry(
@@ -2158,8 +2280,8 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
         {
           model,
           stream: false,
-          temperature: 0.85,
-          max_tokens: Math.min(4500, Math.max(1000, size * 160)),
+          temperature: 0.75,
+          max_tokens: Math.min(5500, Math.max(1500, size * 260)),
           chat_template_kwargs: { enable_thinking: false },
           messages: [
             { role: 'system', content: system },
@@ -2171,21 +2293,65 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
       );
       const content = payload?.choices?.[0]?.message?.content;
       const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
-      let chunkLines = [];
-      const arrayStart = raw.indexOf('[');
-      const arrayEnd = raw.lastIndexOf(']');
-      if (arrayStart !== -1 && arrayEnd > arrayStart) {
+      let chunkScenes = [];
+      const objStart = raw.indexOf('{');
+      const objEnd = raw.lastIndexOf('}');
+      if (objStart !== -1 && objEnd > objStart) {
         try {
-          const parsed = JSON.parse(raw.slice(arrayStart, arrayEnd + 1));
-          if (Array.isArray(parsed)) {
-            chunkLines = parsed.map((item) => String(typeof item === 'string' ? item : item?.text || item?.line || '').trim()).filter(Boolean);
+          const parsed = JSON.parse(raw.slice(objStart, objEnd + 1));
+          if (!lockedMode && parsed?.narrationMode) {
+            lockedMode = parsed.narrationMode === 'multi_character' ? 'multi_character' : 'single_narrator';
           }
-        } catch { /* try plain lines below */ }
+          if (!charactersList.length && Array.isArray(parsed?.characters)) {
+            charactersList = parsed.characters.slice(0, 6);
+          }
+          if (parsed?.characterBible && String(parsed.characterBible).trim().length > 15) {
+            const modelLock = String(parsed.characterBible).replace(/\s+/g, ' ').trim().slice(0, 260);
+            if (!characterBible || !characterBible.toLowerCase().includes(modelLock.slice(0, 40).toLowerCase())) {
+              characterBible = [modelLock, characterBible].filter(Boolean).join(' ').slice(0, 460);
+            }
+          }
+          if (Array.isArray(parsed?.scenes)) {
+            chunkScenes = parsed.scenes;
+          } else if (Array.isArray(parsed?.lines)) {
+            chunkScenes = parsed.lines;
+          }
+        } catch { /* try JSON array or lines below */ }
       }
-      if (!chunkLines.length) {
-        chunkLines = raw.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+      if (!chunkScenes.length) {
+        const arrayStart = raw.indexOf('[');
+        const arrayEnd = raw.lastIndexOf(']');
+        if (arrayStart !== -1 && arrayEnd > arrayStart) {
+          try {
+            const parsedArr = JSON.parse(raw.slice(arrayStart, arrayEnd + 1));
+            if (Array.isArray(parsedArr)) chunkScenes = parsedArr;
+          } catch { /* fallback to plain lines */ }
+        }
       }
-      lines.push(...chunkLines.slice(0, size).map((line) => String(line).replace(/\s+/g, ' ').trim()));
+      if (!chunkScenes.length) {
+        chunkScenes = raw.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+      }
+
+      for (const item of chunkScenes.slice(0, size)) {
+        if (typeof item === 'string') {
+          const cleanLine = item.replace(/\s+/g, ' ').trim();
+          if (cleanLine) {
+            lines.push(cleanLine);
+            visuals.push('');
+            speakers.push({ speaker: 'Narrator', voiceType: String(job?.voice || 'auto') });
+          }
+        } else if (item && typeof item === 'object') {
+          const nar = String(item.narration || item.text || item.line || item.dialogue || '').replace(/\s+/g, ' ').trim();
+          const vis = String(item.visual || item.imagePrompt || item.image || '').replace(/\s+/g, ' ').trim();
+          const spk = String(item.speaker || 'Narrator').replace(/\s+/g, ' ').trim() || 'Narrator';
+          const vtype = String(item.voiceType || 'auto').trim().toLowerCase();
+          if (nar) {
+            lines.push(nar);
+            visuals.push(vis);
+            speakers.push({ speaker: spk, voiceType: vtype });
+          }
+        }
+      }
     } catch (err) {
       if (!lines.length) throw err;
       break;
@@ -2193,11 +2359,41 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   }
 
   lines.length = Math.min(lines.length, count);
+  visuals.length = Math.min(visuals.length, lines.length);
+  speakers.length = Math.min(speakers.length, lines.length);
   if (!lines.length) throw new Error('Story model ne koi script nahi di.');
   while (lines.length < count) {
     const idx = lines.length;
-    lines.push(String(baseCaptions[idx] || lines[idx % lines.length] || `Scene ${idx + 1}`).replace(/\s+/g, ' ').trim());
+    const prevIdx = idx % lines.length;
+    lines.push(String(baseCaptions[idx] || lines[prevIdx] || `Scene ${idx + 1}`).replace(/\s+/g, ' ').trim());
+    visuals.push(visuals[prevIdx] || '');
+    speakers.push(speakers[prevIdx] || { speaker: 'Narrator', voiceType: String(job?.voice || 'auto') });
   }
+
+  // Persist cast & visual prompts directly onto job so voice & image stages stay 100% synced
+  if (characterBible) job.characterBible = characterBible;
+  if (charactersList.length) job.storyCharacters = charactersList;
+  const distinctSpeakers = new Set(speakers.map((s) => String(s?.speaker || 'Narrator').trim().toLowerCase()));
+  const multiActive = lockedMode === 'multi_character' && distinctSpeakers.size >= 2;
+  job.narrationMode = multiActive ? 'multi_character' : 'single_narrator';
+  job.storySpeakers = multiActive
+    ? speakers
+    : speakers.map(() => ({ speaker: 'Narrator', voiceType: String(job?.voice || 'auto') }));
+  const validVisuals = visuals.filter(Boolean).length;
+  if (validVisuals >= Math.ceil(count * 0.7)) {
+    job.imagePrompts = lines.map((line, i) => withCharacterBible(
+      visuals[i] || fallbackLineImagePrompts(job, line, null)[0],
+      job.characterBible,
+    ));
+  }
+  await updateMediaJob(job, {
+    characterBible: job.characterBible,
+    storyCharacters: job.storyCharacters,
+    narrationMode: job.narrationMode,
+    storySpeakers: job.storySpeakers,
+    ...(Array.isArray(job.imagePrompts) && job.imagePrompts.length ? { imagePrompts: job.imagePrompts } : {}),
+  }).catch(() => {});
+
   return lines.map((line, index) => line || baseCaptions[index] || `Scene ${index + 1}`);
 }
 
@@ -3126,8 +3322,12 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
   push(requested || 'auto');
   // exact=1 me sirf wahi model — Qwen maango to Qwen hi chalega ya clear error.
   if (!options.exactModel) {
-    // Saare NVIDIA image models unlock/try. Requested pehle, baaki fallback.
-    for (const item of NVIDIA_NIM_IMAGE_MODELS) push(item.id);
+    // Fast verified models pehle; multi-scene videos me slow (4+ min timeout) models skip karo.
+    const multiScene = (Number(options?.beatTotal) || Number(options?.job?.sceneCount) || 1) > 1;
+    for (const item of NVIDIA_NIM_IMAGE_MODELS) {
+      if (multiScene && item.status === 'slow' && item.id !== requested) continue;
+      push(item.id);
+    }
   }
   if (!chain.length) chain.push(requested || 'black-forest-labs/flux-3-image-klein');
 
@@ -3202,18 +3402,21 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   } else if (spec.kind === 'flux-klein3') {
     body.cfg_scale = 3.5;
     body.samples = 1;
+    body.seed = 100 + (Number(options?.beatIndex) || 0) * 97 + (Number(options?.qaAttempt) || 0) * 13;
   } else if (spec.kind === 'flux-klein2') {
     body.cfg_scale = 1;
     body.samples = 1;
+    body.seed = 100 + (Number(options?.beatIndex) || 0) * 97 + (Number(options?.qaAttempt) || 0) * 13;
   } else if (spec.kind === 'flux-dev') {
     body.cfg_scale = 3.5;
     body.mode = 'base';
     body.samples = 1;
+    body.seed = 100 + (Number(options?.beatIndex) || 0) * 97 + (Number(options?.qaAttempt) || 0) * 13;
   } else if (spec.kind === 'flux-generic') {
     body.cfg_scale = spec.cfgScale || 4;
     body.mode = 'base';
     body.samples = 1;
-    body.seed = 42;
+    body.seed = 100 + (Number(options?.beatIndex) || 0) * 97 + (Number(options?.qaAttempt) || 0) * 13;
   }
   const timeout = Number(spec.timeoutMs) || (spec.status === 'slow' ? 150_000 : 45_000);
   const response = await nvidiaPost(`/v1/genai/${modelId}`, body, key, timeout);
@@ -3509,7 +3712,10 @@ async function generateImageSmart(prompt, options = {}) {
   const requestedRaw = String(options.provider || DEFAULT_IMAGE_PROVIDER).toLowerCase();
   const requested = (!options.exactModel && requestedRaw === 'pollinations') ? 'auto' : (options.provider || DEFAULT_IMAGE_PROVIDER);
   const useAuto = requested === 'auto';
-  const order = useAuto ? configuredImageProviders() : [requested];
+  let order = useAuto ? configuredImageProviders() : [requested];
+  if (useAuto && options.noStockFallback && order.some((p) => p !== 'stock')) {
+    order = order.filter((p) => p !== 'stock');
+  }
   if (!order.length) {
     throw new Error(
       'Koi free image provider configured nahi hai. Local PC kholein ya Settings me Cloudflare/Hugging Face free token daalo.',
@@ -3708,8 +3914,12 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
     : (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : 'image/jpeg');
   const b64 = bytes.toString('base64');
   const region = effectiveJobRegionFeel(job || { regionFeel: options.regionFeel, songGenre: options.songGenre });
+  const isHinduDharmik = region.id === 'devotional' || /\b(dharmik|bhakti|mandir|temple|puja|aarti|shiva|krishna|ram|hanuman|durga|ganesh|vedic|sanatan)\b/i.test(`${expectedPrompt} ${job?.prompt || ''}`);
   const regionRule = region.isIndian
     ? '4. CULTURAL AUTHENTICITY (INDIAN FEEL LOCKED): If human characters appear in the image, they MUST look authentically South Asian / Indian (Indian features, warm Indian skin tones, Indian setting/attire). Set qualityOk=false and include "non-Indian/East Asian/Western character" in issues if any depicted character clearly looks East Asian/Chinese/Japanese or Caucasian.'
+    : '';
+  const faithRule = isHinduDharmik
+    ? '5. RELIGIOUS / TEMPLE ACCURACY (HINDU MANDIR LOCKED): When a temple, shrine, or sacred place appears for a Hindu/Dharmik story, it MUST look like an authentic traditional Hindu Indian temple (carved stone shikhara dome, saffron flags, brass temple bells, diyas, murti/shivling). Set qualityOk=false and include "wrong religious architecture (church/cross/mosque shown instead of Hindu temple)" in issues if ANY Christian church, cross, cathedral, mosque dome, crescent, or minaret appears!'
     : '';
   const qaInstructions = [
     'You are a strict AI video quality & safety inspector.',
@@ -3719,6 +3929,7 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
     '2. ANATOMY: Every human/character must have normal, complete anatomy — BOTH eyes clearly present and normal (not missing, hollow, melted, or severely distorted), normal nose/mouth, natural hands with normal 5 fingers (no extra/missing/fused fingers, no missing hands), complete arms/legs/feet (no missing/extra/twisted limbs or fused bodies). Note: if there are no characters in the scene (e.g. pure landscape/temple/city), anatomyOk=true.',
     '3. QUALITY & SCENE MATCH: Single clean frame (no 2x2/collage split panels), no garbled AI gibberish text/watermarks, and the image MUST visually depict the intended clean scene description above (set qualityOk=false if completely off-topic, e.g. stars/nebula/screenshot when temple/person/forest was requested).',
     ...(regionRule ? [regionRule] : []),
+    ...(faithRule ? [faithRule] : []),
     'Reply ONLY valid JSON with exact keys: {"safe":boolean,"anatomyOk":boolean,"qualityOk":boolean,"issues":["short specific defects if any"],"summary":"one concise sentence"}.',
   ].join('\n');
 
@@ -3868,6 +4079,9 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
   if (/non-indian|east asian|chinese|western|caucasian/.test(issueText)) {
     fixes.push('STRICTLY South Asian Indian ethnicity, warm Indian skin tone, Indian facial features, authentic Indian attire');
   }
+  if (/religious|church|cross|mosque|minaret/.test(issueText)) {
+    fixes.push('traditional ancient Hindu stone mandir temple architecture with shikhara dome, saffron flags, brass bells, oil diyas, marigold garlands, NO Christian church, NO cross, NO mosque dome');
+  }
   if (/collage|panel|split|grid|text|watermark/.test(issueText)) {
     fixes.push('single unified full-frame photograph, zero split panels, zero text overlay');
   }
@@ -3881,7 +4095,7 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
   const angleHint = angles[attempt % angles.length];
   const region = effectiveJobRegionFeel(job);
   const regionHint = region.isIndian ? 'South Asian Indian characters, authentic Indian atmosphere' : '';
-  const core = String(job.identityCore || '').trim() || String(job.characterBible || '').trim().slice(0, 220);
+  const core = String(job.characterBible || '').trim().slice(0, 240) || String(job.identityCore || '').trim();
   const safeBase = enforceFamilySafePrompt(basePrompt);
   const combined = [
     core,
@@ -3914,15 +4128,16 @@ async function generateVerifiedSceneImage({
   const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
   const baseText = `${prompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}`;
 
-  // Retry order: high-quality APIs first; Pollinations permanently removed due to low quality.
-  const apiFallbacks = [
+  // Retry order: high-quality AI image providers only when available (Openverse stock sirf tab jab koi AI image key na ho, warna church/mosque/wrong faces aa jate hain).
+  const aiFallbacks = [
     ...(nvidiaApiKey || jobProviderKeys(job).nvidiaKey ? ['nvidia'] : []),
     ...(geminiKeyCandidates({ job }).length ? ['gemini'] : []),
-    ...(agnesApiKey || jobProviderKeys(job).agnesKey ? ['agnes'] : []),
     ...(cloudflareAccount && cloudflareToken ? ['cloudflare'] : []),
     ...(hfToken ? ['huggingface'] : []),
-    'stock',
+    ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
+    ...(bingCookie ? ['bing'] : []),
   ];
+  const apiFallbacks = aiFallbacks.length ? aiFallbacks : ['stock'];
   const providerChain = provider === 'auto'
     ? ['auto', ...apiFallbacks]
     : ['chatgpt', 'arena'].includes(provider)
@@ -3957,12 +4172,16 @@ async function generateVerifiedSceneImage({
           job,
           beatIndex: sceneIndex,
           beatTotal: totalScenes,
+          qaAttempt: attempt,
+          noStockFallback: aiFallbacks.length > 0,
           ...editSource,
         })
         : await fetchImageResult(refinedPrompt, job.imageModel, activeProvider, job.ratio, 1, {
           job,
           beatIndex: sceneIndex,
           beatTotal: totalScenes,
+          qaAttempt: attempt,
+          noStockFallback: aiFallbacks.length > 0,
           ...editSource,
         });
       usedProvider = result.provider || activeProvider;
@@ -4252,12 +4471,12 @@ function normalizeVisualizersForJob(visualizers, type = 'story', visualizerConfi
 async function createMediaJob(payload = {}) {
   const id = `mj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   // MP3-only Studio project me user text nahi likhta — uploaded audio hi prompt ka kaam karta hai.
-  const fullPrompt = String(payload.prompt || '').trim()
+  const fullPrompt = cleanMediaPrompt(String(payload.prompt || '').trim())
     || (payload.audioPath ? 'Create a cinematic music video from the uploaded audio track.' : '');
   const requestedType = ['story', 'song', 'meme', 'cartoon', 'visualizer'].includes(payload.type) ? payload.type : '';
   const type = requestedType || (payload.visualizerConfig?.enabled ? 'visualizer' : (payload.audioPath ? 'song' : 'story'));
-  // Storyboard (table + per-scene image prompts) 1200 chars me nahi aata — use 20k for stories.
-  const prompt = (fullPrompt || (type === 'visualizer' ? `Vizzy.io Audio Visualizer (${payload.visualizerConfig?.styleId || 'ncs_circle_cyan'})` : '')).slice(0, type === 'story' ? 20_000 : 1200);
+  // Storyboard (table + per-scene image prompts) 1200 chars me nahi aata — lambi 7-10 min stories ke liye 60k chars allow.
+  const prompt = (fullPrompt || (type === 'visualizer' ? `Vizzy.io Audio Visualizer (${payload.visualizerConfig?.styleId || 'ncs_circle_cyan'})` : '')).slice(0, type === 'story' ? 60_000 : 1200);
   if (!prompt) throw new Error('Prompt ya uploaded MP3 chahiye.');
   const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
   const style = String(payload.style || inferMediaStyle(prompt, type)).slice(0, 60);
@@ -4334,22 +4553,27 @@ async function createMediaJob(payload = {}) {
     .reduce((sum, asset) => sum + (Number(asset.duration) || 0), 0);
   const storyboard = type === 'story' ? parseStoryboard(prompt) : null;
   const requestedDuration = Number(payload.durationSeconds) || 0;
-  // User ke text me likha duration ("15 मिनट", "10 minutes") — AI usi length ka video banaye.
-  const promptDuration = collectDurationSeconds(prompt);
+  // User ke text me likha duration ("7 se 10 minet", "15 मिनट") ya poori likhi story ke words se estimate:
+  const storyBodyText = cleanMediaPrompt(String(payload.storyText || prompt || ''));
+  const promptDuration = collectDurationSeconds(storyBodyText);
+  const estimatedStoryDur = estimateStoryDurationFromText(storyBodyText);
   // Uploaded MP3 ki asli length hamesha match karegi — 12s track ka 15s video nahi.
-  // Audio ho to minimum 5s, warna 15s (text-only story ke liye).
+  // Agar client default fallback 60s aaya ho par user ki story 7-10 min ki hai to 60s par mat roko!
+  const effectiveRequested = (requestedDuration === 60 && Math.max(promptDuration, estimatedStoryDur) > 65)
+    ? Math.max(promptDuration, estimatedStoryDur)
+    : requestedDuration;
   const minDuration = storyAudioDuration > 0 || audioDuration > 0 ? 5 : 15;
   const durationSeconds = Math.min(1200, Math.max(minDuration,
     storyAudioDuration > 0
       ? Math.round(storyAudioDuration)
       : audioDuration > 0
         ? Math.round(audioDuration)
-        : requestedDuration > 0
-          ? Math.round(requestedDuration)
+        : effectiveRequested > 0
+          ? Math.round(effectiveRequested)
           : sourceVideoDuration > 0
             ? Math.round(sourceVideoDuration)
-            : promptDuration > 0
-              ? Math.round(promptDuration)
+            : Math.max(promptDuration, estimatedStoryDur) > 0
+              ? Math.max(promptDuration, estimatedStoryDur)
               : storyboard?.durationSeconds || 60,
   ));
   const rawRequestedScenes = Number(payload.sceneCount) || 0;
@@ -4617,7 +4841,12 @@ async function runStudioImageJob(job) {
     });
     const source = String(job.storyAudioText || job.prompt || '').trim();
     const captions = splitCaptions(source, job.sceneCount);
-    const creds = mediaTtsCredentials.get(job.id) || {};
+    const storedCreds = mediaTtsCredentials.get(job.id) || {};
+    const jobKeys = jobProviderKeys(job);
+    const creds = {
+      key: storedCreds.key || jobKeys.nvidiaKey || nvidiaApiKey || process.env.NVIDIA_API_KEY || '',
+      baseUrl: storedCreds.baseUrl || UPSTREAM_BASE,
+    };
     let lineImages = [];
     let visualBeats = [];
     // Resume par saved visual beats wahi rehte hain — taaki ChatGPT chat me
@@ -6338,7 +6567,12 @@ async function runMediaJob(job) {
       }
     }
 
-    const creds = mediaTtsCredentials.get(job.id) || {};
+    const storedCreds = mediaTtsCredentials.get(job.id) || {};
+    const jobKeys = jobProviderKeys(job);
+    const creds = {
+      key: storedCreds.key || jobKeys.nvidiaKey || nvidiaApiKey || process.env.NVIDIA_API_KEY || '',
+      baseUrl: storedCreds.baseUrl || UPSTREAM_BASE,
+    };
     // Mood/subject lock pehle lagao — visual storyboard aur fallback prompts dono isi ko follow karenge.
     await applyStudioVisualIdentity(job);
     await updateMediaJob(job, {
@@ -6374,17 +6608,41 @@ async function runMediaJob(job) {
         progress: 18,
       });
     } else if (job.type === 'story' || job.type === 'cartoon' || job.type === 'meme') {
+      const promptWordCount = String(job.prompt || '').trim().split(/\s+/).filter(Boolean).length;
+      const promptSentences = String(job.prompt || '').split(/(?<=[.!?।])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+      const isWrittenFullStory = promptWordCount >= 80 && promptSentences.length >= 6;
       if (Array.isArray(job.storyboardLines) && job.storyboardLines.length >= 2) {
         captions = job.storyboardLines.slice(0, job.sceneCount);
-        await updateMediaJob(job, { step: `Storyboard ke ${captions.length} scenes mil gaye — unhi par voice aur images…`, progress: 16 });
+        const cast = detectStoryCastFromLines(captions, job);
+        job.narrationMode = cast.narrationMode;
+        job.storySpeakers = cast.speakers;
+        captions = cast.spokenLines;
+        await updateMediaJob(job, { step: `Storyboard ke ${captions.length} scenes mil gaye (${cast.narrationMode === 'multi_character' ? 'multi-character' : '1 narrator voice'})…`, progress: 16 });
       } else if (savedStoryLines.length >= 2) {
+        const cast = detectStoryCastFromLines(savedStoryLines.slice(0, job.sceneCount), job);
+        job.narrationMode = cast.narrationMode;
+        job.storySpeakers = cast.speakers;
         await updateMediaJob(job, { step: `Saved story mil gayi — ${captions.length} lines wahin se resume…`, progress: 16 });
+      } else if (isWrittenFullStory) {
+        captions = packWrittenStoryIntoScenes(job.prompt, Math.max(job.sceneCount, Math.min(60, promptSentences.length)));
+        job.sceneCount = captions.length;
+        const cast = detectStoryCastFromLines(captions, job);
+        job.narrationMode = cast.narrationMode;
+        job.storySpeakers = cast.speakers;
+        captions = cast.spokenLines;
+        await updateMediaJob(job, {
+          sceneCount: captions.length,
+          narrationMode: job.narrationMode,
+          storySpeakers: job.storySpeakers,
+          step: `Aapki poori ${captions.length}-scene story ready (${cast.narrationMode === 'multi_character' ? 'multi-character cast' : '1 single AI narrator'})…`,
+          progress: 12,
+        });
       } else {
         try {
           captions = await generateStoryScriptWithModel(job, creds, captions, async (note) => {
             await updateMediaJob(job, { step: note, progress: 9 });
           });
-          await updateMediaJob(job, { step: 'Asli story likhi gayi — ab usi par natural voice…', progress: 12 });
+          await updateMediaJob(job, { step: `Asli story likhi gayi (${job.narrationMode === 'multi_character' ? 'multi-character cast' : 'single narrator voice lock'})…`, progress: 12 });
         } catch (err) {
           captions = buildStoryScript(job, captions);
           await updateMediaJob(job, { step: `Story model unavailable (${String(err.message || err).slice(0, 90)}) — local script use kar rahe hain…`, progress: 12 });
@@ -6588,7 +6846,7 @@ async function runMediaJob(job) {
                 progress: 21 + Math.round((done / Math.max(1, total)) * 4),
               });
             },
-            { allowExpand: !audioPath && !job.storyAudioPath },
+            { allowExpand: !audioPath && !job.storyAudioPath, job },
           );
           narrationPath = timed.outPath;
           // Voice timings ke hisaab se visualBeats & duration sync karo — koi bhi line half-cut na ho!
@@ -12240,9 +12498,11 @@ async function runTool(name, args, root = WORKSPACE) {
 
     if (name === 'create_video_studio_project') {
       const category = String(args.category || '').toLowerCase().trim();
-      const promptText = String(args.prompt || '').trim();
+      const promptText = cleanMediaPrompt(String(args.prompt || '').trim());
       if (!promptText) return 'Error: video prompt required hai.';
-      const duration = Math.min(1200, Math.max(15, Number(args.durationSeconds) || 60));
+      const promptDur = collectDurationSeconds(promptText);
+      const rawArgDur = Number(args.durationSeconds) || 0;
+      const duration = Math.min(1200, Math.max(15, promptDur > 0 ? promptDur : (rawArgDur || 60)));
       const preset = VIDEO_STUDIO_PRESETS.find((item) => category.includes(item.id))
         || VIDEO_STUDIO_PRESETS.find((item) => category === 'cartoon' && item.id === 'cartoon')
         || VIDEO_STUDIO_PRESETS[0];
@@ -12252,7 +12512,7 @@ async function runTool(name, args, root = WORKSPACE) {
       const style = /cartoon|anime|comic/.test(category) ? 'cartoon'
         : /comedy|meme|funny/.test(category) ? 'meme' : 'cinematic';
       const job = await createMediaJob({
-        prompt: `${duration} second ${category || 'cinematic'} pro video. ${promptText}`,
+        prompt: promptText,
         chatId: args.chatId,
         type,
         category,
@@ -13850,28 +14110,34 @@ function edgeParseFrames(buffer) {
   return { frames, rest: buffer.subarray(offset) };
 }
 
-function edgeVoiceFor(rawVoice, text) {
+function edgeVoiceFor(rawVoice, text, forceLang = null, speakerVariant = 0) {
   const preset = resolveVoicePreset(rawVoice);
-  const voiceName = String(preset.gemini || '').toLowerCase();
-  const devanagari = (String(text).match(/[\u0900-\u097F]/g) || []).length;
-  const hindi = devanagari >= 8;
-  const child = /puck|galaxy|child|bright/.test(voiceName);
-  const male = /charon|deep|male/.test(voiceName);
+  const key = `${String(rawVoice || '')} ${String(preset.gemini || '')}`.toLowerCase();
+  const str = String(text || '');
+  const devanagari = (str.match(/[\u0900-\u097F]/g) || []).length;
+  const hinglishHint = /\b(hindi|hinglish|bhakti|dharmik|mandir|bhagwan|kahani|katha|aur|ek|tha|thi|kya|hai|nahi|hum|tum|mera|meri|uska|uski|gaon|raja|sant|rishi)\b/i.test(str);
+  const hindi = forceLang ? forceLang === 'hindi' : (devanagari >= 4 || hinglishHint);
+  const child = /puck|galaxy|child|bright|kid/.test(key);
+  const deep = /charon|deep|heavy|elder/.test(key);
+  const male = deep || /charon|male|mard|husband|boy|man|prabhat|madhur/.test(key);
+
   if (hindi) {
+    const pitchShift = child ? '+24Hz' : deep ? '-12Hz' : speakerVariant >= 2 ? (male ? '-8Hz' : '+8Hz') : '+0Hz';
     return {
       name: male ? 'hi-IN-MadhurNeural' : 'hi-IN-SwaraNeural',
-      pitch: child ? '+28Hz' : '+0Hz',
-      rate: child ? '+5%' : '+2%',
+      pitch: pitchShift,
+      rate: child ? '+4%' : '+0%',
       volume: '+8%',
       language: 'hi-IN',
     };
   }
+  const pitchShift = child ? '+22Hz' : deep ? '-12Hz' : speakerVariant >= 2 ? (male ? '-8Hz' : '+8Hz') : '+0Hz';
   return {
-    name: male ? 'en-US-GuyNeural' : (child ? 'en-US-JennyNeural' : 'en-US-AriaNeural'),
-    pitch: child ? '+24Hz' : '+0Hz',
-    rate: child ? '+5%' : '+1%',
+    name: male ? 'en-IN-PrabhatNeural' : (child ? 'en-US-JennyNeural' : 'en-IN-NeerjaNeural'),
+    pitch: pitchShift,
+    rate: child ? '+4%' : '+0%',
     volume: '+6%',
-    language: 'en-US',
+    language: 'en-IN',
   };
 }
 
@@ -14004,12 +14270,68 @@ async function edgeSpeakChunk(text, style) {
   });
 }
 
-async function synthesizeEdgeNarration(text, rawVoice, outPath) {
-  const chunks = edgeTextChunks(text);
+async function synthesizeEdgeNarration(text, rawVoice, outPath, options = {}) {
+  const chunks = edgeTextChunks(text, options.maxChunkChars || 850);
   if (!chunks.length) throw new Error('Narration text khaali hai.');
-  const style = edgeVoiceFor(rawVoice, text);
-  const pieces = [];
-  for (const chunk of chunks) pieces.push(await edgeSpeakChunk(chunk, style));
+  const style = options.style || edgeVoiceFor(rawVoice, text, options.language || null, 0);
+  const speakWithRetry = async (chunk) => {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await edgeSpeakChunk(chunk, style);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) await sleep(350 * (attempt + 1));
+      }
+    }
+    throw lastErr || new Error('Edge TTS chunk failed.');
+  };
+
+  const pieces = new Array(chunks.length);
+  let idxCursor = 0;
+  const workers = Math.min(3, chunks.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (true) {
+      const idx = idxCursor++;
+      if (idx >= chunks.length) break;
+      pieces[idx] = await speakWithRetry(chunks[idx]);
+    }
+  }));
+
+  if (pieces.length === 1) {
+    const audio = pieces[0];
+    if (!audio || audio.length < 1500) throw new Error('Edge neural voice audio khaali hai.');
+    await writeFile(outPath, audio);
+    return outPath;
+  }
+
+  // Multi-chunk MP3s (e.g. 7-10 min story): FFmpeg concat se clean single MP3 container banao taaki full duration dikhe!
+  const bin = await ffmpegExecutable('ffmpeg').catch(() => null);
+  const tmpDir = path.join(os.tmpdir(), `edge-cat-${Date.now()}-${randomBytes(3).toString('hex')}`);
+  if (bin) {
+    try {
+      await mkdir(tmpDir, { recursive: true });
+      const listLines = [];
+      for (let i = 0; i < pieces.length; i += 1) {
+        const partPath = path.join(tmpDir, `p${i}.mp3`);
+        await writeFile(partPath, pieces[i]);
+        listLines.push(`file '${partPath.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
+      }
+      const listFile = path.join(tmpDir, 'list.txt');
+      await writeFile(listFile, listLines.join('\n'), 'utf8');
+      const res = await runCommand(bin, [
+        '-y', '-f', 'concat', '-safe', '0', '-i', listFile,
+        '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
+        outPath,
+      ], 180_000);
+      if (res?.code === 0 && await fileUsable(outPath, 2000)) {
+        return outPath;
+      }
+    } catch { /* fallback to Buffer.concat below */ }
+    finally {
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   const audio = Buffer.concat(pieces);
   if (audio.length < 2000) throw new Error('Edge neural voice audio khaali hai.');
   await writeFile(outPath, audio);
@@ -14020,14 +14342,17 @@ async function synthesizeEdgeNarration(text, rawVoice, outPath) {
 async function createStoryAudio(payload = {}) {
   const text = String(payload.text || '').replace(/\r\n/g, '\n').trim();
   if (text.length < 10) throw new Error('Story text bahut chhoti hai.');
-  if (text.length > 20_000) throw new Error('Story 20,000 characters se lambi hai.');
+  if (text.length > 60_000) throw new Error('Story 60,000 characters se lambi hai.');
   const voice = String(payload.voice || 'auto').slice(0, 40);
+  const fullLang = (/[\u0900-\u097F]/.test(text) || /\b(hindi|hinglish|bhakti|dharmik|mandir|kahani|katha|aur|ek|tha|thi)\b/i.test(text))
+    ? 'hindi'
+    : 'english';
   const id = `tts_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const directory = path.join(WORKSPACE, 'media-jobs', id);
   await mkdir(directory, { recursive: true });
   let file = path.join(directory, 'story-audio.mp3');
   try {
-    await synthesizeEdgeNarration(text, voice, file);
+    await synthesizeEdgeNarration(text, voice, file, { language: fullLang });
   } catch {
     // Edge network block ho to Windows ka local neural voice use karo.
     file = path.join(directory, 'story-audio.wav');
@@ -14158,21 +14483,20 @@ async function synthesizeAiNarration(text, voice, outPath, key, baseUrl) {
   throw lastError || new Error('AI voice unavailable.');
 }
 
-async function synthesizeNaturalNarration(text, voice, outPath, creds) {
+async function synthesizeNaturalNarration(text, voice, outPath, creds, edgeOptions = {}) {
   const preset = resolveVoicePreset(voice);
-  // 1) Google Gemini TTS (jab user ne free key di ho) — sabse natural.
+  // Consistent voice priority: Edge Neural with locked style/language first (never switch engines mid-story!).
+  if (!edgeOptions.forceGemini && !edgeOptions.preferAiOnly) {
+    try {
+      return await synthesizeEdgeNarration(text, voice, outPath, edgeOptions);
+    } catch {
+      // Edge network completely unreachable -> fallback below.
+    }
+  }
   if (geminiToken) {
     try {
       return await synthesizeGeminiNarration(text, preset.gemini, outPath, geminiToken);
-    } catch {
-      // Key invalid ya model unavailable — niche wale free neural voice par chalein.
-    }
-  }
-  // 2) Microsoft Edge neural voice — bina key ke, male/female/child, Hindi support.
-  try {
-    return await synthesizeEdgeNarration(text, voice, outPath);
-  } catch {
-    // Network block ho to OpenAI-compatible / SAPI fallback.
+    } catch { /* next fallback */ }
   }
   return synthesizeAiNarration(text, preset.openai, outPath, creds?.key, creds?.baseUrl);
 }
@@ -14203,6 +14527,32 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
   const list = Array.isArray(lines) ? lines.map((line) => String(line || '').trim()).filter(Boolean) : [];
   if (!list.length) throw new Error('Narration ke liye story lines nahi mili.');
 
+  // Cast & single-narrator vs multi-character voice locking:
+  // Jab story me sirf 1 narrator/character ho to POORI video ek hi AI voice me chalegi;
+  // jab 2+ bolne wale characters hon tabhi alag-alag locked voices milengi!
+  const jobRef = options?.job || {};
+  const cast = detectStoryCastFromLines(list, jobRef);
+  const fullStoryText = `${jobRef?.prompt || ''}\n${list.join('\n')}`;
+  const defaultNarratorStyle = edgeVoiceFor(voice, fullStoryText, cast.language, 0);
+  const speakerStyleMap = new Map();
+  let variantCounter = 0;
+  const resolveSpeakerStyle = (idx) => {
+    if (cast.narrationMode !== 'multi_character') {
+      return { speakerKey: 'Narrator', voiceHint: voice, style: defaultNarratorStyle };
+    }
+    const meta = cast.speakers[idx] || { speaker: 'Narrator', voiceType: voice || 'auto' };
+    const spkKey = String(meta.speaker || 'Narrator').trim() || 'Narrator';
+    const spkLow = spkKey.toLowerCase();
+    if (!speakerStyleMap.has(spkLow)) {
+      const hint = (meta.voiceType && meta.voiceType !== 'auto' && meta.voiceType !== 'narrator')
+        ? meta.voiceType
+        : (spkLow === 'narrator' ? (voice || 'auto') : (variantCounter % 2 === 0 ? 'male' : 'female'));
+      const style = edgeVoiceFor(hint, fullStoryText, cast.language, variantCounter++);
+      speakerStyleMap.set(spkLow, { speakerKey: spkKey, voiceHint: hint, style });
+    }
+    return speakerStyleMap.get(spkLow);
+  };
+
   // Step 1: Parallel (up to 5 concurrent) + cache duplicate text + resume already saved valid chunks.
   const synthFiles = new Array(list.length).fill(null);
   const textCache = new Map();
@@ -14214,8 +14564,9 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
     while (true) {
       const index = nextIdx++;
       if (index >= list.length) break;
-      const lineText = list[index];
-      const lineKey = `${String(voice || '')}::${lineText}`;
+      const lineText = cast.spokenLines[index] || list[index];
+      const spk = resolveSpeakerStyle(index);
+      const lineKey = `${spk.style.name}::${spk.style.pitch}::${lineText}`;
       const lineFile = path.join(directory, `voice-line-${String(index + 1).padStart(2, '0')}.mp3`);
       const wavFallback = path.join(directory, `voice-line-${String(index + 1).padStart(2, '0')}.wav`);
       let chosenFile = null;
@@ -14237,10 +14588,13 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
           if (!chosenFile) {
             const synthTask = (async () => {
               try {
-                await synthesizeNaturalNarration(lineText, voice, lineFile, creds);
+                await synthesizeNaturalNarration(lineText, spk.voiceHint, lineFile, creds, {
+                  style: spk.style,
+                  language: cast.language,
+                });
                 if (await fileUsable(lineFile, 1024)) return lineFile;
-              } catch { /* fallback to local neural SAPI below */ }
-              await synthesizeNarration(lineText, localVoiceName(voice), wavFallback);
+              } catch { /* fallback to local SAPI only when Edge fails all retries */ }
+              await synthesizeNarration(lineText, localVoiceName(spk.voiceHint), wavFallback);
               return wavFallback;
             })();
             textCache.set(lineKey, synthTask);

@@ -7066,13 +7066,32 @@ function detectRequestedDuration(text) {
   const raw = String(text || '');
   if (!raw.trim()) return 0;
   let total = 0;
-  const minutes = raw.match(/(\d+(?:\.\d+)?)\s*(?:मिनट|मिनटों|minute|minutes|min\b|mins\b)/i);
-  const seconds = raw.match(/(\d+(?:\.\d+)?)\s*(?:सेकंड|सेकेंड|second|seconds|sec\b|secs\b)/i);
-  if (minutes) total += Number(minutes[1]) * 60;
-  if (seconds) total += Number(seconds[1]);
-  if (!total) return 0;
-  // 1 se 20 minute tak — isse chhota/lamba clamp.
-  return Math.min(1200, Math.max(15, Math.round(total)));
+  const minutes = raw.match(/(\d+(?:\.\d+)?)\s*(?:मिनट|मिनटों|मिंट|minute|minutes|minet|minets|minit|minits|mint|mints|minuts|min\b|mins\b)/gi);
+  const seconds = raw.match(/(\d+(?:\.\d+)?)\s*(?:सेकंड|सेकेंड|second|seconds|sec\b|secs\b)/gi);
+  if (minutes) {
+    let maxMin = 0;
+    for (const m of minutes) {
+      const n = Number((/[\d.]+/.exec(m) || [])[0] || 0);
+      if (n > maxMin) maxMin = n;
+    }
+    total += maxMin * 60;
+  }
+  if (seconds) {
+    let maxSec = 0;
+    for (const s of seconds) {
+      const n = Number((/[\d.]+/.exec(s) || [])[0] || 0);
+      if (n > maxSec) maxSec = n;
+    }
+    total += maxSec;
+  }
+  if (total > 0) return Math.min(1200, Math.max(15, Math.round(total)));
+  // Agar user ne poori 7-10 min ki likhi hui story paste ki hai (100+ words) aur duration nahi likha:
+  const words = raw.trim().split(/\s+/).filter(Boolean).length;
+  if (words >= 100) {
+    const hindi = /[\u0900-\u097F]/.test(raw);
+    return Math.min(1200, Math.max(60, Math.round(words / (hindi ? 1.55 : 2.1))));
+  }
+  return 0;
 }
 
 // Studio me uploaded audio ka role-wise selection (voice / bgm / fallback).
@@ -7125,7 +7144,7 @@ function studioPayload() {
     style: /cartoon|anime|comic/.test(category) ? 'cartoon' : 'cinematic',
     // Studio prompt me "15 मिनट" likha hai to AI usi length ka video banaye.
     // MP3 upload ho to server ffprobe se uski asli length khud le lega.
-    durationSeconds: detectRequestedDuration(prompt) || Number(els.studioDuration.value) || 60,
+    durationSeconds: detectRequestedDuration(storyText || prompt) || Number(els.studioDuration.value) || 60,
     ratio: els.studioRatio.value || '16:9',
     sourceAssets: studioState.assets.filter((asset) => asset.role === 'scene')
       .map((asset) => ({ path: asset.path, kind: asset.kind, name: asset.name, duration: asset.duration })),
