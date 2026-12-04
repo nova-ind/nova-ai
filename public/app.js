@@ -5225,7 +5225,7 @@ function studioFallbackCatalog() {
     presets: [
       { id: 'hollywood', label: 'Hollywood magical', fx: ['cinematic', 'glow'], transitions: ['zoomin', 'fadeblack'], visualizers: [] },
       { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin'], visualizers: ['sparkle'] },
-      { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'glitch'], transitions: ['fadefast', 'pixelize'], visualizers: ['glitch'] },
+      { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'sharpen'], transitions: ['fadefast', 'wipeleft'], visualizers: [] },
       { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic'], transitions: ['radial', 'hblur'], visualizers: ['orbit'] },
       { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
       { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
@@ -7089,7 +7089,7 @@ function detectRequestedDuration(text) {
   const words = raw.trim().split(/\s+/).filter(Boolean).length;
   if (words >= 100) {
     const hindi = /[\u0900-\u097F]/.test(raw);
-    return Math.min(1200, Math.max(60, Math.round(words / (hindi ? 1.55 : 2.1))));
+    return Math.min(1200, Math.max(60, Math.round(words / (hindi ? 2.2 : 2.5))));
   }
   return 0;
 }
@@ -7165,7 +7165,8 @@ function studioPayload() {
     voice: voiceText,
     // Image mode = uploaded images se poori video | AI Video = har scene ka real AI clip.
     useAiVideo: studioMode === 'ai',
-    videoMode: studioMode === 'ai' ? 'ai' : 'images',
+    videoMode: studioMode,
+    loopMode: String(els.studioVizLoopMode?.value || studioState.vizConfig?.loopMode || 'single'),
     videoProvider: studioMode === 'ai' ? aiProvider : studioVideoProvider(),
     imageProvider: studioImageProvider(),
     imageModel: settings.mediaModels.image,
@@ -7401,6 +7402,11 @@ function studioAudioEndSeconds(job) {
       if (end > maxEnd) maxEnd = end;
     }
   }
+  const liveAudioDur = Number(studioState.audio?.duration);
+  if (Number.isFinite(liveAudioDur) && liveAudioDur > maxEnd) maxEnd = liveAudioDur;
+  if (!maxEnd && (job.narrationPath || job.audioPath || job.bgmPath)) {
+    maxEnd = Number(job.durationSeconds) || 0;
+  }
   return Math.max(0, Math.round(maxEnd * 100) / 100);
 }
 
@@ -7420,7 +7426,17 @@ function attachClipTrimHandlers(node, track, clip, job) {
   const durLabel = node.querySelector('.clip-dur');
 
   const setupHandle = (handle, isLeft) => {
+    const canRestoreDrag = () => Boolean(
+      (track.type === 'video' || track.type === 'image')
+      && clip.sceneIndex !== null && clip.sceneIndex !== undefined && !track.locked
+    );
     // Prevent native HTML5 clip drag from hijacking right/left edge resizing
+    handle.addEventListener('pointerenter', () => {
+      node.draggable = false;
+    });
+    handle.addEventListener('pointerleave', () => {
+      if (!node.classList.contains('trimming')) node.draggable = canRestoreDrag();
+    });
     handle.addEventListener('mousedown', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -7439,6 +7455,9 @@ function attachClipTrimHandlers(node, track, clip, job) {
       handle.classList.add('active');
       node.classList.add('trimming');
       const startX = e.clientX;
+      let lastClientX = e.clientX;
+      const lane = node.closest('.multi-track-lane');
+      const initialScrollLeft = lane ? lane.scrollLeft : 0;
       const initialStart = Number(clip.start) || 0;
       const initialDuration = Number(clip.duration) || 5;
       const initialEnd = initialStart + initialDuration;
@@ -7448,10 +7467,13 @@ function attachClipTrimHandlers(node, track, clip, job) {
 
       let currentStart = initialStart;
       let currentDuration = initialDuration;
+      let autoScrollRaf = 0;
 
-      const onPointerMove = (moveEvt) => {
-        const deltaPx = moveEvt.clientX - startX;
-        const deltaSec = deltaPx / Math.max(0.5, pps);
+      const recomputeFromPointer = () => {
+        const scrollDelta = lane ? (lane.scrollLeft - initialScrollLeft) : 0;
+        const deltaPx = (lastClientX - startX) + scrollDelta;
+        const deltaSec = deltaPx / Math.max(0.4, pps);
+        let snappedToAudio = false;
         if (isLeft) {
           const maxStart = Math.max(0, initialEnd - 0.3);
           const newStart = Math.max(0, Math.min(maxStart, initialStart + deltaSec));
@@ -7463,29 +7485,60 @@ function attachClipTrimHandlers(node, track, clip, job) {
         } else {
           let newDur = Math.max(0.3, initialDuration + deltaSec);
           const targetEnd = initialStart + newDur;
+          const snapTolSec = Math.max(2.0, 22 / Math.max(0.4, pps));
           // Magnetic snap to audio end when dragging near audio length (especially Single Image mode!)
-          if (audioEnd > 1 && Math.abs(targetEnd - audioEnd) <= 1.5 && audioEnd > initialStart + 0.3) {
+          if (audioEnd > 1 && Math.abs(targetEnd - audioEnd) <= snapTolSec && audioEnd > initialStart + 0.3) {
             newDur = audioEnd - initialStart;
+            snappedToAudio = true;
           }
           currentDuration = Math.round(newDur * 100) / 100;
           const reqPx = Math.round((initialStart + currentDuration) * pps);
           if (canvas && reqPx + 40 > (canvas.offsetWidth || 0)) {
-            canvas.style.width = `${reqPx + 80}px`;
+            canvas.style.width = `${reqPx + 120}px`;
+            if (els.studioTimelineScrollInner) els.studioTimelineScrollInner.style.width = `${reqPx + 120}px`;
           }
           node.style.width = `${Math.max(26, Math.round(currentDuration * pps))}px`;
         }
-        if (durLabel) durLabel.textContent = formatStudioClock(currentDuration);
+        if (durLabel) durLabel.textContent = snappedToAudio ? `${formatStudioClock(currentDuration)} ✓` : formatStudioClock(currentDuration);
         node.title = `${clip.label} · ${formatStudioClock(currentDuration)}`;
       };
 
+      const stepAutoScroll = () => {
+        autoScrollRaf = 0;
+        if (!lane || !node.classList.contains('trimming')) return;
+        const rect = lane.getBoundingClientRect();
+        let step = 0;
+        if (lastClientX > rect.right - 36) step = Math.min(28, Math.max(8, (lastClientX - (rect.right - 36)) * 0.6));
+        else if (lastClientX < rect.left + 36) step = -Math.min(28, Math.max(8, ((rect.left + 36) - lastClientX) * 0.6));
+        if (step !== 0) {
+          lane.scrollLeft = Math.max(0, lane.scrollLeft + step);
+          studioState.timelineScroll = lane.scrollLeft;
+          syncStudioTimelineScroll(true);
+          recomputeFromPointer();
+          autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+        }
+      };
+
+      const onPointerMove = (moveEvt) => {
+        lastClientX = moveEvt.clientX;
+        recomputeFromPointer();
+        if (lane && !autoScrollRaf) {
+          const rect = lane.getBoundingClientRect();
+          if (lastClientX > rect.right - 36 || lastClientX < rect.left + 36) {
+            autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+          }
+        }
+      };
+
       const finishTrim = async () => {
+        if (autoScrollRaf) cancelAnimationFrame(autoScrollRaf);
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', finishTrim);
         window.removeEventListener('pointercancel', finishTrim);
         try { handle.releasePointerCapture?.(e.pointerId); } catch {}
         handle.classList.remove('active');
         node.classList.remove('trimming');
-        node.draggable = wasDraggable;
+        node.draggable = wasDraggable || canRestoreDrag();
 
         if (currentStart === initialStart && currentDuration === initialDuration) return;
         clip.start = currentStart;
