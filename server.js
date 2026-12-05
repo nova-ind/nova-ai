@@ -4756,7 +4756,7 @@ async function createMediaJob(payload = {}) {
   }
   const sceneCount = (requestedScenes === 1 && (type === 'visualizer' || (studio && uploadedVisualCount === 1)))
     ? 1
-    : sceneCountForDuration(durationSeconds, 0, requestedScenes);
+    : sceneCountForDuration(durationSeconds, 0, requestedScenes, type);
 
   const job = {
     id,
@@ -14004,11 +14004,12 @@ function normalizeStudioAssets(input = []) {
   }).filter(Boolean).slice(0, 60);
 }
 
-function sceneCountForDuration(durationSeconds, bpm = 0, manual = 0) {
+function sceneCountForDuration(durationSeconds, bpm = 0, manual = 0, type = 'story') {
   if (manual > 0) return Math.min(60, Math.max(2, Math.round(manual)));
   const sec = Math.max(5, Number(durationSeconds) || 30);
-  // Pacing: Har image 4.0 se 6.0 second screen par ruke taaki viewer scene feel kar sake
-  const secondsPerScene = bpm > 130 ? 3.5 : (bpm > 90 ? 4.2 : 5.0);
+  const isNarrative = !bpm && ['story', 'cartoon', 'meme'].includes(String(type || 'story'));
+  // Long story (3-10 min) holds ~8.5-10s per scene (~20 spoken words) for smooth peaceful narration instead of 5s rapid flicker.
+  const secondsPerScene = bpm > 130 ? 3.5 : (bpm > 90 ? 4.2 : (isNarrative && sec >= 180 ? (sec >= 480 ? 10.0 : 9.0) : (isNarrative && sec >= 120 ? 7.5 : 5.0)));
   const count = Math.round(sec / secondsPerScene);
   return Math.min(60, Math.max(2, count));
 }
