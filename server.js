@@ -2227,6 +2227,7 @@ function detectStoryCastFromLines(lines = [], job = {}) {
     return { speaker: rawName, spoken: m[2].trim(), explicit: true };
   });
 
+  const userLockedVoice = Boolean(job?.voice && !/^(auto|natural)?$/i.test(String(job.voice).trim()));
   const existingSpeakers = Array.isArray(job?.storySpeakers) && job.storySpeakers.length === list.length
     ? job.storySpeakers
     : null;
@@ -2234,6 +2235,14 @@ function detectStoryCastFromLines(lines = [], job = {}) {
     || job?.mood === 'comedy'
     || /comedy|funny|joke|meme|humour|humor|hasya|mazedar/i.test(`${job?.category || ''} ${job?.prompt || ''}`);
   const explicitMultiPrompt = /\b(multi[- ]?character|multi[- ]?voice|alag[- ]?alag\s*(?:voice|awaaz|awaz)|dialogue|conversation|samvad|baat[- ]?cheet)\b/i.test(String(job?.prompt || ''));
+  if (userLockedVoice) {
+    return {
+      narrationMode: 'single_narrator',
+      language: isHindiStory ? 'hindi' : 'english',
+      speakers: list.map(() => ({ speaker: 'Narrator', voiceType: String(job.voice) })),
+      spokenLines: extracted.map((e) => e.spoken),
+    };
+  }
   if (existingSpeakers) {
     const nonNarratorLines = existingSpeakers.filter((s) => {
       const n = String(s?.speaker || 'Narrator').trim().toLowerCase();
@@ -2292,7 +2301,8 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   const comedyStory = job?.type === 'meme'
     || job?.mood === 'comedy'
     || /comedy|funny|joke|meme|humour|humor|hasya|mazedar|hansane|hasi|कॉमेडी|हास्य|मज़ाक|हँसी/i.test(`${job?.category || ''} ${prompt}`);
-  const explicitMultiRequested = /\b(multi[- ]?character|multi[- ]?voice|alag[- ]?alag\s*(?:voice|awaaz|awaz)|dialogue|conversation|samvad|baat[- ]?cheet)\b/i.test(prompt);
+  const userLockedVoice = Boolean(job?.voice && !/^(auto|natural)?$/i.test(String(job.voice).trim()));
+  const explicitMultiRequested = !userLockedVoice && /\b(multi[- ]?character|multi[- ]?voice|alag[- ]?alag\s*(?:voice|awaaz|awaz)|dialogue|conversation|samvad|baat[- ]?cheet)\b/i.test(prompt);
   const onCameraNarratorRequested = /\b(anchor|presenter|host\s*on\s*camera|youtuber|vlogger)\b/i.test(prompt);
   const region = effectiveJobRegionFeel(job);
   const wordsPerSec = hindiScript ? 2.2 : 2.5;
@@ -2308,13 +2318,15 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
 
   for (let start = 0; start < count; start += chunkSize) {
     const size = Math.min(chunkSize, count - start);
+    const isFirstChunk = start === 0;
+    const isLastChunk = start + size >= count;
     const system = [
       comedyStory
         ? 'You are an acclaimed Indian comedy writer, stand-up/sitcom showrunner, and visual storyboard director.'
         : 'You are an award-winning film screenwriter, story narrator, and visual storyboard director.',
       `Create a deeply engaging ${duration}-second ${comedyStory ? 'COMEDY video' : 'story/video'} split into exactly ${count} scenes.`,
       `You are writing scenes ${start + 1} to ${start + size} of ${count}.`,
-      comedyStory
+      comedyStory && !userLockedVoice
         ? [
             'COMEDY SCREENPLAY STRUCTURE & RULES:',
             '- Build genuine relatable humor with Setup -> Misunderstanding/Escalation -> Punchline -> Funny Reaction beats! Every scene should earn a real chuckle, NOT boring textbook narration.',
@@ -2323,12 +2335,19 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
             '- Every "visual" MUST show expressive animated facial reactions (shocked wide eyes, confused head scratch, deadpan stare, cheeky grin, dramatic hand gestures) in vivid lighting.',
           ].join('\n')
         : [
-            'NARRATION VOICE RULE:',
+            'NARRATION VOICE & PURE STORY RULE:',
             explicitMultiRequested
               ? '- Use "narrationMode": "multi_character" ONLY when 2+ story characters speak back-and-forth dialogues; otherwise keep "single_narrator".'
               : '- Use "narrationMode": "single_narrator" and "speaker": "Narrator" on EVERY scene so ONE consistent voice narrates the whole story start-to-end without switching voices mid-story.',
+            '- Start to end, output ONLY pure clean spoken story lines — zero stage notes, zero scene numbers, zero bullet headings, zero broken/invented words.',
           ].join('\n'),
-      `Write spoken "narration" lines (~${targetWords} words each) in ${hindiScript ? 'natural Hindi (Devanagari script only, NEVER Romanized Hinglish/English fragments unless technical terms)' : 'the exact language of the user idea'} so natural speech fills each ${secondsPerScene}-second scene.`,
+      isFirstChunk
+        ? `- INTRO RULE (Scene 1 ONLY): Begin Scene 1 naturally with a warm audience intro welcoming listeners and inviting them to Like, Share & Subscribe to the channel (${hindiScript ? 'e.g. "नमस्कार दोस्तों! आज की यह पावन/अद्भुत कहानी शुरू करने से पहले वीडियो को लाइक और शेयर करें, और हमारे चैनल को सब्सक्राइब ज़रूर करें। ..."' : 'e.g. "Welcome friends! Before we begin today\'s story, please like, share and subscribe to our channel..."'}), then smoothly introduce the opening scene in the same line!`
+        : '',
+      isLastChunk
+        ? `- OUTRO RULE (Final Scene ${count} ONLY): Conclude the story with a heartfelt moral and end naturally with a Channel Subscribe, Like & Share Outro (${hindiScript ? 'e.g. "...अगर यह कहानी आपको पसंद आई हो तो वीडियो को लाइक और शेयर करें, और ऐसे ही और कहानियों के लिए हमारे चैनल को सब्सक्राइब करना न भूलें!"' : 'e.g. "...If you enjoyed this story, please like, share, and subscribe to our channel for more!"'}).`
+        : '',
+      `Write spoken "narration" lines (~${targetWords} words each) in ${hindiScript ? '100% grammatically accurate, natural Hindi (Devanagari script only, NEVER invented words like जैसेट or broken grammar, NEVER Romanized Hinglish fragments)' : 'the exact language of the user idea'} so natural speech fills each ${secondsPerScene}-second scene.`,
       'CHARACTER & SCENE VISUAL MATCHING RULES:',
       onCameraNarratorRequested ? '' : '- "Narrator" / "Storyteller" is an OFF-SCREEN VOICEOVER ONLY — NEVER list Narrator in "characters[]" and NEVER draw a narrator standing, watching, or holding hands in any "visual"!',
       '- Depict the ACTUAL story protagonist(s) (e.g. the elderly devotee/sadhu, father, deity, villager) and the EXACT place, weather, props, and action described in THAT line\'s "narration". Every scene visual must match its narration line directly (zero generic standing-outside filler!).',
@@ -2537,8 +2556,8 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   if (charactersList.length) job.storyCharacters = charactersList;
   const nonNarratorSpeakers = speakers.filter((s) => !/^(narrator|storyteller|sutradhar|कथावाचक|सूत्रधार)$/i.test(String(s?.speaker || '').trim()));
   const distinctSpeakers = new Set(nonNarratorSpeakers.map((s) => String(s?.speaker || '').trim().toLowerCase()));
-  const enoughDialogueTurns = comedyStory || explicitMultiRequested || nonNarratorSpeakers.length >= Math.max(3, Math.ceil(lines.length * 0.25));
-  const multiActive = lockedMode === 'multi_character' && distinctSpeakers.size >= 1 && enoughDialogueTurns
+  const enoughDialogueTurns = !userLockedVoice && (comedyStory || explicitMultiRequested || nonNarratorSpeakers.length >= Math.max(3, Math.ceil(lines.length * 0.25)));
+  const multiActive = !userLockedVoice && lockedMode === 'multi_character' && distinctSpeakers.size >= 1 && enoughDialogueTurns
     && (new Set(speakers.map((s) => String(s?.speaker || 'Narrator').trim().toLowerCase())).size >= 2);
   job.narrationMode = multiActive ? 'multi_character' : 'single_narrator';
   job.storySpeakers = multiActive
@@ -2560,6 +2579,77 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   }).catch(() => {});
 
   return lines.map((line, index) => line || baseCaptions[index] || `Scene ${index + 1}`);
+}
+
+// Story likhne ke baad mandatory double-check pass — koi galat shabd, broken grammar ya intro/outro miss ho to sahi kare.
+async function proofreadStoryScriptWithModel(lines, job, creds, onProgress = null) {
+  const inputLines = Array.isArray(lines) ? lines.map((l) => String(l || '').trim()).filter(Boolean) : [];
+  if (!inputLines.length) return inputLines;
+  const key = String(creds?.key || '').trim();
+  if (!key) return inputLines;
+  const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
+  const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
+  const hindi = inputLines.some((l) => /[\u0900-\u097F]/.test(l))
+    || /\b(hindi|hinglish|bhakti|dharmik|mandir|kahani|katha)\b/i.test(String(job?.prompt || ''));
+  const batchSize = 30;
+  const output = [...inputLines];
+  for (let start = 0; start < inputLines.length; start += batchSize) {
+    const slice = inputLines.slice(start, start + batchSize);
+    const isFirst = start === 0;
+    const isLast = start + slice.length >= inputLines.length;
+    if (onProgress) {
+      try {
+        await onProgress(`Story double-check (${start + 1}-${start + slice.length}/${inputLines.length}) — galat shabd aur vakya sudhare ja rahe hain…`);
+      } catch { /* best effort */ }
+    }
+    const system = [
+      'You are an expert Hindi and English story copy-editor and proofreader.',
+      `Carefully proofread these ${slice.length} sequential narration lines (part of a ${inputLines.length}-line story).`,
+      hindi
+        ? 'Check EVERY Hindi word, spelling, matra, gender agreement, verb tense, and natural sentence flow. Replace any garbled/invented/wrong words (e.g. "जैसेट" -> proper clothing/shawl, "थकानी" -> "थकान", typos, awkward literal translations) with clean, natural literary Hindi in Devanagari.'
+        : 'Fix every spelling typo, broken grammar, awkward phrasing, or incomplete sentence while preserving the exact story meaning.',
+      'Ensure start-to-end pure spoken story ONLY — remove any meta prefixes like "Scene 1:", "Narrator:", or stage directions inside spoken lines.',
+      isFirst ? 'Line 1 MUST start with a natural warm Channel Subscribe/Like/Share intro leading seamlessly into the story opening.' : '',
+      isLast ? `Line ${slice.length} MUST conclude the story smoothly and end with a Channel Like/Share/Subscribe outro.` : '',
+      `Return ONLY valid JSON: {"lines":["corrected line 1", ...]} with EXACTLY ${slice.length} string items in the same order.`,
+    ].filter(Boolean).join('\n');
+    const user = slice.map((l, idx) => `${idx + 1}. ${l}`).join('\n');
+    try {
+      const payload = await fetchModelCompletionWithRetry(
+        `${base}/chat/completions`,
+        key,
+        {
+          model,
+          stream: false,
+          temperature: 0.2,
+          max_tokens: Math.min(5500, Math.max(1400, slice.length * 160)),
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+        },
+        60_000,
+        2,
+      );
+      const content = payload?.choices?.[0]?.message?.content;
+      const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
+      const s = raw.indexOf('{');
+      const e = raw.lastIndexOf('}');
+      if (s !== -1 && e > s) {
+        const parsed = JSON.parse(raw.slice(s, e + 1).replace(/,\s*([}\]])/g, '$1'));
+        if (Array.isArray(parsed?.lines)) {
+          for (let i = 0; i < slice.length; i += 1) {
+            const fixed = String(parsed.lines[i] || '').replace(/^\s*(?:scene|line)\s*\d+\s*[:.-]\s*/i, '').replace(/\s+/g, ' ').trim();
+            if (fixed.length >= 12) output[start + i] = fixed;
+          }
+        }
+      }
+    } catch {
+      // If proofread call temporarily fails, keep original valid line.
+    }
+  }
+  return output;
 }
 
 function fallbackImagePrompts(job, captions) {
@@ -4880,7 +4970,7 @@ async function createMediaJob(payload = {}) {
     storyboardStarts: storyboard?.sceneStarts || [],
     storyboardEnds: storyboard?.sceneEnds || [],
     narration: payload.narration !== false,
-    voice: String(payload.voice || '').slice(0, 120),
+    voice: parseRequestedVoice(prompt, payload.voice).slice(0, 120),
     analysis: null,
     // AI Video mode me har scene ka real AI clip banta hai — key/provider se independent.
     useAiVideo: payload.useAiVideo !== false && requestedVideoMode === 'ai',
@@ -6874,7 +6964,10 @@ async function runMediaJob(job) {
           captions = await generateStoryScriptWithModel(job, creds, captions, async (note) => {
             await updateMediaJob(job, { step: note, progress: 9 });
           });
-          await updateMediaJob(job, { step: `Asli story likhi gayi (${job.narrationMode === 'multi_character' ? 'multi-character cast' : 'single narrator voice lock'})…`, progress: 12 });
+          captions = await proofreadStoryScriptWithModel(captions, job, creds, async (note) => {
+            await updateMediaJob(job, { step: note, progress: 11 });
+          });
+          await updateMediaJob(job, { step: `Story double-check complete (${job.narrationMode === 'multi_character' ? 'multi-character cast' : 'single narrator voice lock'})…`, progress: 12 });
         } catch (err) {
           captions = buildStoryScript(job, captions);
           const cast = detectStoryCastFromLines(captions, job);
@@ -8455,7 +8548,7 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'create_video_studio_project',
-      description: 'One-shot Video Studio agent. Creates a CapCut-style project: writes the story/script, generates narration and images when no uploads are given, applies stacked FFmpeg FX, 58 available transitions, 10 beat visualizers, background music and audio FX, then renders the final MP4 with autosave/resume. Set durationSeconds exactly (180/300/360).',
+      description: 'One-shot Video Studio agent. Creates a CapCut-style project: writes the full story/script (with Channel Like/Share/Subscribe intro & outro), double-checks and fixes any Hindi/English grammar or wrong words, generates locked single-voice or multi-character narration and matching scene images, applies stacked FFmpeg FX, transitions, visualizers and BGM, then renders final MP4. Supports 5/10/15 min (durationSeconds: 300/600/900) and voice ("male", "female", "child", or Hindi presets male_1..male_5, female_1..female_5, child_1..child_5).',
       parameters: {
         type: 'object',
         properties: {
@@ -12481,7 +12574,15 @@ async function runTool(name, args, root = WORKSPACE) {
     }
 
     if (name === 'create_media_job') {
-      const job = await createMediaJob({ ...args, chatId: args.chatId });
+      const promptDur = collectDurationSeconds(args.prompt);
+      const rawDur = Number(args.durationSeconds) || 0;
+      const resolvedDur = Math.min(1200, Math.max(15, promptDur > 0 ? promptDur : (rawDur || 60)));
+      const job = await createMediaJob({
+        ...args,
+        durationSeconds: resolvedDur,
+        voice: parseRequestedVoice(args.prompt, args.voice),
+        chatId: args.chatId,
+      });
       if (args.__agentCreds) {
         mediaTtsCredentials.set(job.id, {
           key: args.__agentCreds.key || '',
@@ -12780,7 +12881,7 @@ async function runTool(name, args, root = WORKSPACE) {
         audioFx: args.audioFx || [],
         bpm: Number(args.bpm) || 0,
         narration: args.narration !== false,
-        voice: args.voice || '',
+        voice: parseRequestedVoice(promptText, args.voice),
         useAiVideo: false,
       });
       if (args.__agentCreds) {
@@ -13189,7 +13290,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'You are an AGENT. Complete the user\'s request end-to-end instead of only explaining how. Use tools whenever the task needs fresh information, files, code execution, or generated images, and keep using them until the task is actually done.',
     'CODE RULE: For any request to create/fix an app, website, code file, script or project, ALWAYS call write_file (and create_folder when needed). Write real complete files into the allowed folder. If the folder is empty, scaffold the whole project. Never only describe or paste code in chat without saving it.',
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
-    'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (6 min = 360, 5 min = 300, 3 min = 180), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
+    'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
     'VIDEO STUDIO RULE: For any request that says "video studio", "pro editor", "CapCut-like", "edit this uploaded video/image/MP3", or asks for stacked FX/transitions/visualizers, call create_video_studio_project instead of plain create_media_job. One command must handle the whole job: first analyze_media for every uploaded path, then create_video_studio_project with exact durationSeconds, category, sourceAssets, audioPath/bgmPath, fx, transitions, 10-type beat visualizers and narration. Never ask the user to choose each effect. The job autosaves every scene; if it already has completed scenes, resuming must continue from the next unfinished scene, never restart from scene 1.',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
@@ -14206,6 +14307,25 @@ async function analyzeSongAudio(inputPath) {
   }
 }
 
+// 15 Hindi Voice Profiles: 5 Men, 5 Women, 5 Children — har ek ke liye locked neural + acoustic formant preset.
+const HINDI_VOICE_PROFILES = {
+  male_1: { id: 'male_1', label: 'Aarav · Warm Storyteller (Male 1)', group: 'male', edgeHindi: 'hi-IN-MadhurNeural', edgeEnglish: 'en-IN-PrabhatNeural', pitch: '+0Hz', rate: '+0%', formant: 1.00 },
+  male_2: { id: 'male_2', label: 'Raghav · Deep Kathavachak (Male 2)', group: 'male', edgeHindi: 'hi-IN-MadhurNeural', edgeEnglish: 'en-IN-PrabhatNeural', pitch: '-10Hz', rate: '-4%', formant: 0.95 },
+  male_3: { id: 'male_3', label: 'Kabir · Energetic Youth (Male 3)', group: 'male', edgeHindi: 'hi-IN-MadhurNeural', edgeEnglish: 'en-IN-PrabhatNeural', pitch: '+6Hz', rate: '+5%', formant: 1.04 },
+  male_4: { id: 'male_4', label: 'Vikram · Bold Dramatic (Male 4)', group: 'male', edgeHindi: 'hi-IN-MadhurNeural', edgeEnglish: 'en-IN-PrabhatNeural', pitch: '-5Hz', rate: '+2%', formant: 0.97 },
+  male_5: { id: 'male_5', label: 'Maharaj Ji · Elder Sant (Male 5)', group: 'male', edgeHindi: 'hi-IN-MadhurNeural', edgeEnglish: 'en-IN-PrabhatNeural', pitch: '-14Hz', rate: '-7%', formant: 0.92 },
+  female_1: { id: 'female_1', label: 'Ananya · Natural Narrator (Female 1)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '+0Hz', rate: '+0%', formant: 1.00 },
+  female_2: { id: 'female_2', label: 'Meera · Devotional Soft (Female 2)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '-5Hz', rate: '-4%', formant: 0.98 },
+  female_3: { id: 'female_3', label: 'Kavya · Bright Expressive (Female 3)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '+6Hz', rate: '+4%', formant: 1.04 },
+  female_4: { id: 'female_4', label: 'Nandini · Mature Dramatic (Female 4)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '-9Hz', rate: '-2%', formant: 0.95 },
+  female_5: { id: 'female_5', label: 'Dadi Maa · Warm Elder (Female 5)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '-13Hz', rate: '-6%', formant: 0.92 },
+  child_1: { id: 'child_1', label: 'Chintu · Cute Boy (Child 1)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+14Hz', rate: '+4%', formant: 1.12 },
+  child_2: { id: 'child_2', label: 'Pihu · Sweet Girl (Child 2)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+18Hz', rate: '+3%', formant: 1.15 },
+  child_3: { id: 'child_3', label: 'Munna · Playful Kid (Child 3)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+12Hz', rate: '+7%', formant: 1.10 },
+  child_4: { id: 'child_4', label: 'Tanu · Innocent Kid (Child 4)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+16Hz', rate: '+0%', formant: 1.13 },
+  child_5: { id: 'child_5', label: 'Ladoo · Little Toddler (Child 5)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+20Hz', rate: '-2%', formant: 1.18 },
+};
+
 const VOICE_PRESETS = {
   auto: { gemini: 'Kore', openai: 'alloy', sapi: 'Microsoft Hazel Desktop' },
   male: { gemini: 'Charon', openai: 'onyx', sapi: 'Microsoft David Desktop' },
@@ -14215,6 +14335,49 @@ const VOICE_PRESETS = {
   child: { gemini: 'Puck', openai: 'alloy', sapi: 'Microsoft Zira Desktop' },
   bright: { gemini: 'Galaxy', openai: 'alloy', sapi: 'Microsoft Zira Desktop' },
 };
+
+function findHindiVoiceProfile(rawVoice) {
+  const key = String(rawVoice || '').trim().toLowerCase();
+  if (!key || key === 'auto' || key === 'natural') return null;
+  if (HINDI_VOICE_PROFILES[key]) return HINDI_VOICE_PROFILES[key];
+  if (key === 'male' || key === 'mard' || key === 'man') return HINDI_VOICE_PROFILES.male_1;
+  if (key === 'deep' || key === 'heavy' || key === 'elder') return HINDI_VOICE_PROFILES.male_2;
+  if (key === 'female' || key === 'woman' || key === 'lady') return HINDI_VOICE_PROFILES.female_1;
+  if (key === 'warm' || key === 'soft') return HINDI_VOICE_PROFILES.female_2;
+  if (key === 'child' || key === 'kid' || key === 'bright') return HINDI_VOICE_PROFILES.child_1;
+  const byName = Object.values(HINDI_VOICE_PROFILES).find((p) => {
+    const shortName = p.label.split('·')[0].trim().toLowerCase();
+    return key === shortName || key.includes(shortName);
+  });
+  return byName || null;
+}
+
+function parseRequestedVoice(promptText = '', explicitVoice = '') {
+  const rawExplicit = String(explicitVoice || '').trim();
+  if (rawExplicit && !/^(auto|natural)?$/i.test(rawExplicit)) {
+    const prof = findHindiVoiceProfile(rawExplicit);
+    return prof ? prof.id : rawExplicit;
+  }
+  const text = String(promptText || '').toLowerCase();
+  const explicitIdMatch = /\b(male_[1-5]|female_[1-5]|child_[1-5])\b/.exec(text);
+  if (explicitIdMatch) return explicitIdMatch[1];
+  for (const prof of Object.values(HINDI_VOICE_PROFILES)) {
+    const nameWord = prof.label.split('·')[0].trim().toLowerCase().replace(/\s+ji$/, '');
+    if (new RegExp(`\\b${nameWord}\\b.*(?:voice|awaz|awaaz|audio|mein|me)|(?:voice|awaz|awaaz|audio).*\\b${nameWord}\\b`, 'i').test(text)) {
+      return prof.id;
+    }
+  }
+  if (/\b(?:child|kid|bacch[aeo]|bacha|chota|bacchon)\b.*(?:voice|awaz|awaaz|audio|me|mein)|(?:voice|awaz|awaaz|audio).*\b(?:child|kid|bacch[aeo]|bacha|bacchon)\b/i.test(text)) {
+    return 'child_1';
+  }
+  if (/\b(?:female|woman|women|lady|mahila|aurat|ladki|girl)\b.*(?:voice|awaz|awaaz|audio|me|mein)|(?:voice|awaz|awaaz|audio).*\b(?:female|woman|women|lady|mahila|aurat|ladki|girl)\b/i.test(text)) {
+    return 'female_1';
+  }
+  if (/\b(?:male|man|men|mard|aadmi|ladka|boy)\b.*(?:voice|awaz|awaaz|audio|me|mein)|(?:voice|awaz|awaaz|audio).*\b(?:male|man|men|mard|aadmi|ladka|boy)\b/i.test(text)) {
+    return 'male_1';
+  }
+  return '';
+}
 
 function resolveVoicePreset(rawVoice) {
   const value = String(rawVoice || '').trim();
@@ -14230,6 +14393,8 @@ function resolveVoicePreset(rawVoice) {
       sapi: provider === 'sapi' ? name : VOICE_PRESETS.auto.sapi,
     };
   }
+  const prof = findHindiVoiceProfile(value);
+  if (prof) return { provider: 'auto', ...VOICE_PRESETS[prof.group] };
   const key = value.toLowerCase();
   if (/child|kid|bacha|bachcha/.test(key)) return { provider: 'auto', ...VOICE_PRESETS.child };
   if (/deep|dark|heavy/.test(key)) return { provider: 'auto', ...VOICE_PRESETS.deep };
@@ -14374,13 +14539,35 @@ function edgeParseFrames(buffer) {
   return { frames, rest: buffer.subarray(offset) };
 }
 
+function voiceFormantFilter(formant = 1) {
+  const ratio = Number(formant);
+  if (!Number.isFinite(ratio) || Math.abs(ratio - 1) <= 0.01) return '';
+  const clamped = Math.max(0.84, Math.min(1.25, ratio));
+  const rate = Math.round(24000 * clamped);
+  const inv = 1 / clamped;
+  // Preserve exact duration via asetrate+aresample+atempo chain while cleanly shifting vocal formants.
+  return `asetrate=${rate},aresample=24000,${tempoChain(inv)}`;
+}
+
 function edgeVoiceFor(rawVoice, text, forceLang = null, speakerVariant = 0) {
-  const preset = resolveVoicePreset(rawVoice);
-  const key = `${String(rawVoice || '')} ${String(preset.gemini || '')}`.toLowerCase();
   const str = String(text || '');
   const devanagari = (str.match(/[\u0900-\u097F]/g) || []).length;
   const hinglishHint = /\b(hindi|hinglish|bhakti|dharmik|mandir|bhagwan|kahani|katha|aur|ek|tha|thi|kya|hai|nahi|hum|tum|mera|meri|uska|uski|gaon|raja|sant|rishi)\b/i.test(str);
   const hindi = forceLang ? forceLang === 'hindi' : (devanagari >= 4 || hinglishHint);
+  const profile = findHindiVoiceProfile(rawVoice);
+  if (profile) {
+    return {
+      profileId: profile.id,
+      name: hindi ? profile.edgeHindi : profile.edgeEnglish,
+      pitch: profile.pitch,
+      rate: profile.rate,
+      volume: hindi ? '+8%' : '+6%',
+      language: hindi ? 'hi-IN' : 'en-IN',
+      formant: profile.formant || 1,
+    };
+  }
+  const preset = resolveVoicePreset(rawVoice);
+  const key = `${String(rawVoice || '')} ${String(preset.gemini || '')}`.toLowerCase();
   const child = /puck|galaxy|child|bright|kid/.test(key);
   const deep = /charon|deep|heavy|elder/.test(key);
   const male = deep || /charon|male|mard|husband|boy|man|prabhat|madhur/.test(key);
@@ -14388,26 +14575,30 @@ function edgeVoiceFor(rawVoice, text, forceLang = null, speakerVariant = 0) {
   if (hindi) {
     const pitchTable = ['+0Hz', '+8Hz', '-10Hz', '+14Hz'];
     const rateTable = ['+0%', '+4%', '-2%', '+6%'];
-    const pitchShift = child ? '+24Hz' : deep ? '-12Hz' : pitchTable[Math.abs(speakerVariant) % pitchTable.length];
-    const rateShift = child ? '+4%' : deep ? '-2%' : rateTable[Math.abs(speakerVariant) % rateTable.length];
+    const pitchShift = child ? '+14Hz' : deep ? '-10Hz' : pitchTable[Math.abs(speakerVariant) % pitchTable.length];
+    const rateShift = child ? '+4%' : deep ? '-4%' : rateTable[Math.abs(speakerVariant) % rateTable.length];
     return {
+      profileId: child ? 'child_1' : (deep ? 'male_2' : (male ? 'male_1' : 'female_1')),
       name: male ? 'hi-IN-MadhurNeural' : 'hi-IN-SwaraNeural',
       pitch: pitchShift,
       rate: rateShift,
       volume: '+8%',
       language: 'hi-IN',
+      formant: child ? 1.12 : (deep ? 0.95 : 1.0),
     };
   }
   const pitchTable = ['+0Hz', '+8Hz', '-10Hz', '+14Hz'];
   const rateTable = ['+0%', '+4%', '-2%', '+6%'];
-  const pitchShift = child ? '+22Hz' : deep ? '-12Hz' : pitchTable[Math.abs(speakerVariant) % pitchTable.length];
-  const rateShift = child ? '+4%' : deep ? '-2%' : rateTable[Math.abs(speakerVariant) % rateTable.length];
+  const pitchShift = child ? '+14Hz' : deep ? '-10Hz' : pitchTable[Math.abs(speakerVariant) % pitchTable.length];
+  const rateShift = child ? '+4%' : deep ? '-4%' : rateTable[Math.abs(speakerVariant) % rateTable.length];
   return {
+    profileId: child ? 'child_1' : (deep ? 'male_2' : (male ? 'male_1' : 'female_1')),
     name: male ? 'en-IN-PrabhatNeural' : (child ? 'en-US-JennyNeural' : 'en-IN-NeerjaNeural'),
     pitch: pitchShift,
     rate: rateShift,
     volume: '+6%',
     language: 'en-IN',
+    formant: child ? 1.12 : (deep ? 0.95 : 1.0),
   };
 }
 
@@ -14613,20 +14804,39 @@ async function createStoryAudio(payload = {}) {
   const text = String(payload.text || '').replace(/\r\n/g, '\n').trim();
   if (text.length < 10) throw new Error('Story text bahut chhoti hai.');
   if (text.length > 60_000) throw new Error('Story 60,000 characters se lambi hai.');
-  const voice = String(payload.voice || 'auto').slice(0, 40);
+  const voice = parseRequestedVoice(text, payload.voice) || String(payload.voice || 'auto').slice(0, 40);
   const fullLang = (/[\u0900-\u097F]/.test(text) || /\b(hindi|hinglish|bhakti|dharmik|mandir|kahani|katha|aur|ek|tha|thi)\b/i.test(text))
     ? 'hindi'
     : 'english';
+  const style = edgeVoiceFor(voice, text, fullLang, 0);
   const id = `tts_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const directory = path.join(WORKSPACE, 'media-jobs', id);
   await mkdir(directory, { recursive: true });
   let file = path.join(directory, 'story-audio.mp3');
   try {
-    await synthesizeEdgeNarration(text, voice, file, { language: fullLang });
+    await synthesizeEdgeNarration(text, voice, file, { language: fullLang, style });
   } catch {
     // Edge network block ho to Windows ka local neural voice use karo.
     file = path.join(directory, 'story-audio.wav');
     await synthesizeNarration(text, localVoiceName(voice), file);
+  }
+  const fChain = voiceFormantFilter(style?.formant);
+  if (fChain) {
+    const bin = await ffmpegExecutable('ffmpeg').catch(() => null);
+    if (bin) {
+      const shaped = `${file}.shaped${path.extname(file)}`;
+      const res = await runCommand(bin, [
+        '-y', '-hide_banner', '-loglevel', 'error',
+        '-i', file,
+        '-af', `${fChain}highpass=f=75`,
+        shaped,
+      ], 120_000).catch(() => null);
+      if (res?.code === 0 && await fileUsable(shaped, 1024)) {
+        await rename(shaped, file);
+      } else {
+        await rm(shaped, { force: true }).catch(() => {});
+      }
+    }
   }
   const duration = await probeAudioDuration(file) || await estimateStoryAudioDuration(file);
   if (!duration) throw new Error('Story audio ki length detect nahi hui.');
@@ -15010,17 +15220,23 @@ async function buildTimedNarration(lines, starts, ends, durationSeconds, voice, 
     const label = `line${inputIdx}`;
     const delayMs = Math.max(0, Math.round(speechStart * 1000));
     const tempo = Math.abs(speedFactor - 1) > 0.01 ? `atempo=${speedFactor.toFixed(3)},` : '';
+    const lineFormant = cast.narrationMode === 'multi_character'
+      ? voiceFormantFilter(resolveSpeakerStyle(i).style?.formant)
+      : '';
     inputs.push('-i', item.file);
-    filters.push(`[${inputIdx}:a]${tempo}adelay=${delayMs},volume=1.05[${label}]`);
+    filters.push(`[${inputIdx}:a]${lineFormant}${tempo}adelay=${delayMs},volume=1.05[${label}]`);
     labels.push(`[${label}]`);
   }
 
   const finalTarget = Math.min(1200, Math.max(actualDuration, Math.ceil(cursor + 0.25)));
   const outPath = path.join(directory, 'narration.wav');
+  const singleFormant = cast.narrationMode !== 'multi_character'
+    ? voiceFormantFilter(defaultNarratorStyle?.formant)
+    : '';
+  const voiceTailFilter = `${singleFormant}highpass=f=75,acompressor=threshold=-20dB:ratio=2.2,apad,atrim=0:${finalTarget.toFixed(3)}`;
   const mix = labels.length === 1
-    ? `[${labels[0].slice(1, -1)}]apad,atrim=0:${finalTarget.toFixed(3)}[aout]`
-    : `${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,`
-      + `apad,atrim=0:${finalTarget.toFixed(3)}[aout]`;
+    ? `[${labels[0].slice(1, -1)}]${voiceTailFilter}[aout]`
+    : `${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,${voiceTailFilter}[aout]`;
   const ffRes = await runCommand(bin, [
     '-y',
     ...inputs,

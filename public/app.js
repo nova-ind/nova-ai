@@ -7117,7 +7117,7 @@ function studioPayload() {
   }
   const category = els.studioCategory.value || 'story';
   const voice = els.studioVoice.value || 'auto';
-  const voiceText = { male: 'male', female: 'female', child: 'child', auto: '' }[voice] || '';
+  const voiceText = (!voice || voice === 'auto') ? '' : voice;
   // Uploaded voice MP3 hi narration hai — upar se AI voice mix mat karo.
   const uploadedVoice = Boolean(voiceAsset);
   if (uploadedVoice) els.studioNarration.checked = false;
@@ -9943,8 +9943,9 @@ function openSettings() {
     'gemini:Kore': 'female', 'gemini:Charon': 'male', 'gemini:Puck': 'child',
     'openai:nova': 'female', 'openai:onyx': 'male', 'openai:alloy': 'auto',
   };
-  const presetValue = ['auto', 'male', 'female', 'child'].includes(voiceValue)
-    ? voiceValue
+  const isKnownPreset = voiceValue === 'auto' || /^(?:male|female|child)(?:_[1-5])?$/i.test(voiceValue);
+  const presetValue = isKnownPreset
+    ? (voiceValue === 'male' ? 'male_1' : voiceValue === 'female' ? 'female_1' : voiceValue === 'child' ? 'child_1' : voiceValue.toLowerCase())
     : voicePresetMap[voiceValue] || 'custom';
   if (els.voicePreset) els.voicePreset.value = presetValue;
   els.voiceInput.value = presetValue === 'custom' ? voiceValue : '';
