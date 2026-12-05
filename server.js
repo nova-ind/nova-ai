@@ -2227,6 +2227,10 @@ function detectStoryCastFromLines(lines = [], job = {}) {
     return { speaker: rawName, spoken: m[2].trim(), explicit: true };
   });
 
+  const promptIdeaForStory = prompt
+    .replace(/\b(?:aarav|raghav|kabir|vikram|maharaj(?:\s+ji)?|ananya|meera|kavya|nandini|dadi(?:\s+maa)?|chintu|pihu|munna|tanu|ladoo|male|female|child|kid|bacch[aeo]|ladki|ladka)\s*(?:ki\s*)?(?:male|female|child|hindi)?\s*(?:voice|awaz|awaaz|audio)\s*(?:me|mein|se)?\s*(?:banaye|banao|bnaye|chahiye)?[.।]*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || prompt;
   const userLockedVoice = Boolean(job?.voice && !/^(auto|natural)?$/i.test(String(job.voice).trim()));
   const existingSpeakers = Array.isArray(job?.storySpeakers) && job.storySpeakers.length === list.length
     ? job.storySpeakers
@@ -2301,6 +2305,10 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
   const comedyStory = job?.type === 'meme'
     || job?.mood === 'comedy'
     || /comedy|funny|joke|meme|humour|humor|hasya|mazedar|hansane|hasi|कॉमेडी|हास्य|मज़ाक|हँसी/i.test(`${job?.category || ''} ${prompt}`);
+  const promptIdeaForStory = prompt
+    .replace(/\b(?:aarav|raghav|kabir|vikram|maharaj(?:\s+ji)?|ananya|meera|kavya|nandini|dadi(?:\s+maa)?|chintu|pihu|munna|tanu|ladoo|male|female|child|kid|bacch[aeo]|ladki|ladka)\s*(?:ki\s*)?(?:male|female|child|hindi)?\s*(?:voice|awaz|awaaz|audio)\s*(?:me|mein|se)?\s*(?:banaye|banao|bnaye|chahiye)?[.।]*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || prompt;
   const userLockedVoice = Boolean(job?.voice && !/^(auto|natural)?$/i.test(String(job.voice).trim()));
   const explicitMultiRequested = !userLockedVoice && /\b(multi[- ]?character|multi[- ]?voice|alag[- ]?alag\s*(?:voice|awaaz|awaz)|dialogue|conversation|samvad|baat[- ]?cheet)\b/i.test(prompt);
   const onCameraNarratorRequested = /\b(anchor|presenter|host\s*on\s*camera|youtuber|vlogger)\b/i.test(prompt);
@@ -2364,7 +2372,7 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
       `scenes MUST have exactly ${size} items in exact story order.`,
     ].filter(Boolean).join('\n');
     const user = [
-      `User idea: ${prompt}`,
+      `User idea: ${promptIdeaForStory}`,
       characterBible ? `LOCKED CHARACTER BIBLE & SETTING (MUST keep exact same appearance in every scene): ${characterBible}` : '',
       charactersList.length ? `Cast so far: ${JSON.stringify(charactersList)}` : '',
       lines.length ? `Previous scenes (continue seamlessly, do not repeat):\n${lines.slice(-4).map((l, idx) => `- ${l}`).join('\n')}` : '',
@@ -2591,7 +2599,7 @@ async function proofreadStoryScriptWithModel(lines, job, creds, onProgress = nul
   const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || '').trim();
   const hindi = inputLines.some((l) => /[\u0900-\u097F]/.test(l))
     || /\b(hindi|hinglish|bhakti|dharmik|mandir|kahani|katha)\b/i.test(String(job?.prompt || ''));
-  const batchSize = 30;
+  const batchSize = 12;
   const output = [...inputLines];
   for (let start = 0; start < inputLines.length; start += batchSize) {
     const slice = inputLines.slice(start, start + batchSize);
@@ -2606,11 +2614,11 @@ async function proofreadStoryScriptWithModel(lines, job, creds, onProgress = nul
       'You are an expert Hindi and English story copy-editor and proofreader.',
       `Carefully proofread these ${slice.length} sequential narration lines (part of a ${inputLines.length}-line story).`,
       hindi
-        ? 'Check EVERY Hindi word, spelling, matra, gender agreement, verb tense, and natural sentence flow. Replace any garbled/invented/wrong words (e.g. "जैसेट" -> proper clothing/shawl, "थकानी" -> "थकान", typos, awkward literal translations) with clean, natural literary Hindi in Devanagari.'
+        ? 'Check EVERY Hindi word, spelling, matra, gender agreement, verb tense, and natural sentence flow. Keep ONE consistent protagonist name across the whole story. Replace any garbled/invented/typo words (e.g. "भेटियों", "किम्वहनी", "जैसेट", "थकानी", "रघुव") with clean, real literary Hindi words in Devanagari.'
         : 'Fix every spelling typo, broken grammar, awkward phrasing, or incomplete sentence while preserving the exact story meaning.',
       'Ensure start-to-end pure spoken story ONLY — remove any meta prefixes like "Scene 1:", "Narrator:", or stage directions inside spoken lines.',
-      isFirst ? 'Line 1 MUST start with a natural warm Channel Subscribe/Like/Share intro leading seamlessly into the story opening.' : '',
-      isLast ? `Line ${slice.length} MUST conclude the story smoothly and end with a Channel Like/Share/Subscribe outro.` : '',
+      isFirst ? 'Line 1 MUST begin with a warm Channel Intro inviting viewers to Like, Share & Subscribe before the story starts.' : '',
+      isLast ? `Line ${slice.length} MUST conclude the story smoothly and end with a warm Channel Like, Share & Subscribe Outro.` : '',
       `Return ONLY valid JSON: {"lines":["corrected line 1", ...]} with EXACTLY ${slice.length} string items in the same order.`,
     ].filter(Boolean).join('\n');
     const user = slice.map((l, idx) => `${idx + 1}. ${l}`).join('\n');
@@ -2622,31 +2630,57 @@ async function proofreadStoryScriptWithModel(lines, job, creds, onProgress = nul
           model,
           stream: false,
           temperature: 0.2,
-          max_tokens: Math.min(5500, Math.max(1400, slice.length * 160)),
+          max_tokens: Math.min(4000, Math.max(1200, slice.length * 180)),
           chat_template_kwargs: { enable_thinking: false },
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: user },
           ],
         },
-        60_000,
+        90_000,
         2,
       );
       const content = payload?.choices?.[0]?.message?.content;
       const raw = typeof content === 'string' ? content : JSON.stringify(content || '');
+      let parsedLines = null;
       const s = raw.indexOf('{');
       const e = raw.lastIndexOf('}');
       if (s !== -1 && e > s) {
-        const parsed = JSON.parse(raw.slice(s, e + 1).replace(/,\s*([}\]])/g, '$1'));
-        if (Array.isArray(parsed?.lines)) {
-          for (let i = 0; i < slice.length; i += 1) {
-            const fixed = String(parsed.lines[i] || '').replace(/^\s*(?:scene|line)\s*\d+\s*[:.-]\s*/i, '').replace(/\s+/g, ' ').trim();
-            if (fixed.length >= 12) output[start + i] = fixed;
+        try {
+          const parsed = JSON.parse(raw.slice(s, e + 1).replace(/,\s*([}\]])/g, '$1'));
+          if (Array.isArray(parsed?.lines)) parsedLines = parsed.lines;
+        } catch {
+          const arrS = raw.indexOf('[');
+          const arrE = raw.lastIndexOf(']');
+          if (arrS !== -1 && arrE > arrS) {
+            try { parsedLines = JSON.parse(raw.slice(arrS, arrE + 1).replace(/,\s*([}\]])/g, '$1')); } catch {}
           }
+        }
+      }
+      if (Array.isArray(parsedLines)) {
+        for (let i = 0; i < slice.length; i += 1) {
+          const fixed = String(parsedLines[i] || '').replace(/^\s*(?:scene|line)\s*\d+\s*[:.-]\s*/i, '').replace(/\s+/g, ' ').trim();
+          if (fixed.length >= 12) output[start + i] = fixed;
         }
       }
     } catch {
       // If proofread call temporarily fails, keep original valid line.
+    }
+  }
+  // Deterministic Intro & Outro guarantee: start me Subscribe/Like/Share intro aur end me Outro hamesha ho.
+  if (output.length) {
+    if (!/(सब्सक्राइब|subscribe)/i.test(output[0])) {
+      const intro = hindi
+        ? 'नमस्कार दोस्तों, आज की यह पावन कहानी शुरू करने से पहले वीडियो को लाइक और शेयर करें, और हमारे चैनल को सब्सक्राइब ज़रूर करें।'
+        : 'Welcome friends! Before we begin today\'s story, please like, share, and subscribe to our channel.';
+      output[0] = `${intro} ${output[0]}`.trim();
+    }
+    const lastIdx = output.length - 1;
+    if (!/(सब्सक्राइब|subscribe)/i.test(output[lastIdx])) {
+      const outro = hindi
+        ? 'अगर आपको यह कहानी पसंद आई हो तो वीडियो को लाइक और शेयर करें, और ऐसे ही और कहानियों के लिए हमारे चैनल को सब्सक्राइब करना न भूलें!'
+        : 'If you enjoyed this story, please like and share this video, and subscribe to our channel for more!';
+      output[lastIdx] = `${output[lastIdx].replace(/[।.!?]*$/, '')}। ${outro}`.trim();
     }
   }
   return output;
@@ -14319,11 +14353,11 @@ const HINDI_VOICE_PROFILES = {
   female_3: { id: 'female_3', label: 'Kavya · Bright Expressive (Female 3)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '+6Hz', rate: '+4%', formant: 1.04 },
   female_4: { id: 'female_4', label: 'Nandini · Mature Dramatic (Female 4)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '-9Hz', rate: '-2%', formant: 0.95 },
   female_5: { id: 'female_5', label: 'Dadi Maa · Warm Elder (Female 5)', group: 'female', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-IN-NeerjaNeural', pitch: '-13Hz', rate: '-6%', formant: 0.92 },
-  child_1: { id: 'child_1', label: 'Chintu · Cute Boy (Child 1)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+14Hz', rate: '+4%', formant: 1.12 },
-  child_2: { id: 'child_2', label: 'Pihu · Sweet Girl (Child 2)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+18Hz', rate: '+3%', formant: 1.15 },
-  child_3: { id: 'child_3', label: 'Munna · Playful Kid (Child 3)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+12Hz', rate: '+7%', formant: 1.10 },
-  child_4: { id: 'child_4', label: 'Tanu · Innocent Kid (Child 4)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+16Hz', rate: '+0%', formant: 1.13 },
-  child_5: { id: 'child_5', label: 'Ladoo · Little Toddler (Child 5)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+20Hz', rate: '-2%', formant: 1.18 },
+  child_1: { id: 'child_1', label: 'Chintu · Cute Boy (Child 1)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+16Hz', rate: '+4%', formant: 1.18 },
+  child_2: { id: 'child_2', label: 'Pihu · Sweet Girl (Child 2)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+20Hz', rate: '+3%', formant: 1.21 },
+  child_3: { id: 'child_3', label: 'Munna · Playful Kid (Child 3)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+14Hz', rate: '+7%', formant: 1.16 },
+  child_4: { id: 'child_4', label: 'Tanu · Innocent Kid (Child 4)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+18Hz', rate: '+0%', formant: 1.19 },
+  child_5: { id: 'child_5', label: 'Ladoo · Little Toddler (Child 5)', group: 'child', edgeHindi: 'hi-IN-SwaraNeural', edgeEnglish: 'en-US-JennyNeural', pitch: '+22Hz', rate: '-2%', formant: 1.24 },
 };
 
 const VOICE_PRESETS = {
