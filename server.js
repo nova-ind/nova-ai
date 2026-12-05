@@ -1877,14 +1877,12 @@ function detectBholenathLock(job) {
 }
 
 function bholenathPromptForStyle(config, style) {
-  // NVIDIA NIM hard limit: prompt max 800 chars. Full master prompt config me safe hai;
-  // generation ke liye usi ka compact version bheja jaata hai (poori identity rules ke saath).
-  const realistic = 'IDENTITY LOCK: Lord Shiva/Bholenath, EXACT same youthful divine face every image: oval face, jaw, cheekbones, almond eyes, nose, lips, gentle smile, natural skin. SAME PERSON, never new/different/redesigned face, no age change, no doll/CGI/plastic. Ash-grey-blue glow, Tripund + third eye, matted jata bun, moon, Ganga, rudraksha, tiger skin, Trishul, damru. Keep same face across angles, poses, light and backgrounds. Correct anatomy: 5 fingers/5 toes, no deformed limbs. Photorealistic 35mm divine cinema. Negative: changed face, blurry/distorted face, text, watermark, logo.';
+  // NVIDIA NIM hard limit: prompt max 800 chars. Positive descriptive phrasing only (avoid "Negative: blurry..." in FLUX positive text).
+  const realistic = 'Lord Shiva / Bholenath: youthful South Asian Indian divine male face (oval face, defined jaw, almond eyes, calm serene smile), warm natural skin with subtle sacred ash glow, Tripund and third eye, matted jata bun with crescent moon, Ganga stream, rudraksha beads, saffron/tiger-skin traditional wrap, Trishul and damru, well-lit 35mm divine cinema.';
   if (style !== 'cartoon') return realistic;
   return realistic
-    .replace('Photorealistic 35mm divine cinema.', 'Premium divine cartoon, clean line art.')
-    .replace(', no doll/CGI/plastic', '')
-    .replace('natural skin.', 'consistent cartoon face.');
+    .replace('well-lit 35mm divine cinema.', 'premium 3D animated devotional art, sharp bright lighting.')
+    .replace('warm natural skin with subtle sacred ash glow', 'consistent celestial cartoon features');
 }
 
 function applyDefaultBholenathIdentity(job) {
@@ -3497,14 +3495,14 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
   throw workingModelError || lastError || new Error('NVIDIA NIM ne image nahi di.');
 }
 
-// NVIDIA NIM image prompt max 800 chars. Beech se katne se identity lock ya
-// scene description kho jata hai — isliye head (identity) aur tail (scene) dono rakhte hain.
+// NVIDIA NIM image prompt max 800 chars. Scene description hamesha sabse aage rehta hai,
+// isliye front-keep truncate karte hain — beech ka scene kabhi cut nahi hoga.
 function fitPromptBudget(prompt, max = 800) {
   const text = String(prompt || '').replace(/\s+/g, ' ').trim();
   if (text.length <= max) return text;
-  const head = text.slice(0, Math.floor(max * 0.45));
-  const tail = text.slice(-Math.floor(max * 0.5));
-  return `${head} … ${tail}`.slice(0, max);
+  const cut = text.slice(0, max - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace > Math.floor(max * 0.6) ? cut.slice(0, lastSpace) : cut).trim();
 }
 
 async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {}) {
@@ -4203,46 +4201,58 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
   const fixes = [];
   const issueText = (lastQa?.issues || []).join(' ').toLowerCase();
   if (lastQa && !lastQa.safe) {
-    fixes.push('modest complete traditional or casual clothing, fully dressed, wholesome family-friendly scene');
+    fixes.push('fully dressed in modest complete traditional Indian clothing and woollen shawl, wholesome devotional portrait');
+  }
+  if (/dark|blurry|dim/i.test(issueText)) {
+    fixes.push('bright warm golden daylight, crystal sharp focus, clear architectural detail');
   }
   if (/eye|face|pupil|head/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
-    fixes.push('crystal clear symmetrical human eyes with natural pupils, balanced facial features');
-  }
-  if (/finger|hand|palm/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
-    fixes.push('natural human hands with five properly shaped fingers, hands hidden naturally or cleanly posed');
-  }
-  if (/leg|foot|feet|arm|limb|body|proportion/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
-    fixes.push('complete natural arms, legs, and feet with proper anatomical proportions');
+    fixes.push('clear symmetrical human eyes, natural hands and balanced proportions');
   }
   if (/non-indian|east asian|chinese|western|caucasian/.test(issueText)) {
-    fixes.push('STRICTLY South Asian Indian ethnicity, warm Indian skin tone, Indian facial features, authentic Indian attire');
+    fixes.push('South Asian Indian ethnicity, warm Indian skin tone, traditional Indian attire');
   }
   if (/religious|church|cross|mosque|minaret/.test(issueText)) {
-    fixes.push('traditional ancient Hindu stone mandir temple architecture with shikhara dome, saffron flags, brass bells, oil diyas, marigold garlands, NO Christian church, NO cross, NO mosque dome');
+    fixes.push('traditional ancient Hindu stone mandir temple with carved shikhara dome, saffron flags, brass bells, oil diyas, marigold garlands');
   }
   if (/collage|panel|split|grid|text|watermark/.test(issueText)) {
-    fixes.push('single unified full-frame photograph, zero split panels, zero text overlay');
+    fixes.push('single unified full-frame photograph, clean unobstructed composition');
   }
   const angles = [
-    'wide cinematic framing',
-    'medium hero shot',
-    'natural 35mm film framing',
-    'dramatic balanced composition',
-    'crisp environmental portrait',
+    'well-lit wide 35mm establishing shot',
+    'clear medium shot with balanced lighting',
+    'bright crisp 35mm cinematic frame',
+    'warm golden-hour architectural and character view',
+    'clear sunlit wide scenic frame',
   ];
   const angleHint = angles[attempt % angles.length];
-  const region = effectiveJobRegionFeel(job);
-  const regionHint = region.isIndian ? 'South Asian Indian characters, authentic Indian atmosphere' : '';
-  const core = String(job.characterBible || '').trim().slice(0, 240) || String(job.identityCore || '').trim();
-  const safeBase = enforceFamilySafePrompt(basePrompt);
+  // Put primary scene FIRST so fitPromptBudget NEVER chops the actual scene action!
+  const cleanedScene = String(basePrompt || '')
+    .replace(/\s*(?:Character & setting lock|IDENTITY LOCK):[\s\S]*/i, '')
+    .replace(/\bdramatic movie lighting\b/gi, 'clear warm 35mm lighting')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const core = String(job.characterBible || '').replace(/Negative:[^.]*/gi, '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const safeScene = enforceFamilySafePrompt(cleanedScene || basePrompt);
   const combined = [
-    core,
-    regionHint,
-    safeBase,
+    safeScene,
     angleHint,
     ...fixes,
+    core ? `Consistent look: ${core}` : '',
   ].filter(Boolean).join('. ');
   return fitPromptBudget(combined, 800);
+}
+
+function buildSafeScenicFallbackPrompt(basePrompt, job = {}) {
+  const region = effectiveJobRegionFeel(job);
+  const devotional = region.id === 'devotional' || /\b(bhakti|dharmik|mandir|shiva|mahadev|krishna|ram|temple)\b/i.test(`${basePrompt} ${job?.prompt || ''}`);
+  if (devotional) {
+    return 'Wide sunlit architectural photograph of an ancient carved Indian stone Hindu Mandir in the snow-dusted Himalayas, fluttering saffron flags, brass temple bells, marigold flower garlands, glowing oil diyas on stone steps, peaceful mountains, clear sky, sharp 35mm cinematic photography, wholesome family-friendly scene.';
+  }
+  if (region.isIndian) {
+    return 'Wide bright sunlit 35mm photograph of a picturesque traditional Indian village and courtyard garden in golden morning light, warm stone architecture, marigold flowers, vibrant peaceful atmosphere, sharp focus, wholesome family-friendly scene.';
+  }
+  return 'Wide bright sunlit 35mm landscape photograph matching peaceful story atmosphere, rich natural light, clear scenic composition, sharp focus, wholesome family-friendly scene.';
 }
 
 async function generateVerifiedSceneImage({
@@ -4297,8 +4307,12 @@ async function generateVerifiedSceneImage({
 
     const available = providerChain.filter((p) => !deadProviders.has(p));
     const poolChain = available.length ? available : (aiFallbacks.length ? aiFallbacks : ['stock']);
-    const activeProvider = poolChain[attempt % poolChain.length] || 'auto';
-    const refinedPrompt = buildQaRefinedPrompt(baseText, lastQa, attempt, job);
+    // On final retries after any safety/darkness failure, use guaranteed-wholesome scenic architectural fallback with primary provider!
+    const useScenicSafe = Boolean(lastQa && !lastQa.safe && attempt >= Math.max(2, maxAttempts - 2));
+    const activeProvider = useScenicSafe ? (available[0] || provider) : (poolChain[attempt % poolChain.length] || 'auto');
+    const refinedPrompt = useScenicSafe
+      ? buildSafeScenicFallbackPrompt(baseText, job)
+      : buildQaRefinedPrompt(baseText, lastQa, attempt, job);
     const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
       ? { sourcePath: lastSceneFile }
       : {};
