@@ -15581,6 +15581,28 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const bounceFrames = Math.max(4, Math.round(fps * beatSeconds));
   await mkdir(directory, { recursive: true });
   const output = path.join(directory, 'final.mp4');
+  const tempOutput = path.join(directory, `final.tmp-${process.pid}-${Date.now()}.mp4`);
+
+  // Check FX / Transition track active states BEFORE building FFmpeg inputs so scene input durations
+  // include exact xfade overlap (prevents xfade from shrinking total video & freezing the last image early!).
+  const timelineTracks = Array.isArray(job.trackList) ? job.trackList : [];
+  const fxTrackInactive = timelineTracks.some((t) => t?.type === 'fx' && t.muted);
+  const trTrackInactive = timelineTracks.some((t) => t?.type === 'transition' && t.muted);
+
+  const resolvedTransitions = [];
+  for (let i = 1; i < count; i += 1) {
+    const sc = scenes[i] || {};
+    const cutOnly = trTrackInactive || Boolean(sc.transitionDisabled) || String(sc.transition || '').toLowerCase() === 'none';
+    const rawName = cutOnly ? 'fade' : (sc.transition || transitionNames[(i - 1) % transitionNames.length]);
+    const res = resolveXfadeTransition(rawName, cutOnly ? 0.04 : transition);
+    const xDur = cutOnly
+      ? 0.04
+      : Math.min(res.duration, Math.max(0.2, durations[i - 1] * 0.45), Math.max(0.2, durations[i] * 0.45));
+    resolvedTransitions.push({ ...res, cutOnly, xDur });
+  }
+  const inputDurations = durations.map((dur, index) => (
+    !plain && index < count - 1 ? dur + resolvedTransitions[index].xDur : dur
+  ));
 
   const args = [];
   for (let index = 0; index < count; index += 1) {
@@ -15588,7 +15610,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     const source = scene.video || scene.image;
     const absolute = path.resolve(WORKSPACE, String(source).replace(/\\/g, '/'));
     if (!pathInAllowedFolders(absolute)) throw new Error('Scene media allowed folder ke bahar hai.');
-    const inputDuration = index < count - 1 ? durations[index] + transition : durations[index];
+    const inputDuration = inputDurations[index];
     if (scene.video) {
       args.push('-stream_loop', '-1', '-t', inputDuration.toFixed(3), '-i', absolute);
     } else if (simple || plain) {
@@ -15602,7 +15624,6 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   let audioIndex = count;
   // Sirf valid (non-empty) audio inputs hi ffmpeg ko do — 0-byte wav poora render fail kar deta tha.
   const usableAudio = async (candidate) => (candidate && await fileUsable(candidate, 1024) ? candidate : null);
-  const timelineTracks = Array.isArray(job.trackList) ? job.trackList : [];
   const primaryAudioTrack = timelineTracks.find((t) => t?.type === 'audio');
   const audioNormBase = job.audioPath ? String(job.audioPath).replace(/\\/g, '/') : '';
   const mainAudioClip = primaryAudioTrack && audioNormBase
@@ -15667,37 +15688,13 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
   }
 
-  // Check FX / Transition track active states from multi-track timeline
-  const fxTrackInactive = timelineTracks.some((t) => t?.type === 'fx' && t.muted);
-  const trTrackInactive = timelineTracks.some((t) => t?.type === 'transition' && t.muted);
-
-  // Precompute exact visual scene start/end timestamps matching plain concat vs xfade transitions
-  const resolvedTransitions = [];
-  for (let i = 1; i < count; i += 1) {
-    const sc = scenes[i] || {};
-    const cutOnly = trTrackInactive || Boolean(sc.transitionDisabled) || String(sc.transition || '').toLowerCase() === 'none';
-    const rawName = cutOnly ? 'fade' : (sc.transition || transitionNames[(i - 1) % transitionNames.length]);
-    const res = resolveXfadeTransition(rawName, cutOnly ? 0.04 : transition);
-    resolvedTransitions.push({ ...res, cutOnly });
-  }
+  // Precompute exact visual scene start/end timestamps aligned to target duration
   const sceneWindows = [];
-  if (plain) {
+  {
     let cursor = 0;
     for (let i = 0; i < count; i += 1) {
       sceneWindows.push({ start: cursor, end: cursor + durations[i] });
       cursor += durations[i];
-    }
-  } else {
-    let acc = durations[0];
-    sceneWindows.push({ start: 0, end: durations[0] });
-    for (let i = 1; i < count; i += 1) {
-      const resolved = resolvedTransitions[i - 1];
-      const xDur = resolved.cutOnly
-        ? 0.04
-        : Math.min(resolved.duration, Math.max(0.2, durations[i] * 0.45), Math.max(0.2, acc * 0.45));
-      const offset = Math.max(0, acc - xDur);
-      sceneWindows.push({ start: offset, end: offset + durations[i] });
-      acc = offset + durations[i];
     }
   }
 
@@ -15764,8 +15761,8 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
       : Boolean((job.visualizers || []).includes('bounce') && !(job.visualizers || []).includes('shake'))
   );
   for (let index = 0; index < count; index += 1) {
-    const inputDuration = index < count - 1 ? durations[index] + transition : durations[index];
-    const frames = Math.max(2, Math.round(inputDuration * fps));
+    const inputDuration = inputDurations[index];
+    const frames = Math.max(2, Math.ceil(inputDuration * fps) + 2);
     let motionId = scenes[index].motionDisabled
       ? 'zoom_in_slow'
       : (hasCustomMotion
@@ -15799,7 +15796,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   }
 
   let current = scenes[0].renderLabel;
-  let accumulated = durations[0];
+  let accumulated = inputDurations[0];
   if (plain) {
     // Last-resort editor: xfade ke bina simple concat — FFmpeg ke almost saare builds me chaleta hai.
     const labels = scenes.map((scene) => `[${scene.renderLabel}]`).join('');
@@ -15810,16 +15807,14 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     for (let index = 1; index < count; index += 1) {
       const label = `x${index}`;
       const resolved = resolvedTransitions[index - 1];
-      const xDur = resolved.cutOnly
-        ? 0.04
-        : Math.min(resolved.duration, Math.max(0.2, durations[index] * 0.45), Math.max(0.2, accumulated * 0.45));
+      const xDur = resolved.xDur;
       const offset = Math.max(0, accumulated - xDur);
       filters.push(
         `[${current}][${scenes[index].renderLabel}]xfade=transition=${resolved.xfade}:duration=${xDur.toFixed(3)}`
         + `:offset=${offset.toFixed(3)}[${label}]`,
       );
       current = label;
-      accumulated = offset + durations[index];
+      accumulated = offset + inputDurations[index];
     }
   }
   // Apply FX & Beat Visualizers ONCE on the joined stream (saves ~90% RAM and 5x render time vs per-scene)!
@@ -15926,9 +15921,10 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     current = txtRes.current;
   }
 
-  const padToTarget = Math.max(0, target - accumulated + 0.5);
+  const padToTarget = Math.max(0, target - accumulated);
+  const padClause = padToTarget > 0.05 ? `tpad=stop_mode=clone:stop_duration=${(padToTarget + 0.1).toFixed(3)},` : '';
   filters.push(
-    `[${current}]tpad=stop_mode=clone:stop_duration=${padToTarget.toFixed(3)},`
+    `[${current}]${padClause}`
     + `trim=duration=${target.toFixed(3)},`
     + `fade=t=in:st=0:d=0.5,fade=t=out:st=${(target - 0.6).toFixed(3)}:d=0.6[vout]`,
   );
@@ -16000,7 +15996,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '160k',
     '-movflags', '+faststart',
-    output,
+    tempOutput,
   );
 
   await updateMediaJob(job, {
@@ -16012,21 +16008,27 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     step: `Final render — ${count} scenes · ${Math.round(target)}s · ${transitionNames.join('/')}`
       + (job.studio ? ` · ${(job.fx || []).length} FX · ${(job.visualizers || []).length} visualizers` : ''),
   });
-  await runFfmpegCommand(
-    bin,
-    args,
-    target,
-    (progress) => {
-      if (job.status !== 'rendering') return;
-      updateMediaJob(job, {
-        progress: 75 + Math.round(progress * 0.24),
-        step: `Render ${progress}% — timeline autosave ho rahi hai…`,
-      });
-    },
-    job.id,
-  );
-  const info = await stat(output);
-  if (!info.size) throw new Error('Final video ban nahi paya.');
+  try {
+    await runFfmpegCommand(
+      bin,
+      args,
+      target,
+      (progress) => {
+        if (job.status !== 'rendering') return;
+        updateMediaJob(job, {
+          progress: 75 + Math.round(progress * 0.24),
+          step: `Render ${progress}% — timeline autosave ho rahi hai…`,
+        });
+      },
+      job.id,
+    );
+    const info = await stat(tempOutput);
+    if (!info.size) throw new Error('Final video ban nahi paya.');
+    await rename(tempOutput, output);
+  } catch (err) {
+    await rm(tempOutput, { force: true }).catch(() => {});
+    throw err;
+  }
   for (const scene of job.scenes || []) scene.status = 'done';
   // Warm lightweight 480p preview proxy in background so player never lags on HD/2K/4K renders
   if ((Number(options?.height) || 720) > 480) {
