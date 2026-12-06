@@ -419,6 +419,15 @@
                 <option value="gemini">Gemini 2.5 Flash / Imagen · free API</option>
                 <option value="agnes">Agnes.ai · free API</option>
                 <option value="nvidia">NVIDIA NIM · free</option>
+                <option value="openrouter">OpenRouter · API</option>
+                <option value="together">Together AI · Flux</option>
+                <option value="siliconflow">SiliconFlow · Flux / Kolors</option>
+                <option value="fireworks">Fireworks AI · API</option>
+                <option value="openai">OpenAI · GPT-Image / DALL-E</option>
+                <option value="fal">Fal.ai · API</option>
+                <option value="replicate">Replicate · API</option>
+                <option value="stability">Stability AI · API</option>
+                <option value="custom">Custom / Saved Vault API</option>
                 <option value="chatgpt">ChatGPT · Nova-AI chat</option>
                 <option value="arena">Arena.ai · free</option>
                 <option value="bing">Bing Image Creator</option>
@@ -1135,8 +1144,18 @@
             <label for="imageProviderSelect">Image provider</label>
             <select id="imageProviderSelect">
               <option value="auto">Auto · best free first</option>
+              <option value="gemini">Gemini Imagen · Google AI</option>
               <option value="agnes">Agnes.ai · free API (key chahiye)</option>
               <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
+              <option value="openrouter">OpenRouter · API key</option>
+              <option value="together">Together AI · API key</option>
+              <option value="siliconflow">SiliconFlow · API key</option>
+              <option value="fireworks">Fireworks AI · API key</option>
+              <option value="openai">OpenAI · API key</option>
+              <option value="fal">Fal.ai · API key</option>
+              <option value="replicate">Replicate · API key</option>
+              <option value="stability">Stability AI · API key</option>
+              <option value="custom">Custom / Saved Vault API</option>
               <option value="chatgpt">ChatGPT Go · Nova-AI chat (login)</option>
               <option value="arena">Arena.ai · free image arena (login)</option>
               <option value="bing">Bing Image Creator · free</option>
@@ -1237,19 +1256,38 @@
 
         <div class="field media-vault-card">
           <label for="mediaVaultProvider">Image &amp; Video API Keys Vault <span class="value" id="mediaVaultCount">0 saved</span></label>
-          <p class="help">Jaise Chat model ki API key save hoti hai, waise hi yahan Image aur Video models ki <strong>multiple API keys</strong> save karein. Ek key ka limit/quota khatam hone par app automatic agli saved key par switch karegi (same model ke saath).</p>
+          <p class="help">Kisi bhi provider (NVIDIA, Gemini, Agnes, OpenAI, OpenRouter, Together, SiliconFlow, Fireworks, Fal, Replicate, Stability, HF, Cloudflare ya Custom API) ki <strong>multiple API keys</strong> save karein — key save hote hi us API ke saare image/video models automatic list me aa jayenge.</p>
           <div class="media-vault-form">
             <select id="mediaVaultProvider" aria-label="Image or Video API provider">
               <option value="nvidia">NVIDIA NIM · FLUX / Cosmos (nvapi-...)</option>
               <option value="gemini">Gemini / Google AI · Imagen / Veo / TTS</option>
               <option value="agnes">Agnes.ai · Image 2.5 &amp; Video v2.5</option>
+              <option value="openrouter">OpenRouter · Flux / Gemini / Image API</option>
+              <option value="together">Together AI · Flux / SDXL API</option>
+              <option value="siliconflow">SiliconFlow · Flux / Kolors API</option>
+              <option value="fireworks">Fireworks AI · Flux / SD API</option>
+              <option value="openai">OpenAI · GPT-Image / DALL-E</option>
+              <option value="fal">Fal.ai · Flux / Kling / Wan API</option>
+              <option value="replicate">Replicate · Image &amp; Video API (r8_...)</option>
+              <option value="stability">Stability AI · SD3.5 / Ultra</option>
               <option value="huggingface">Hugging Face · ZeroGPU / Flux (hf_...)</option>
               <option value="grok">Grok / xAI · AI Video (xai-...)</option>
               <option value="cloudflare">Cloudflare Workers AI · accountId:token</option>
+              <option value="custom">Custom / Any Other Image-Video API</option>
             </select>
-            <input id="mediaVaultLabel" type="text" placeholder="Naam (e.g. Account 2 / Backup)" spellcheck="false" />
+            <input id="mediaVaultLabel" type="text" placeholder="Naam / API name (e.g. Together / Account 2)" spellcheck="false" />
             <input id="mediaVaultKey" type="password" placeholder="API key paste karein (Cloudflare: accountId:token)" spellcheck="false" />
-            <button class="ghost-btn" id="mediaVaultAddBtn" type="button">+ Save key</button>
+            <button class="ghost-btn" id="mediaVaultAddBtn" type="button">+ Save &amp; Fetch Models</button>
+          </div>
+          <div class="media-vault-form media-vault-form-extra">
+            <input id="mediaVaultBaseUrl" type="text" placeholder="Base URL (auto-filled, Custom/Proxy ke liye edit karein)" spellcheck="false" />
+            <input id="mediaVaultModels" type="text" placeholder="Model IDs (comma-separated, ya blank = auto detect)" spellcheck="false" />
+            <select id="mediaVaultKind" aria-label="Model type">
+              <option value="image" selected>Image models</option>
+              <option value="video">Video models</option>
+              <option value="both">Image + Video</option>
+            </select>
+            <button class="ghost-btn" id="mediaVaultScanBtn" type="button" title="Saved keys se models dubara fetch karein">↻ Scan Models</button>
           </div>
           <div class="media-vault-list" id="mediaVaultList"><p class="help">Abhi koi extra image/video key save nahi hai.</p></div>
         </div>

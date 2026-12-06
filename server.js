@@ -162,6 +162,35 @@ const mediaKeyVault = {
   grok: [],
   huggingface: [],
   cloudflare: [],
+  openrouter: [],
+  together: [],
+  siliconflow: [],
+  fireworks: [],
+  openai: [],
+  fal: [],
+  replicate: [],
+  stability: [],
+  custom: [],
+};
+const mediaVaultEntries = new Map();
+const mediaDiscoveredModels = {
+  image: [],
+  video: [],
+};
+
+const OPEN_COMPAT_MEDIA_BASES = {
+  openai: 'https://api.openai.com/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  together: 'https://api.together.xyz/v1',
+  siliconflow: 'https://api.siliconflow.cn/v1',
+  fireworks: 'https://api.fireworks.ai/inference/v1',
+  nvidia: 'https://integrate.api.nvidia.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta',
+  agnes: 'https://apihub.agnes-ai.com',
+  fal: 'https://fal.run',
+  replicate: 'https://api.replicate.com/v1',
+  stability: 'https://api.stability.ai/v2beta',
+  grok: 'https://api.x.ai/v1',
 };
 // NVIDIA NIM — free trial credits wale hosted image (FLUX) + video (Cosmos 3 Nano) endpoints.
 // Chat bhi isi nvapi key se chalta hai — alag key chahiye to NVIDIA_NIM_API_KEY use karo.
@@ -1309,8 +1338,11 @@ async function handleMediaKey(req, res) {
 async function handleMediaModels(req, res) {
   // Status runtime me update hota hai — jo model kisi key par khul gaya, wo 'works' dikhe.
   const keys = providerKeysFrom(req);
-  const hasGemini = Boolean(keys.geminiKey || geminiToken);
-  const hasGrok = Boolean(keys.grokKey || xaiApiKey);
+  if (keys.vault && typeof keys.vault === 'object') {
+    ingestMediaVaultObject(keys.vault);
+  }
+  const hasGemini = Boolean(keys.geminiKey || keys.geminiKeys?.length || geminiToken || mediaKeyVault.gemini.length);
+  const hasGrok = Boolean(keys.grokKey || keys.grokKeys?.length || xaiApiKey || mediaKeyVault.grok.length);
   const withStatus = (list) => list.map((item) => {
     if (item.provider === 'nvidia' && nvidiaModelStatus.has(item.id)) {
       return { ...item, status: nvidiaModelStatus.get(item.id) };
@@ -1324,9 +1356,42 @@ async function handleMediaModels(req, res) {
     }
     return item;
   });
+
+  const mergeExtra = (baseList, kind) => {
+    const out = withStatus(baseList);
+    const seen = new Set(out.map((item) => String(item.id || '')));
+    const pushItem = (m, fallbackProv = '') => {
+      const id = String(typeof m === 'string' ? m : m?.id || '').trim();
+      if (!id || id === 'auto' || seen.has(id)) return;
+      seen.add(id);
+      out.push({
+        id,
+        title: String(m?.title || id.split('/').pop() || id),
+        note: String(m?.note || `${String(m?.provider || fallbackProv || 'Saved API').toUpperCase()} · saved API key`),
+        provider: String(m?.provider || fallbackProv || 'custom'),
+        baseUrl: String(m?.baseUrl || ''),
+        status: 'works',
+      });
+    };
+    for (const item of mediaDiscoveredModels[kind] || []) pushItem(item, item.provider);
+    for (const [prov, entries] of mediaVaultEntries.entries()) {
+      for (const entry of entries) {
+        const entryKind = String(entry?.kind || 'image').toLowerCase();
+        if (entryKind !== kind && entryKind !== 'both') continue;
+        for (const m of entry?.models || []) {
+          const mk = String(m?.kind || entryKind).toLowerCase();
+          if (mk === kind || mk === 'both') {
+            pushItem(typeof m === 'string' ? { id: m, provider: prov, baseUrl: entry.baseUrl } : { ...m, provider: m.provider || prov, baseUrl: m.baseUrl || entry.baseUrl }, prov);
+          }
+        }
+      }
+    }
+    return out;
+  };
+
   return sendJson(res, 200, {
-    image: withStatus(MEDIA_MODEL_CATALOG.image),
-    video: withStatus(MEDIA_MODEL_CATALOG.video),
+    image: mergeExtra(MEDIA_MODEL_CATALOG.image, 'image'),
+    video: mergeExtra(MEDIA_MODEL_CATALOG.video, 'video'),
     source: 'local',
   });
 }
@@ -3420,6 +3485,27 @@ function cleanKeyArray(values) {
   return [...new Set((Array.isArray(values) ? values : []).map((v) => String(v || '').trim().slice(0, 300)).filter(Boolean))];
 }
 
+function ingestMediaVaultObject(vaultObj) {
+  if (!vaultObj || typeof vaultObj !== 'object') return;
+  for (const [provRaw, entries] of Object.entries(vaultObj)) {
+    const prov = String(provRaw || '').trim().toLowerCase();
+    if (!prov || !Array.isArray(entries)) continue;
+    const cleanEntries = entries
+      .map((e) => ({
+        label: String(e?.label || '').slice(0, 60),
+        key: String(e?.key || '').trim().slice(0, 400),
+        baseUrl: String(e?.baseUrl || OPEN_COMPAT_MEDIA_BASES[prov] || '').trim().slice(0, 300),
+        kind: String(e?.kind || 'image').trim().toLowerCase(),
+        models: Array.isArray(e?.models) ? e.models.slice(0, 40) : [],
+      }))
+      .filter((e) => e.key);
+    mediaVaultEntries.set(prov, cleanEntries);
+    if (Object.prototype.hasOwnProperty.call(mediaKeyVault, prov)) {
+      mediaKeyVault[prov] = cleanKeyArray(cleanEntries.map((e) => e.key));
+    }
+  }
+}
+
 function providerKeysFrom(req) {
   const agnes = String(req?.headers?.['x-agnes-key'] || '').trim().slice(0, 300);
   const apiKey = String(req?.headers?.['x-api-key'] || '').trim().slice(0, 300);
@@ -3429,10 +3515,18 @@ function providerKeysFrom(req) {
   const gemini = String(req?.headers?.['x-gemini-key'] || '').trim().slice(0, 300);
   const grok = String(req?.headers?.['x-grok-key'] || '').trim().slice(0, 300);
   let multi = {};
+  let vault = null;
   try {
     const rawMulti = String(req?.headers?.['x-media-keys'] || '').trim();
     if (rawMulti && rawMulti.startsWith('{')) multi = JSON.parse(rawMulti);
   } catch { multi = {}; }
+  try {
+    const rawVault = String(req?.headers?.['x-media-vault'] || '').trim();
+    if (rawVault && rawVault.startsWith('{')) {
+      vault = JSON.parse(rawVault);
+      ingestMediaVaultObject(vault);
+    }
+  } catch { vault = null; }
   return {
     agnesKey: agnes,
     nvidiaKey: nvidia,
@@ -3444,6 +3538,7 @@ function providerKeysFrom(req) {
     grokKeys: cleanKeyArray(multi.grok),
     hfKeys: cleanKeyArray(multi.huggingface),
     cloudflareKeys: cleanKeyArray(multi.cloudflare),
+    vault,
   };
 }
 
@@ -3737,7 +3832,10 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
     const value = String(id || '').trim();
     if (!value || chain.includes(value)) return;
     const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(value);
-    if (!spec) return;
+    if (!spec) {
+      if (value.includes('/')) chain.push(value);
+      return;
+    }
     if (!allowLocked && spec.status === 'locked') return;
     const downUntil = nvidiaDownUntil.get(value) || 0;
     if (downUntil > Date.now() && value !== requested) return;
@@ -3801,7 +3899,13 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
       ? 'black-forest-labs/flux-3-image-klein'
       : requested;
   if (modelId === 'nvidia/cosmos3-nano') return [await generateCosmosAsset(prompt, 'text2image', ratio, options)];
-  const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(modelId);
+  const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(modelId) || (modelId.includes('/') ? {
+    id: modelId,
+    title: modelId.split('/').pop(),
+    kind: 'flux-generic',
+    steps: 4,
+    cfgScale: 3.5,
+  } : null);
   if (!spec) {
     throw new Error(
       `NVIDIA NIM image model unknown: ${modelId}. Free models: ${NVIDIA_NIM_IMAGE_MODELS.map((item) => item.id).join(', ')}`,
@@ -4058,17 +4162,229 @@ async function generateNvidiaVideo(prompt, options = {}) {
   return generateCosmosAsset(prompt, hasImage ? 'image2video' : 'text2video', options.ratio || '16:9', options);
 }
 
+function vaultEntriesFor(provider, options = {}) {
+  const fromOpt = Array.isArray(options?.vaultEntries) ? options.vaultEntries : [];
+  const fromMem = mediaVaultEntries.get(provider) || [];
+  const raw = [...fromOpt, ...fromMem].filter((e) => e && String(e.key || '').trim());
+  const seen = new Set();
+  const out = [];
+  for (const e of raw) {
+    const k = `${String(e.key).trim()}@${String(e.baseUrl || OPEN_COMPAT_MEDIA_BASES[provider] || '').trim()}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({
+      key: String(e.key).trim(),
+      baseUrl: String(e.baseUrl || OPEN_COMPAT_MEDIA_BASES[provider] || '').trim().replace(/\/+$/, ''),
+      models: Array.isArray(e.models) ? e.models : [],
+    });
+  }
+  return out;
+}
+
+async function generateOpenAiCompatImages(prompt, model, ratio, options = {}, providerId = 'custom') {
+  const entries = vaultEntriesFor(providerId, options);
+  if (!entries.length) {
+    throw new Error(`${providerId.toUpperCase()} API key Settings → Image & Video Keys Vault me add karein.`);
+  }
+  const size = ratio === '9:16' ? '1024x1792' : ratio === '1:1' ? '1024x1024' : '1792x1024';
+  const togetherSize = ratio === '9:16' ? { width: 768, height: 1344 } : ratio === '1:1' ? { width: 1024, height: 1024 } : { width: 1344, height: 768 };
+  let lastError = null;
+  for (const entry of entries) {
+    const base = (entry.baseUrl || OPEN_COMPAT_MEDIA_BASES[providerId] || '').replace(/\/+$/, '');
+    if (!base) {
+      lastError = new Error(`Base URL missing for ${providerId}`);
+      continue;
+    }
+    const useModel = (model && model !== 'auto' && model !== 'flux')
+      ? String(model).trim()
+      : String(entry.models?.[0]?.id || entry.models?.[0] || (providerId === 'openai' ? 'gpt-image-1' : providerId === 'together' ? 'black-forest-labs/FLUX.1-schnell-Free' : 'black-forest-labs/flux.2-pro')).trim();
+
+    if (providerId === 'openrouter' || /openrouter\.ai/i.test(base)) {
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${entry.key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: useModel,
+          messages: [{ role: 'user', content: String(prompt || '').slice(0, 2000) }],
+          modalities: ['image', 'text'],
+        }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        lastError = new Error(data?.error?.message || `${providerId} error (${response.status})`);
+        if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) continue;
+        throw lastError;
+      }
+      const imgs = data?.choices?.[0]?.message?.images || [];
+      for (const im of imgs) {
+        const imgUrl = im?.image_url?.url || im?.url || '';
+        if (imgUrl.startsWith('data:image/')) {
+          return [Buffer.from(imgUrl.split(',')[1] || '', 'base64')];
+        }
+        if (/^https?:\/\//i.test(imgUrl)) {
+          const dl = await fetch(imgUrl, { signal: AbortSignal.timeout(60_000) });
+          if (dl.ok) return [Buffer.from(await dl.arrayBuffer())];
+        }
+      }
+      lastError = new Error('OpenRouter response did not include an image.');
+      continue;
+    }
+
+    const payload = {
+      model: useModel,
+      prompt: String(prompt || '').slice(0, 3500),
+      n: 1,
+      response_format: 'b64_json',
+      ...(providerId === 'together' || /together\.xyz|siliconflow|fireworks/i.test(base) ? togetherSize : { size }),
+    };
+    const response = await fetch(`${base}/images/generations`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${entry.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(120_000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      lastError = new Error(data?.error?.message || data?.message || `${providerId} image error (${response.status})`);
+      if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) continue;
+      throw lastError;
+    }
+    const item = Array.isArray(data?.data) ? data.data[0] : (data?.images?.[0] || null);
+    if (item?.b64_json) return [Buffer.from(String(item.b64_json), 'base64')];
+    if (item?.url) {
+      const dl = await fetch(item.url, { signal: AbortSignal.timeout(60_000) });
+      if (dl.ok) return [Buffer.from(await dl.arrayBuffer())];
+    }
+    lastError = new Error(`${providerId} returned no image bytes.`);
+  }
+  throw lastError || new Error(`${providerId} image generation failed.`);
+}
+
+async function generateFalImages(prompt, model, ratio, options = {}) {
+  const entries = vaultEntriesFor('fal', options);
+  if (!entries.length) throw new Error('Fal.ai API key missing in Vault.');
+  const imgSize = ratio === '9:16' ? 'portrait_16_9' : ratio === '1:1' ? 'square_hd' : 'landscape_16_9';
+  let lastError = null;
+  for (const entry of entries) {
+    const useModel = (model && model !== 'auto' && model !== 'flux') ? model : 'fal-ai/flux/schnell';
+    const response = await fetch(`https://fal.run/${useModel.replace(/^\/+/, '')}`, {
+      method: 'POST',
+      headers: { authorization: `Key ${entry.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: String(prompt || '').slice(0, 2000), image_size: imgSize, num_images: 1 }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      lastError = new Error(data?.detail || data?.message || `Fal.ai (${response.status})`);
+      if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) continue;
+      throw lastError;
+    }
+    const url = data?.images?.[0]?.url || data?.image?.url || '';
+    if (url) {
+      const dl = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      if (dl.ok) return [Buffer.from(await dl.arrayBuffer())];
+    }
+    lastError = new Error('Fal.ai returned no image.');
+  }
+  throw lastError || new Error('Fal.ai generation failed.');
+}
+
+async function generateReplicateImages(prompt, model, ratio, options = {}) {
+  const entries = vaultEntriesFor('replicate', options);
+  if (!entries.length) throw new Error('Replicate API key missing in Vault.');
+  let lastError = null;
+  for (const entry of entries) {
+    const useModel = (model && model !== 'auto' && model !== 'flux' && model.includes('/')) ? model : 'black-forest-labs/flux-schnell';
+    const response = await fetch(`https://api.replicate.com/v1/models/${useModel}/predictions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${entry.key}`, 'content-type': 'application/json', prefer: 'wait' },
+      body: JSON.stringify({ input: { prompt: String(prompt || '').slice(0, 2000), aspect_ratio: ratio === '9:16' ? '9:16' : '16:9' } }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      lastError = new Error(data?.detail || `Replicate (${response.status})`);
+      if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) continue;
+      throw lastError;
+    }
+    let out = data?.output;
+    if (!out && data?.urls?.get) {
+      for (let i = 0; i < 30; i += 1) {
+        await sleep(2000);
+        const poll = await fetch(data.urls.get, { headers: { authorization: `Bearer ${entry.key}` } });
+        const st = await poll.json().catch(() => ({}));
+        if (st.status === 'succeeded') { out = st.output; break; }
+        if (st.status === 'failed' || st.status === 'canceled') break;
+      }
+    }
+    const url = Array.isArray(out) ? out[0] : (typeof out === 'string' ? out : '');
+    if (url) {
+      const dl = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      if (dl.ok) return [Buffer.from(await dl.arrayBuffer())];
+    }
+    lastError = new Error('Replicate returned no image.');
+  }
+  throw lastError || new Error('Replicate generation failed.');
+}
+
+async function generateStabilityImages(prompt, model, ratio, options = {}) {
+  const entries = vaultEntriesFor('stability', options);
+  if (!entries.length) throw new Error('Stability AI API key missing in Vault.');
+  let lastError = null;
+  for (const entry of entries) {
+    const endpoint = /ultra/i.test(String(model)) ? 'ultra' : /core/i.test(String(model)) ? 'core' : 'sd3';
+    const form = new FormData();
+    form.append('prompt', String(prompt || '').slice(0, 2000));
+    form.append('aspect_ratio', ratio === '9:16' ? '9:16' : ratio === '1:1' ? '1:1' : '16:9');
+    form.append('output_format', 'jpeg');
+    const response = await fetch(`https://api.stability.ai/v2beta/stable-image/generate/${endpoint}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${entry.key}`, accept: 'image/*' },
+      body: form,
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) {
+      lastError = new Error(`Stability AI (${response.status})`);
+      if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) continue;
+      throw lastError;
+    }
+    return [Buffer.from(await response.arrayBuffer())];
+  }
+  throw lastError || new Error('Stability AI generation failed.');
+}
+
 function inferImageProviderFromModel(model) {
   const id = String(model || '').trim();
   if (!id || id === 'auto' || id === 'flux') return '';
-  const match = FREE_MEDIA_MODELS.image.find((item) => String(item.id || '') === id);
-  const prov = String(match?.provider || '').trim().toLowerCase();
-  return prov && prov !== 'auto' ? prov : '';
+  const match = FREE_MEDIA_MODELS.image.find((item) => String(item.id || '') === id)
+    || mediaDiscoveredModels.image.find((item) => String(item.id || '') === id);
+  if (match?.provider && match.provider !== 'auto') return String(match.provider).trim().toLowerCase();
+  for (const [prov, entries] of mediaVaultEntries.entries()) {
+    for (const e of entries) {
+      if ((e.models || []).some((m) => String(typeof m === 'string' ? m : m?.id) === id)) {
+        return prov;
+      }
+    }
+  }
+  return '';
 }
 
 async function fetchImageResult(prompt, model, provider, ratio, count = 1, options = {}) {
   if (provider === 'gemini') {
     return { images: await generateGeminiImages(prompt, count, { ...options, ratio, model }), provider: 'gemini' };
+  }
+  if (['openai', 'openrouter', 'together', 'siliconflow', 'fireworks', 'custom'].includes(provider)) {
+    return { images: await generateOpenAiCompatImages(prompt, model, ratio, options, provider), provider };
+  }
+  if (provider === 'fal') {
+    return { images: await generateFalImages(prompt, model, ratio, options), provider: 'fal' };
+  }
+  if (provider === 'replicate') {
+    return { images: await generateReplicateImages(prompt, model, ratio, options), provider: 'replicate' };
+  }
+  if (provider === 'stability') {
+    return { images: await generateStabilityImages(prompt, model, ratio, options), provider: 'stability' };
   }
   if (provider === 'bing') {
     if (!BING_SUPPORTED) {
@@ -4143,10 +4459,15 @@ function configuredImageProviders() {
   const hasAgnes = Boolean(agnesApiKey || mediaKeyVault.agnes.length);
   const hasCf = Boolean((cloudflareAccount && cloudflareToken) || mediaKeyVault.cloudflare.length);
   const hasHf = Boolean(hfToken || mediaKeyVault.huggingface.length);
+  const extraVault = [];
+  for (const p of ['openrouter', 'together', 'siliconflow', 'fireworks', 'openai', 'fal', 'replicate', 'stability', 'custom']) {
+    if (vaultEntriesFor(p).length) extraVault.push(p);
+  }
   return [
     ...(hasNvidia ? ['nvidia'] : []),
     ...(hasGemini ? ['gemini'] : []),
     ...(hasAgnes ? ['agnes'] : []),
+    ...extraVault,
     ...(chatgptSessionState.configured ? ['chatgpt'] : []),
     ...(arenaState.loggedIn ? ['arena'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
@@ -4602,6 +4923,8 @@ async function generateVerifiedSceneImage({
     ...(nvidiaKeyCandidates({ job }).length ? ['nvidia'] : []),
     ...(geminiKeyCandidates({ job }).length ? ['gemini'] : []),
     ...(agnesKeyCandidates({ job }).length ? ['agnes'] : []),
+    ...['openrouter', 'together', 'siliconflow', 'fireworks', 'openai', 'fal', 'replicate', 'stability', 'custom']
+      .filter((p) => vaultEntriesFor(p).length),
     ...(cloudflareCredCandidates({ job }).length ? ['cloudflare'] : []),
     ...(hfKeyCandidates({ job }).length ? ['huggingface'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
@@ -12772,8 +13095,106 @@ async function handleMediaCredentials(req, res) {
   if (Array.isArray(body.grokKeys)) mediaKeyVault.grok = cleanKeyArray(body.grokKeys);
   if (Array.isArray(body.hfKeys)) mediaKeyVault.huggingface = cleanKeyArray(body.hfKeys);
   if (Array.isArray(body.cloudflareKeys)) mediaKeyVault.cloudflare = cleanKeyArray(body.cloudflareKeys);
+  if (body.mediaVault && typeof body.mediaVault === 'object') ingestMediaVaultObject(body.mediaVault);
   if (body.key) mediaKey = String(body.key).trim().slice(0, 300);
   return sendJson(res, 200, { ok: true, ...mediaProviderState(req) });
+}
+
+async function discoverVaultModels({ provider, key, baseUrl = '', kind = 'image', models = [] }) {
+  const cleanProv = String(provider || 'nvidia').trim().toLowerCase();
+  const cleanKey = String(key || '').trim();
+  const cleanBase = String(baseUrl || OPEN_COMPAT_MEDIA_BASES[cleanProv] || '').trim().replace(/\/+$/, '');
+  const wantKind = ['image', 'video', 'both'].includes(String(kind).toLowerCase()) ? String(kind).toLowerCase() : 'image';
+  const discovered = [];
+  const seen = new Set();
+  const push = (id, title = '', note = '', itemKind = wantKind) => {
+    const cleanId = String(id || '').trim();
+    if (!cleanId || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    const entry = {
+      id: cleanId,
+      title: String(title || cleanId.split('/').pop() || cleanId),
+      note: String(note || `${cleanProv.toUpperCase()} · ${cleanBase || 'API key'}`),
+      provider: cleanProv,
+      baseUrl: cleanBase,
+      kind: itemKind === 'both' ? 'image' : itemKind,
+      status: 'works',
+    };
+    discovered.push(entry);
+    const bucket = entry.kind === 'video' ? mediaDiscoveredModels.video : mediaDiscoveredModels.image;
+    const existingIdx = bucket.findIndex((b) => b.id === entry.id);
+    if (existingIdx !== -1) bucket[existingIdx] = entry;
+    else bucket.push(entry);
+  };
+
+  for (const m of Array.isArray(models) ? models : []) {
+    const mid = typeof m === 'string' ? m : m?.id;
+    const mTitle = typeof m === 'object' ? m?.title : '';
+    const mKind = typeof m === 'object' && m?.kind ? m.kind : wantKind;
+    if (mid) push(mid, mTitle, '', mKind);
+  }
+
+  let noteError = '';
+  try {
+    if (cleanProv === 'gemini' && cleanKey) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`, {
+        signal: AbortSignal.timeout(12_000),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(d.models)) {
+        for (const m of d.models) {
+          const id = String(m?.name || '').replace(/^models\//, '');
+          const isVid = /veo/i.test(id);
+          const isImg = /imagen|image/i.test(id);
+          if (isVid || isImg) {
+            push(id, m.displayName || id, 'Google AI Studio · auto-discovered', isVid ? 'video' : 'image');
+          }
+        }
+      }
+    } else if (cleanProv === 'fal') {
+      push('fal-ai/flux/schnell', 'FLUX.1 Schnell (Fal)', 'Fal.ai · fast image', 'image');
+      push('fal-ai/flux-pro/v1.1', 'FLUX 1.1 Pro (Fal)', 'Fal.ai · studio image', 'image');
+    } else if (cleanProv === 'replicate') {
+      push('black-forest-labs/flux-schnell', 'FLUX Schnell (Replicate)', 'Replicate API · image', 'image');
+      push('black-forest-labs/flux-1.1-pro', 'FLUX 1.1 Pro (Replicate)', 'Replicate API · image', 'image');
+    } else if (cleanProv === 'stability') {
+      push('sd3.5-large', 'SD 3.5 Large (Stability)', 'Stability AI · v2beta', 'image');
+      push('ultra', 'Stable Image Ultra', 'Stability AI · v2beta', 'image');
+    } else if (cleanKey && cleanBase && /^https?:\/\//i.test(cleanBase)) {
+      const r = await fetch(`${cleanBase}/models`, {
+        headers: { authorization: `Bearer ${cleanKey}` },
+        signal: AbortSignal.timeout(12_000),
+      });
+      const d = await r.json().catch(() => ({}));
+      const list = Array.isArray(d?.data) ? d.data : (Array.isArray(d?.models) ? d.models : []);
+      if (r.ok && list.length) {
+        for (const item of list) {
+          const id = String(item?.id || item?.name || '').trim();
+          if (!id) continue;
+          const modality = String(item?.architecture?.modality || item?.type || '').toLowerCase();
+          const isImg = cleanProv === 'custom'
+            || /image/i.test(modality)
+            || /flux|sdxl|stable|diffusion|kolors|recraft|imagen|dall-e|gpt-image|ideogram|hidream|qwen-image|sana|edify|consistory|seedream/i.test(id);
+          const isVid = /video|sora|veo|kling|luma|wan|cosmos|cogvideo|hunyuan-video|runway/i.test(`${id} ${modality}`);
+          if (cleanProv === 'nvidia') {
+            if (NVIDIA_NIM_IMAGE_MODELS.some((x) => x.id === id)) {
+              nvidiaModelStatus.set(id, 'works');
+            }
+            if (isImg || isVid) {
+              push(id, item.name || id.split('/').pop(), 'NVIDIA NIM · live key model', isVid ? 'video' : 'image');
+            }
+          } else if (isVid || isImg) {
+            push(id, item.name || id.split('/').pop(), `${cleanProv.toUpperCase()} · auto-discovered`, isVid ? 'video' : 'image');
+            if (discovered.length >= 25) break;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    noteError = String(err?.message || err);
+  }
+
+  return { ok: true, provider: cleanProv, models: discovered, noteError };
 }
 
 async function runTool(name, args, root = WORKSPACE) {
@@ -17039,6 +17460,13 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/media-models') {
       return await handleMediaModels(req, res);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/media-vault/discover') {
+      let body = {};
+      try { body = JSON.parse((await readBody(req)) || '{}'); } catch { body = {}; }
+      const result = await discoverVaultModels(body);
+      return sendJson(res, 200, result);
     }
 
     if (url.pathname === '/api/media-save') {

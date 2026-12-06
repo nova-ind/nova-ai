@@ -397,7 +397,11 @@ const els = {
   mediaVaultProvider: $('mediaVaultProvider'),
   mediaVaultLabel: $('mediaVaultLabel'),
   mediaVaultKey: $('mediaVaultKey'),
+  mediaVaultBaseUrl: $('mediaVaultBaseUrl'),
+  mediaVaultModels: $('mediaVaultModels'),
+  mediaVaultKind: $('mediaVaultKind'),
   mediaVaultAddBtn: $('mediaVaultAddBtn'),
+  mediaVaultScanBtn: $('mediaVaultScanBtn'),
   mediaVaultList: $('mediaVaultList'),
   mediaVaultCount: $('mediaVaultCount'),
   imageModelSelect: $('imageModelSelect'),
@@ -506,7 +510,9 @@ const DEFAULT_SETTINGS = {
     agnesKey: '', nvidiaToken: '',
   },
   mediaKeyVault: {
-    nvidia: [], gemini: [], agnes: [], huggingface: [], grok: [], cloudflare: [],
+    nvidia: [], gemini: [], agnes: [], openrouter: [], together: [], siliconflow: [],
+    fireworks: [], openai: [], fal: [], replicate: [], stability: [], huggingface: [],
+    grok: [], cloudflare: [], custom: [],
   },
   // Chat se video banate waqt kaunsa mode chalega: images | ai | edit.
   videoCreationMode: 'images',
@@ -9182,18 +9188,56 @@ async function syncMediaCredentials() {
         grokKeys,
         hfKeys,
         cloudflareKeys,
+        mediaVault: compactVaultPayload(),
       }),
     });
     const data = await response.json().catch(() => ({}));
     if (data.mediaProviders) {
       serverConfig.mediaProviders = data.mediaProviders;
     }
-    // Key aate hi 🔒 status turant hata do (dropdown refresh).
+    // Key aate hi 🔒 status turant hatao (dropdown refresh).
     await loadMediaModels();
     return data;
   } catch {
     return null;
   }
+}
+
+function mergeVaultModelsIntoCatalog(catalog) {
+  const out = {
+    image: [...(Array.isArray(catalog?.image) ? catalog.image : MEDIA_FALLBACK.image)],
+    video: [...(Array.isArray(catalog?.video) ? catalog.video : MEDIA_FALLBACK.video)],
+  };
+  const seenImg = new Set(out.image.map((i) => String(i.id || '')));
+  const seenVid = new Set(out.video.map((i) => String(i.id || '')));
+  for (const [provider, arr] of Object.entries(settings.mediaKeyVault || {})) {
+    if (!Array.isArray(arr)) continue;
+    for (const entry of arr) {
+      const models = Array.isArray(entry?.models) ? entry.models : [];
+      for (const m of models) {
+        const id = String(typeof m === 'string' ? m : m?.id || '').trim();
+        if (!id || id === 'auto') continue;
+        const kind = String(m?.kind || entry?.kind || 'image').toLowerCase();
+        const item = {
+          id,
+          title: String(m?.title || id.split('/').pop() || id),
+          note: String(m?.note || `${VAULT_PROVIDER_META[provider]?.title || provider} · ${entry?.label || 'Saved API'}`),
+          provider: String(m?.provider || provider),
+          baseUrl: String(m?.baseUrl || entry?.baseUrl || ''),
+          status: String(m?.status || 'works'),
+        };
+        if ((kind === 'image' || kind === 'both') && !seenImg.has(id)) {
+          seenImg.add(id);
+          out.image.push(item);
+        }
+        if ((kind === 'video' || kind === 'both') && !seenVid.has(id)) {
+          seenVid.add(id);
+          out.video.push(item);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 function fillMediaSelect(select, models, selected, fallback) {
@@ -9279,12 +9323,12 @@ async function loadMediaModels() {
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    mediaCatalog = {
+    mediaCatalog = mergeVaultModelsIntoCatalog({
       image: Array.isArray(data.image) ? data.image : MEDIA_FALLBACK.image,
       video: Array.isArray(data.video) ? data.video : MEDIA_FALLBACK.video,
-    };
+    });
   } catch {
-    mediaCatalog = { image: MEDIA_FALLBACK.image, video: MEDIA_FALLBACK.video };
+    mediaCatalog = mergeVaultModelsIntoCatalog({ image: MEDIA_FALLBACK.image, video: MEDIA_FALLBACK.video });
   }
 
   const savedImage = settings.mediaModels.image;
@@ -9985,13 +10029,17 @@ function openSettings() {
     settings.mediaCredentials = { ...(settings.mediaCredentials || {}), nvidiaToken: settings.apiKeys.nvidia };
     needsSettingsSave = true;
   }
+  ensureVaultFromCredentials();
+  mediaCatalog = mergeVaultModelsIntoCatalog(mediaCatalog);
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
   if (els.studioImageModel) {
     fillMediaSelect(els.studioImageModel, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
   }
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, settings.mediaModels.video, MEDIA_FALLBACK.video);
-  ensureVaultFromCredentials();
   renderMediaVault();
+  if (els.mediaVaultBaseUrl && !editingVaultItem && els.mediaVaultProvider) {
+    els.mediaVaultBaseUrl.value = VAULT_PROVIDER_META[els.mediaVaultProvider.value]?.baseUrl || '';
+  }
   els.videoRatioSelect.value = settings.videoRatio || '16:9';
   els.videoDurationSelect.value = String(settings.videoDuration || 5);
   els.videoLengthSelect.value = String(settings.videoLengthSeconds || 60);
@@ -10163,9 +10211,84 @@ function maskMediaKey(key) {
   return `${s.slice(0, 6)}••••${s.slice(-4)}`;
 }
 
+const VAULT_PROVIDER_META = {
+  nvidia: { title: 'NVIDIA NIM', baseUrl: 'https://integrate.api.nvidia.com/v1', hint: 'e.g. black-forest-labs/flux.2-klein-4b' },
+  gemini: { title: 'Gemini / Google AI', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', hint: 'gemini-2.5-flash-image, imagen-3.0-generate-002' },
+  agnes: { title: 'Agnes.ai', baseUrl: 'https://apihub.agnes-ai.com', hint: 'agnes-image-2.5-flash, agnes-video-v2.5' },
+  openrouter: { title: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', hint: 'google/gemini-2.5-flash-image, black-forest-labs/flux.2-pro' },
+  together: { title: 'Together AI', baseUrl: 'https://api.together.xyz/v1', hint: 'black-forest-labs/FLUX.1-schnell-Free' },
+  siliconflow: { title: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', hint: 'Kwai-Kolors/Kolors, black-forest-labs/FLUX.1-schnell' },
+  fireworks: { title: 'Fireworks AI', baseUrl: 'https://api.fireworks.ai/inference/v1', hint: 'accounts/fireworks/models/flux-1-schnell-fp8' },
+  openai: { title: 'OpenAI', baseUrl: 'https://api.openai.com/v1', hint: 'gpt-image-1, dall-e-3' },
+  fal: { title: 'Fal.ai', baseUrl: 'https://fal.run', hint: 'fal-ai/flux/schnell, fal-ai/flux-pro' },
+  replicate: { title: 'Replicate', baseUrl: 'https://api.replicate.com/v1', hint: 'black-forest-labs/flux-schnell' },
+  stability: { title: 'Stability AI', baseUrl: 'https://api.stability.ai/v2beta', hint: 'sd3.5-large, core, ultra' },
+  huggingface: { title: 'Hugging Face', baseUrl: 'https://huggingface.co', hint: 'black-forest-labs/FLUX.1-schnell' },
+  grok: { title: 'Grok / xAI', baseUrl: 'https://api.x.ai/v1', hint: 'grok-imagine-video-1.5' },
+  cloudflare: { title: 'Cloudflare', baseUrl: 'https://api.cloudflare.com/client/v4', hint: '@cf/black-forest-labs/flux-1-schnell' },
+  custom: { title: 'Custom API', baseUrl: '', hint: 'Base URL aur model IDs likhein (e.g. flux-schnell)' },
+};
+
+let editingVaultItem = null;
+
+function compactVaultPayload() {
+  const out = {};
+  for (const [provider, arr] of Object.entries(settings.mediaKeyVault || {})) {
+    if (!Array.isArray(arr) || !arr.length) continue;
+    out[provider] = arr.map((e) => ({
+      id: String(e?.id || ''),
+      label: String(e?.label || ''),
+      key: String(e?.key || '').trim(),
+      baseUrl: String(e?.baseUrl || '').trim(),
+      kind: String(e?.kind || 'image'),
+      models: Array.isArray(e?.models) ? e.models.slice(0, 40) : [],
+    })).filter((e) => e.key);
+  }
+  return out;
+}
+
+function detectVaultProviderFromKey(key) {
+  const k = String(key || '').trim();
+  if (/^nvapi-/i.test(k)) return 'nvidia';
+  if (/^AIza[0-9A-Za-z_-]{20,}/.test(k)) return 'gemini';
+  if (/^hf_[A-Za-z0-9]{12,}/.test(k)) return 'huggingface';
+  if (/^sk-or-v1-/i.test(k)) return 'openrouter';
+  if (/^xai-/i.test(k)) return 'grok';
+  if (/^r8_[A-Za-z0-9]+/.test(k)) return 'replicate';
+  if (/^tgp_v1_/i.test(k)) return 'together';
+  return '';
+}
+
+async function discoverModelsForVaultEntry(entry, provider) {
+  try {
+    const response = await fetch('/api/media-vault/discover', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        provider,
+        key: entry.key,
+        baseUrl: entry.baseUrl || VAULT_PROVIDER_META[provider]?.baseUrl || '',
+        kind: entry.kind || 'image',
+        models: Array.isArray(entry.models) ? entry.models : [],
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && Array.isArray(data.models) && data.models.length) {
+      entry.models = data.models;
+    }
+    return data;
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Discovery failed' };
+  }
+}
+
 function ensureVaultFromCredentials() {
   if (!settings.mediaKeyVault || typeof settings.mediaKeyVault !== 'object') {
-    settings.mediaKeyVault = { nvidia: [], gemini: [], agnes: [], huggingface: [], grok: [], cloudflare: [] };
+    settings.mediaKeyVault = { ...DEFAULT_SETTINGS.mediaKeyVault };
+  }
+  for (const p of Object.keys(DEFAULT_SETTINGS.mediaKeyVault)) {
+    if (!Array.isArray(settings.mediaKeyVault[p])) settings.mediaKeyVault[p] = [];
   }
   const creds = settings.mediaCredentials || {};
   const seed = (provider, rawKey, label) => {
@@ -10173,7 +10296,14 @@ function ensureVaultFromCredentials() {
     if (!clean) return;
     if (!Array.isArray(settings.mediaKeyVault[provider])) settings.mediaKeyVault[provider] = [];
     if (!settings.mediaKeyVault[provider].some((item) => item.key === clean)) {
-      settings.mediaKeyVault[provider].push({ id: `vk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, label, key: clean });
+      settings.mediaKeyVault[provider].push({
+        id: `vk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        key: clean,
+        baseUrl: VAULT_PROVIDER_META[provider]?.baseUrl || '',
+        kind: 'image',
+        models: [],
+      });
     }
   };
   seed('nvidia', creds.nvidiaToken || (/^nvapi-/i.test(settings.apiKeys?.nvidia || '') ? settings.apiKeys.nvidia : ''), 'NVIDIA Key');
@@ -10211,18 +10341,11 @@ function syncPrimaryCredentialFromVault(provider) {
 
 function renderMediaVault() {
   if (!els.mediaVaultList) return;
-  const labels = {
-    nvidia: 'NVIDIA NIM',
-    gemini: 'Gemini',
-    agnes: 'Agnes.ai',
-    huggingface: 'Hugging Face',
-    grok: 'Grok / xAI',
-    cloudflare: 'Cloudflare',
-  };
   const items = [];
-  for (const [provider, title] of Object.entries(labels)) {
-    const list = Array.isArray(settings.mediaKeyVault?.[provider]) ? settings.mediaKeyVault[provider] : [];
-    list.forEach((entry, index) => items.push({ provider, title, entry, index }));
+  for (const [provider, arr] of Object.entries(settings.mediaKeyVault || {})) {
+    if (!Array.isArray(arr)) continue;
+    const title = VAULT_PROVIDER_META[provider]?.title || provider.toUpperCase();
+    arr.forEach((entry, index) => items.push({ provider, title, entry, index }));
   }
   if (els.mediaVaultCount) els.mediaVaultCount.textContent = `${items.length} saved`;
   els.mediaVaultList.replaceChildren();
@@ -10246,6 +10369,13 @@ function renderMediaVault() {
     const mask = document.createElement('code');
     mask.textContent = maskMediaKey(item.entry.key);
     meta.append(badge, nameEl, mask);
+    const modelCount = Array.isArray(item.entry.models) ? item.entry.models.length : 0;
+    if (modelCount > 0) {
+      const mc = document.createElement('span');
+      mc.className = 'media-vault-active';
+      mc.textContent = `${modelCount} models`;
+      meta.append(mc);
+    }
     if (item.index === 0) {
       const act = document.createElement('span');
       act.className = 'media-vault-active';
@@ -10254,6 +10384,45 @@ function renderMediaVault() {
     }
     const actions = document.createElement('div');
     actions.className = 'media-vault-actions';
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'ghost-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => {
+      editingVaultItem = { provider: item.provider, index: item.index, id: item.entry.id };
+      if (els.mediaVaultProvider) els.mediaVaultProvider.value = item.provider;
+      if (els.mediaVaultLabel) els.mediaVaultLabel.value = item.entry.label || '';
+      if (els.mediaVaultKey) els.mediaVaultKey.value = item.entry.key || '';
+      if (els.mediaVaultBaseUrl) els.mediaVaultBaseUrl.value = item.entry.baseUrl || VAULT_PROVIDER_META[item.provider]?.baseUrl || '';
+      if (els.mediaVaultModels) {
+        const modelIds = (item.entry.models || []).map((m) => (typeof m === 'string' ? m : m?.id)).filter(Boolean);
+        els.mediaVaultModels.value = modelIds.join(', ');
+      }
+      if (els.mediaVaultKind) els.mediaVaultKind.value = item.entry.kind || 'image';
+      if (els.mediaVaultAddBtn) els.mediaVaultAddBtn.textContent = '✓ Update Key & Models';
+      els.mediaVaultProvider?.focus();
+    });
+    actions.append(editBtn);
+
+    const scanBtn = document.createElement('button');
+    scanBtn.type = 'button';
+    scanBtn.className = 'ghost-btn';
+    scanBtn.textContent = 'Scan';
+    scanBtn.addEventListener('click', async () => {
+      scanBtn.disabled = true;
+      scanBtn.textContent = 'Scanning…';
+      const info = await discoverModelsForVaultEntry(item.entry, item.provider);
+      saveSettings();
+      renderMediaVault();
+      await syncMediaCredentials();
+      scanBtn.disabled = false;
+      scanBtn.textContent = 'Scan';
+      const count = Array.isArray(item.entry.models) ? item.entry.models.length : 0;
+      toast(count ? `${item.title}: ${count} models list me add ho gaye!` : (info?.error || 'Koi naya model detect nahi hua — Model ID field me manually bhi likh sakte hain.'));
+    });
+    actions.append(scanBtn);
+
     if (item.index > 0) {
       const useBtn = document.createElement('button');
       useBtn.type = 'button';
@@ -10278,6 +10447,10 @@ function renderMediaVault() {
     delBtn.addEventListener('click', async () => {
       const arr = settings.mediaKeyVault[item.provider] || [];
       arr.splice(item.index, 1);
+      if (editingVaultItem?.id === item.entry.id) {
+        editingVaultItem = null;
+        if (els.mediaVaultAddBtn) els.mediaVaultAddBtn.textContent = '+ Save & Fetch Models';
+      }
       syncPrimaryCredentialFromVault(item.provider);
       saveSettings();
       renderMediaVault();
@@ -10304,12 +10477,25 @@ function apiHeaders() {
     : '';
   const cloudflareKeys = vaultKeysFor('cloudflare', cfCombo ? [cfCombo] : []);
   const nvidiaKey = nvidiaKeys[0] || '';
+  const vaultHeader = {};
+  for (const [p, arr] of Object.entries(settings.mediaKeyVault || {})) {
+    if (!Array.isArray(arr) || !arr.length) continue;
+    vaultHeader[p] = arr.map((e) => ({
+      label: String(e?.label || '').slice(0, 40),
+      key: String(e?.key || '').trim(),
+      baseUrl: String(e?.baseUrl || '').trim(),
+      kind: String(e?.kind || 'image'),
+      models: Array.isArray(e?.models)
+        ? e.models.slice(0, 20).map((m) => (typeof m === 'string' ? m : { id: m.id, title: m.title, kind: m.kind, baseUrl: m.baseUrl }))
+        : [],
+    })).filter((e) => e.key);
+  }
   return {
     'content-type': 'application/json',
     'x-api-key': settings.apiKey || '',
     'x-provider': settings.provider || 'nvidia',
     'x-upstream-base': settings.baseUrl || PROVIDERS.nvidia.base,
-    // Agnes / NVIDIA keys browser se server ko har request me jaati hain (plus multi-key JSON header).
+    // Agnes / NVIDIA / Custom keys browser se server ko har request me jaati hain (plus full multi-key vault header).
     'x-agnes-key': agnesKeys[0] || '',
     'x-nvidia-key': nvidiaKey,
     'x-gemini-key': geminiKeys[0] || '',
@@ -10322,6 +10508,7 @@ function apiHeaders() {
       huggingface: hfKeys,
       cloudflare: cloudflareKeys,
     }),
+    'x-media-vault': JSON.stringify(vaultHeader).slice(0, 24000),
   };
 }
 
@@ -11380,14 +11567,69 @@ for (const [input, field] of [
   });
 }
 
+els.mediaVaultProvider?.addEventListener('change', () => {
+  const p = String(els.mediaVaultProvider.value || 'nvidia');
+  const meta = VAULT_PROVIDER_META[p];
+  if (els.mediaVaultBaseUrl && !editingVaultItem) {
+    els.mediaVaultBaseUrl.value = meta?.baseUrl || '';
+  }
+  if (els.mediaVaultModels && meta?.hint) {
+    els.mediaVaultModels.placeholder = `Models (${meta.hint}, ya blank = auto detect)`;
+  }
+});
+
+els.mediaVaultKey?.addEventListener('input', () => {
+  if (editingVaultItem) return;
+  const detected = detectVaultProviderFromKey(els.mediaVaultKey.value);
+  if (detected && els.mediaVaultProvider && els.mediaVaultProvider.value === 'nvidia' && detected !== 'nvidia') {
+    els.mediaVaultProvider.value = detected;
+    if (els.mediaVaultBaseUrl) els.mediaVaultBaseUrl.value = VAULT_PROVIDER_META[detected]?.baseUrl || '';
+    toast(`Key detected: ${VAULT_PROVIDER_META[detected]?.title || detected}`);
+  }
+});
+
+els.mediaVaultScanBtn?.addEventListener('click', async () => {
+  const btn = els.mediaVaultScanBtn;
+  btn.disabled = true;
+  btn.textContent = 'Scanning…';
+  let foundTotal = 0;
+  try {
+    for (const [provider, arr] of Object.entries(settings.mediaKeyVault || {})) {
+      if (!Array.isArray(arr)) continue;
+      for (const entry of arr) {
+        const res = await discoverModelsForVaultEntry(entry, provider);
+        if (Array.isArray(res?.models)) foundTotal += res.models.length;
+      }
+    }
+    saveSettings();
+    renderMediaVault();
+    await syncMediaCredentials();
+    toast(foundTotal ? `${foundTotal} models discover karke dropdown list me add kiye!` : 'Scan complete — models refreshed.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '↻ Scan Models';
+  }
+});
+
 els.mediaVaultAddBtn?.addEventListener('click', async () => {
-  const provider = String(els.mediaVaultProvider?.value || 'nvidia').trim();
+  let provider = String(els.mediaVaultProvider?.value || 'nvidia').trim();
   const label = String(els.mediaVaultLabel?.value || '').trim();
   let keyVal = String(els.mediaVaultKey?.value || '').trim();
+  const baseUrl = String(els.mediaVaultBaseUrl?.value || VAULT_PROVIDER_META[provider]?.baseUrl || '').trim();
+  const kind = String(els.mediaVaultKind?.value || 'image').trim();
+  const manualModelsRaw = String(els.mediaVaultModels?.value || '').trim();
+  const manualModels = manualModelsRaw
+    ? manualModelsRaw.split(',').map((m) => m.trim()).filter(Boolean).map((id) => ({ id, title: id.split('/').pop() || id, provider, kind, baseUrl }))
+    : [];
+
   if (!keyVal) {
     toast('Pehle API key paste karein');
     els.mediaVaultKey?.focus();
     return;
+  }
+  if (!editingVaultItem && provider === 'nvidia') {
+    const autoProv = detectVaultProviderFromKey(keyVal);
+    if (autoProv && autoProv !== 'nvidia') provider = autoProv;
   }
   if (provider === 'cloudflare' && !keyVal.includes(':')) {
     const acc = String(els.cfAccountInput?.value || settings.mediaCredentials?.cloudflareAccount || '').trim();
@@ -11397,24 +11639,46 @@ els.mediaVaultAddBtn?.addEventListener('click', async () => {
     }
     keyVal = `${acc}:${keyVal}`;
   }
-  if (!Array.isArray(settings.mediaKeyVault[provider])) settings.mediaKeyVault[provider] = [];
-  if (!settings.mediaKeyVault[provider].some((item) => item.key === keyVal)) {
-    settings.mediaKeyVault[provider].unshift({
-      id: `vk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      label: label || `${provider.toUpperCase()} Key #${settings.mediaKeyVault[provider].length + 1}`,
-      key: keyVal,
-    });
-  } else {
-    toast('Ye key pehle se saved hai');
-    return;
+
+  if (editingVaultItem) {
+    const oldArr = settings.mediaKeyVault[editingVaultItem.provider] || [];
+    const oldIdx = oldArr.findIndex((x) => x.id === editingVaultItem.id);
+    if (oldIdx !== -1) oldArr.splice(oldIdx, 1);
   }
+  if (!Array.isArray(settings.mediaKeyVault[provider])) settings.mediaKeyVault[provider] = [];
+  const existingIdx = settings.mediaKeyVault[provider].findIndex((item) => item.key === keyVal);
+  const entry = {
+    id: editingVaultItem?.id || `vk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    label: label || `${VAULT_PROVIDER_META[provider]?.title || provider.toUpperCase()} Key #${settings.mediaKeyVault[provider].length + 1}`,
+    key: keyVal,
+    baseUrl,
+    kind,
+    models: manualModels,
+  };
+  if (existingIdx !== -1) {
+    settings.mediaKeyVault[provider][existingIdx] = entry;
+  } else {
+    settings.mediaKeyVault[provider].unshift(entry);
+  }
+  editingVaultItem = null;
   syncPrimaryCredentialFromVault(provider);
   if (els.mediaVaultLabel) els.mediaVaultLabel.value = '';
   if (els.mediaVaultKey) els.mediaVaultKey.value = '';
+  if (els.mediaVaultModels) els.mediaVaultModels.value = '';
+  saveSettings();
+  renderMediaVault();
+
+  els.mediaVaultAddBtn.textContent = 'Discovering…';
+  els.mediaVaultAddBtn.disabled = true;
+  await discoverModelsForVaultEntry(entry, provider);
+  els.mediaVaultAddBtn.disabled = false;
+  els.mediaVaultAddBtn.textContent = '+ Save & Fetch Models';
+
   saveSettings();
   renderMediaVault();
   await syncMediaCredentials();
-  toast(`${provider.toUpperCase()} key saved (${settings.mediaKeyVault[provider].length} total)`);
+  const mCount = Array.isArray(entry.models) ? entry.models.length : 0;
+  toast(`${VAULT_PROVIDER_META[provider]?.title || provider} saved · ${mCount} models list me add!`);
 });
 
 els.testCloudflareBtn.addEventListener('click', async () => {
@@ -11683,6 +11947,7 @@ function boot() {
   els.input.focus();
   updateFolderButton();
   ensureVaultFromCredentials();
+  mediaCatalog = mergeVaultModelsIntoCatalog(mediaCatalog);
   renderMediaVault();
   if (els.imageModelSelect) {
     fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
