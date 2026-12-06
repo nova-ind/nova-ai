@@ -83,6 +83,10 @@ const els = {
   modes: $('modes'),
   tierSelect: $('tierSelect'),
   composerImageModel: $('composerImageModel'),
+  composerImageBtn: $('composerImageBtn'),
+  composerImageMenu: $('composerImageMenu'),
+  composerChatBtn: $('composerChatBtn'),
+  composerChatMenu: $('composerChatMenu'),
   attachBtn: $('attachBtn'),
   attachments: $('attachments'),
   micBtn: $('micBtn'),
@@ -1848,6 +1852,133 @@ function renderTiers() {
     els.tierSelect.value = settings.tier;
   }
   if (!els.tierSelect.value) els.tierSelect.value = 'auto';
+  renderComposerChatMenu();
+}
+
+function closeComposerMenus() {
+  if (els.composerImageMenu) els.composerImageMenu.hidden = true;
+  if (els.composerChatMenu) els.composerChatMenu.hidden = true;
+  els.composerImageBtn?.classList.remove('on');
+  els.composerChatBtn?.classList.remove('on');
+}
+
+function renderComposerChatMenu() {
+  const activeLabel = settings.tier === 'custom' && settings.customModel
+    ? shortModel(settings.customModel)
+    : (serverConfig.tiers || TIER_FALLBACK).find((t) => t.id === settings.tier)?.label || 'Auto';
+  if (els.composerChatBtn) els.composerChatBtn.title = `Chat model: ${activeLabel}`;
+  const menu = els.composerChatMenu;
+  if (!menu) return;
+  menu.replaceChildren();
+
+  const tiersHead = document.createElement('div');
+  tiersHead.className = 'composer-model-head';
+  tiersHead.textContent = 'Chat Tiers';
+  menu.append(tiersHead);
+  for (const tier of (serverConfig.tiers?.length ? serverConfig.tiers : TIER_FALLBACK)) {
+    const active = settings.tier === tier.id && !settings.customModel;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `composer-model-item${active ? ' on' : ''}`;
+    btn.innerHTML = `<span class="composer-model-meta"><span class="composer-model-title">${tier.label}</span><span class="composer-model-sub">${tier.hint || ''}</span></span><span class="composer-model-tick">${active ? '✓' : ''}</span>`;
+    btn.addEventListener('click', () => {
+      settings.tier = tier.id;
+      settings.customModel = '';
+      if (els.modelInput) els.modelInput.value = '';
+      syncActiveModel();
+      saveSettings();
+      renderTiers();
+      syncComposer();
+      closeComposerMenus();
+      toast(`Chat model: ${tier.label}`);
+    });
+    menu.append(btn);
+  }
+
+  const allModels = availableModels.length ? availableModels : TOP_MODELS;
+  if (allModels.length) {
+    const modelsHead = document.createElement('div');
+    modelsHead.className = 'composer-model-head';
+    modelsHead.textContent = `Chat Models (${allModels.length})`;
+    menu.append(modelsHead);
+    for (const id of allModels) {
+      const active = settings.tier === 'custom' && settings.customModel === id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `composer-model-item${active ? ' on' : ''}`;
+      const meta = document.createElement('span');
+      meta.className = 'composer-model-meta';
+      const title = document.createElement('span');
+      title.className = 'composer-model-title';
+      title.textContent = shortModel(id);
+      const sub = document.createElement('span');
+      sub.className = 'composer-model-sub';
+      sub.textContent = id;
+      const tick = document.createElement('span');
+      tick.className = 'composer-model-tick';
+      tick.textContent = active ? '✓' : '';
+      meta.append(title, sub);
+      btn.append(meta, tick);
+      btn.addEventListener('click', () => {
+        settings.customModel = id;
+        settings.tier = 'custom';
+        if (els.modelInput) els.modelInput.value = id;
+        syncActiveModel();
+        saveSettings();
+        renderTiers();
+        renderModelList();
+        syncComposer();
+        closeComposerMenus();
+        toast(`Chat model: ${shortModel(id)}`);
+      });
+      menu.append(btn);
+    }
+  }
+}
+
+function renderComposerImageMenu() {
+  const list = (Array.isArray(mediaCatalog?.image) && mediaCatalog.image.length ? mediaCatalog.image : MEDIA_FALLBACK.image)
+    .filter((item) => !/pollinations|pelistin/i.test(`${item?.id || ''} ${item?.title || ''} ${item?.provider || ''} ${item?.note || ''}`));
+  const current = settings.mediaModels?.image || 'black-forest-labs/flux.2-klein-4b';
+  const curItem = list.find((i) => i.id === current);
+  if (els.composerImageBtn) {
+    els.composerImageBtn.title = `Image model: ${curItem?.title || current}`;
+  }
+  const menu = els.composerImageMenu;
+  if (!menu) return;
+  menu.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'composer-model-head';
+  head.textContent = `Image Models (${list.length})`;
+  menu.append(head);
+  for (const item of list) {
+    const active = item.id === current;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `composer-model-item${active ? ' on' : ''}`;
+    const meta = document.createElement('span');
+    meta.className = 'composer-model-meta';
+    const title = document.createElement('span');
+    title.className = 'composer-model-title';
+    title.textContent = item.title || item.id;
+    const sub = document.createElement('span');
+    sub.className = 'composer-model-sub';
+    sub.textContent = item.note || item.provider || item.id;
+    const tick = document.createElement('span');
+    tick.className = 'composer-model-tick';
+    tick.textContent = active ? '✓' : '';
+    meta.append(title, sub);
+    btn.append(meta, tick);
+    btn.addEventListener('click', () => {
+      if (els.composerImageModel) {
+        els.composerImageModel.value = item.id;
+        els.composerImageModel.dispatchEvent(new Event('change'));
+      }
+      renderComposerImageMenu();
+      closeComposerMenus();
+    });
+    menu.append(btn);
+  }
 }
 
 function renderModes() {
@@ -9327,6 +9458,7 @@ function syncAllImageModelSelects(selected) {
   for (const sel of allImageModelSelects()) {
     fillMediaSelect(sel, mediaCatalog.image, val, MEDIA_FALLBACK.image);
   }
+  renderComposerImageMenu();
 }
 
 function syncAllStudioProviderSelects(prov) {
@@ -9377,6 +9509,7 @@ function bindMediaModelListeners() {
     if (studioState.jobId) {
       syncActiveJobEffectsPatch({ imageModel: settings.mediaModels.image, imageProvider: studioImageProvider() });
     }
+    renderComposerImageMenu();
     if (fromStudio) {
       toast(`Image model set: ${entry?.title || settings.mediaModels.image}`);
     }
@@ -11316,6 +11449,34 @@ els.providerSelect.addEventListener('change', () => {
   refreshKeyStatus();
   loadModels();
   toast(`${settings.provider.toUpperCase()} key field ready`);
+});
+
+els.composerImageBtn?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const willOpen = Boolean(els.composerImageMenu?.hidden);
+  closeComposerMenus();
+  if (willOpen && els.composerImageMenu) {
+    renderComposerImageMenu();
+    els.composerImageMenu.hidden = false;
+    els.composerImageBtn.classList.add('on');
+  }
+});
+
+els.composerChatBtn?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const willOpen = Boolean(els.composerChatMenu?.hidden);
+  closeComposerMenus();
+  if (willOpen && els.composerChatMenu) {
+    renderComposerChatMenu();
+    els.composerChatMenu.hidden = false;
+    els.composerChatBtn.classList.add('on');
+  }
+});
+
+document.addEventListener('click', (event) => {
+  if (!event.target?.closest?.('.composer-picker')) {
+    closeComposerMenus();
+  }
 });
 
 els.tierSelect.addEventListener('change', () => {

@@ -1712,6 +1712,101 @@ video:-webkit-full-screen {
   text-overflow: ellipsis;
 }
 
+.composer-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-picker .circle-btn.on {
+  background: var(--hover);
+  color: #f0c674;
+  border-color: rgba(240, 198, 116, .45);
+}
+
+.composer-model-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 70;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid #2b2f38;
+  border-radius: 12px;
+  background: #14161a;
+  box-shadow: 0 16px 40px rgba(0,0,0,.68);
+}
+
+.composer-model-menu[hidden] {
+  display: none;
+}
+
+.composer-model-head {
+  padding: 5px 8px 4px;
+  color: #7c8089;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.composer-model-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #dcdfe4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-model-item:hover {
+  background: #20232a;
+  color: #fff;
+}
+
+.composer-model-item.on {
+  background: #1a241f;
+  color: #79cda2;
+}
+
+.composer-model-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.composer-model-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-model-sub {
+  display: block;
+  font-size: 10px;
+  color: #848891;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-model-tick {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .send-btn,
 .stop-btn {
   display: grid;

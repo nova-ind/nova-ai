@@ -152,13 +152,19 @@
               </div>
 
               <div class="right-group">
-                <div class="tier tier--img">
-                  <select id="composerImageModel" aria-label="Image generation model" title="Har video aur image ke liye Image Model chuno"></select>
-                  <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></svg>
+                <div class="composer-picker" id="composerImagePicker">
+                  <button type="button" class="circle-btn" id="composerImageBtn" title="Image / Video model" aria-label="Image model">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M4 17l5-5 4 4 3-3 4 4" /></svg>
+                  </button>
+                  <select id="composerImageModel" hidden aria-hidden="true"></select>
+                  <div class="composer-model-menu" id="composerImageMenu" hidden></div>
                 </div>
-                <div class="tier">
-                  <select id="tierSelect" aria-label="Model tier"></select>
-                  <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></svg>
+                <div class="composer-picker" id="composerChatPicker">
+                  <button type="button" class="circle-btn" id="composerChatBtn" title="Chat model" aria-label="Chat model">
+                    <svg viewBox="0 0 24 24"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" /><path d="M5 18l1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2z" /></svg>
+                  </button>
+                  <select id="tierSelect" hidden aria-hidden="true"></select>
+                  <div class="composer-model-menu" id="composerChatMenu" hidden></div>
                 </div>
                 <button type="button" class="circle-btn" id="scheduleBtn" title="Schedule work" aria-label="Schedule work">
                   <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M8 3v4M16 3v4M3 10h18M12 14v4M10 16h4" /></svg>
