@@ -1707,6 +1707,11 @@ video:-webkit-full-screen {
   pointer-events: none;
 }
 
+.tier--img select {
+  max-width: 175px;
+  text-overflow: ellipsis;
+}
+
 .send-btn,
 .stop-btn {
   display: grid;

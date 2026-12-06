@@ -143,8 +143,8 @@ const agentAppProcesses = new Map();
 const PORT = Number(process.env.PORT || 4173);
 const UPSTREAM_BASE = (process.env.UPSTREAM_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, '');
 const DEFAULT_MODEL = process.env.DEFAULT_MODEL || 'minimaxai/minimax-m3.1-flash';
-const DEFAULT_IMAGE_MODEL = process.env.DEFAULT_IMAGE_MODEL || 'flux';
-const DEFAULT_VIDEO_MODEL = process.env.DEFAULT_VIDEO_MODEL || 'kwaivgi/kling-v4.0-flash';
+const DEFAULT_IMAGE_MODEL = process.env.DEFAULT_IMAGE_MODEL || 'black-forest-labs/flux.2-klein-4b';
+const DEFAULT_VIDEO_MODEL = process.env.DEFAULT_VIDEO_MODEL || 'ltx';
 let mediaKey = (process.env.POLLINATIONS_API_KEY || '').trim();
 let cloudflareAccount = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
 let cloudflareToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
@@ -220,15 +220,6 @@ const AGNES_VIDEO_MODELS = ['agnes-video-v2.5', 'agnes-video-v2.0'];
 //   'locked'   → build.nvidia.com se "Get API Key" dabane par hi khulta hai (404)
 const NVIDIA_NIM_IMAGE_MODELS = [
   {
-    id: 'black-forest-labs/flux-3-image-klein',
-    title: 'FLUX 3 Image Klein',
-    note: 'NVIDIA NIM · free · ~3s · verified fast',
-    status: 'works',
-    kind: 'flux-klein3',
-    steps: 4,
-    cfgScale: 3.5,
-  },
-  {
     id: 'black-forest-labs/flux.2-klein-4b',
     title: 'FLUX.2 Klein 4B',
     note: 'NVIDIA NIM · free · ~4s · verified fast',
@@ -236,6 +227,15 @@ const NVIDIA_NIM_IMAGE_MODELS = [
     kind: 'flux-klein2',
     steps: 4,
     cfgScale: 1,
+  },
+  {
+    id: 'black-forest-labs/flux-3-image-klein',
+    title: 'FLUX 3 Image Klein',
+    note: 'NVIDIA NIM · free · ~3s · verified fast',
+    status: 'works',
+    kind: 'flux-klein3',
+    steps: 4,
+    cfgScale: 3.5,
   },
   {
     id: 'black-forest-labs/flux.1-schnell',
@@ -333,7 +333,7 @@ const HF_FLUX_SPACES = [
   'https://evalstate-flux1-schnell.hf.space',
 ];
 const BING_SUPPORTED = process.platform === 'win32'; // Chrome/CDP profile sirf local Windows par hota hai
-const DEFAULT_IMAGE_PROVIDER = process.env.DEFAULT_IMAGE_PROVIDER || 'auto';
+const DEFAULT_IMAGE_PROVIDER = process.env.DEFAULT_IMAGE_PROVIDER || 'nvidia';
 const DEFAULT_VIDEO_PROVIDER = process.env.DEFAULT_VIDEO_PROVIDER || 'ltx';
 const CHATGPT_CHAT_TITLE = 'Nova-AI';
 const CHATGPT_STATE_FILE = path.join(WORKSPACE, 'chatgpt-nova.json');
@@ -1390,8 +1390,8 @@ async function handleMediaModels(req, res) {
   };
 
   return sendJson(res, 200, {
-    image: mergeExtra(MEDIA_MODEL_CATALOG.image, 'image'),
-    video: mergeExtra(MEDIA_MODEL_CATALOG.video, 'video'),
+    image: mergeExtra(MEDIA_MODEL_CATALOG.image, 'image').filter((i) => !/pollinations|pelistin/i.test(`${i?.id || ''} ${i?.title || ''} ${i?.provider || ''}`)),
+    video: mergeExtra(MEDIA_MODEL_CATALOG.video, 'video').filter((i) => !/pollinations|pelistin/i.test(`${i?.id || ''} ${i?.title || ''} ${i?.provider || ''}`)),
     source: 'local',
   });
 }
@@ -3335,6 +3335,15 @@ async function applyStudioTimelinePayload(job, payload = {}) {
     }
   }
   if (Array.isArray(payload.textOverlays)) patch.textOverlays = payload.textOverlays.slice(0, 24);
+  if (payload.imageModel) patch.imageModel = String(payload.imageModel).slice(0, 120);
+  if (payload.imageProvider) {
+    const prov = String(payload.imageProvider).trim();
+    if (prov && prov !== 'auto') patch.imageProvider = prov.slice(0, 40);
+    else if (patch.imageModel) {
+      const inferred = inferImageProviderFromModel(patch.imageModel);
+      if (inferred) patch.imageProvider = inferred;
+    }
+  }
   if (!Object.keys(patch).length) return false;
   if (patch.audioPath || patch.bgmPath) patch.trackList = tracks;
   await updateMediaJob(job, patch);
@@ -3402,23 +3411,6 @@ async function generateLocalFallbackImage(prompt, ratio = '16:9') {
     console.error('generateLocalFallbackImage error:', err);
     return null;
   }
-}
-
-async function generatePollinationsImage(prompt, ratio = '16:9', model = '') {
-  const is916 = ratio === '9:16';
-  const width = is916 ? 720 : 1280;
-  const height = is916 ? 1280 : 720;
-  const cleanPrompt = encodeURIComponent(String(prompt || '').slice(0, 800));
-  const modelParam = (model && model !== 'flux') ? `&model=${encodeURIComponent(model)}` : '';
-  const url = `https://image.pollinations.ai/prompt/${cleanPrompt}?width=${width}&height=${height}${modelParam}&nologo=true&seed=${Math.floor(Math.random() * 1000000)}`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Nova-Bot/2.0' },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) throw new Error(`Pollinations failed (${res.status})`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < 1000) throw new Error('Pollinations returned invalid image');
-  return buf;
 }
 
 async function generateStockImages(prompt, count = 1) {
@@ -3538,6 +3530,10 @@ function providerKeysFrom(req) {
     grokKeys: cleanKeyArray(multi.grok),
     hfKeys: cleanKeyArray(multi.huggingface),
     cloudflareKeys: cleanKeyArray(multi.cloudflare),
+    imageModel: String(req?.headers?.['x-image-model'] || '').trim().slice(0, 120),
+    imageProvider: String(req?.headers?.['x-image-provider'] || '').trim().slice(0, 40),
+    videoModel: String(req?.headers?.['x-video-model'] || '').trim().slice(0, 120),
+    videoProvider: String(req?.headers?.['x-video-provider'] || '').trim().slice(0, 40),
     vault,
   };
 }
@@ -3854,7 +3850,7 @@ async function generateNvidiaImage(prompt, model, ratio = '16:9', options = {}) 
       }
     }
   }
-  if (!chain.length) chain.push('black-forest-labs/flux-3-image-klein', 'black-forest-labs/flux.2-klein-4b');
+  if (!chain.length) chain.push('black-forest-labs/flux.2-klein-4b', 'black-forest-labs/flux-3-image-klein');
 
   let lastError = null;
   let workingModelError = null;
@@ -3896,7 +3892,7 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
   const modelId = requested.includes('/')
     ? requested
     : requested === 'flux' || requested === 'auto' || !requested
-      ? 'black-forest-labs/flux-3-image-klein'
+      ? 'black-forest-labs/flux.2-klein-4b'
       : requested;
   if (modelId === 'nvidia/cosmos3-nano') return [await generateCosmosAsset(prompt, 'text2image', ratio, options)];
   const spec = NVIDIA_NIM_IMAGE_MODEL_MAP.get(modelId) || (modelId.includes('/') ? {
@@ -13109,7 +13105,7 @@ async function discoverVaultModels({ provider, key, baseUrl = '', kind = 'image'
   const seen = new Set();
   const push = (id, title = '', note = '', itemKind = wantKind) => {
     const cleanId = String(id || '').trim();
-    if (!cleanId || seen.has(cleanId)) return;
+    if (!cleanId || seen.has(cleanId) || /pollinations|pelistin/i.test(cleanId)) return;
     seen.add(cleanId);
     const entry = {
       id: cleanId,
@@ -13276,6 +13272,10 @@ async function runTool(name, args, root = WORKSPACE) {
         durationSeconds: resolvedDur,
         voice: parseRequestedVoice(args.prompt, args.voice),
         chatId: args.chatId,
+        imageModel: args.imageModel || args.__agentCreds?.providerKeys?.imageModel || DEFAULT_IMAGE_MODEL,
+        imageProvider: args.imageProvider || args.__agentCreds?.providerKeys?.imageProvider || DEFAULT_IMAGE_PROVIDER,
+        videoModel: args.videoModel || args.__agentCreds?.providerKeys?.videoModel || DEFAULT_VIDEO_MODEL,
+        videoProvider: args.videoProvider || args.__agentCreds?.providerKeys?.videoProvider || DEFAULT_VIDEO_PROVIDER,
       });
       if (args.__agentCreds) {
         mediaTtsCredentials.set(job.id, {
@@ -13577,6 +13577,10 @@ async function runTool(name, args, root = WORKSPACE) {
         narration: args.narration !== false,
         voice: parseRequestedVoice(promptText, args.voice),
         useAiVideo: false,
+        imageModel: args.imageModel || args.__agentCreds?.providerKeys?.imageModel || DEFAULT_IMAGE_MODEL,
+        imageProvider: args.imageProvider || args.__agentCreds?.providerKeys?.imageProvider || DEFAULT_IMAGE_PROVIDER,
+        videoModel: args.videoModel || args.__agentCreds?.providerKeys?.videoModel || DEFAULT_VIDEO_MODEL,
+        videoProvider: args.videoProvider || args.__agentCreds?.providerKeys?.videoProvider || DEFAULT_VIDEO_PROVIDER,
       });
       if (args.__agentCreds) {
         mediaTtsCredentials.set(job.id, {
@@ -18188,8 +18192,8 @@ const server = http.createServer(async (req, res) => {
         let payload = {};
         try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
         const provider = String(payload.imageProvider || '').trim();
-        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena', 'agnes', 'nvidia', 'gemini'];
-        // Retry ke waqt bhi nayi key aayi ho to use karo.
+        const allowedProviders = ['bing', 'stock', 'cloudflare', 'huggingface', 'worker', 'auto', 'chatgpt', 'arena', 'agnes', 'nvidia', 'gemini', 'openrouter', 'together', 'siliconflow', 'fireworks', 'openai', 'fal', 'replicate', 'stability', 'custom'];
+        // Retry ke waqt bhi nayi key/model aayi ho to use karo.
         rememberProviderKeys(job.id, providerKeysFrom(req));
         cancelledJobs.delete(job.id);
         await updateMediaJob(job, {
@@ -18201,6 +18205,7 @@ const server = http.createServer(async (req, res) => {
             : 'Resume — saved scenes se wahin se aage badh rahe hain…',
           progress: Math.max(0, Math.min(90, Number(job.progress) || 0)),
           ...(allowedProviders.includes(provider) ? { imageProvider: provider } : {}),
+          ...(payload.imageModel ? { imageModel: String(payload.imageModel).slice(0, 120) } : {}),
         });
         if (job.assetsOnly) runStudioImageJob(job).catch(() => {});
         else runMediaJob(job).catch(() => {});
@@ -18250,7 +18255,7 @@ const server = http.createServer(async (req, res) => {
         for (const key of ['scenes', 'visualBeats', 'imagePrompts', 'lineImagePrompts', 'sourceAssets']) {
           if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 500);
         }
-        for (const key of ['audioPath', 'audioName', 'narrationPath', 'ambientPath', 'bgmPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel']) {
+        for (const key of ['audioPath', 'audioName', 'narrationPath', 'ambientPath', 'bgmPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel', 'imageModel', 'imageProvider']) {
           if (key in payload) patch[key] = payload[key] == null ? null : String(payload[key]).slice(0, 2000);
         }
         if ('audioDurationSeconds' in payload) {

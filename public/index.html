@@ -152,6 +152,10 @@
               </div>
 
               <div class="right-group">
+                <div class="tier tier--img">
+                  <select id="composerImageModel" aria-label="Image generation model" title="Har video aur image ke liye Image Model chuno"></select>
+                  <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></svg>
+                </div>
                 <div class="tier">
                   <select id="tierSelect" aria-label="Model tier"></select>
                   <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></svg>
@@ -354,6 +358,30 @@
               <label>Song / video genre<select id="studioImportSongGenre"></select></label>
               <label>Visual feel / region<select id="studioImportRegionFeel"></select></label>
             </div>
+            <div class="field-row studio-style-quick">
+              <label>Image provider<select id="studioImportImageProvider">
+                <option value="">Studio default</option>
+                <option value="nvidia" selected>NVIDIA NIM · free</option>
+                <option value="gemini">Gemini 2.5 Flash / Imagen</option>
+                <option value="agnes">Agnes.ai · free API</option>
+                <option value="openrouter">OpenRouter · API</option>
+                <option value="together">Together AI · Flux</option>
+                <option value="siliconflow">SiliconFlow · Flux</option>
+                <option value="fireworks">Fireworks AI · API</option>
+                <option value="openai">OpenAI · GPT-Image</option>
+                <option value="fal">Fal.ai · API</option>
+                <option value="replicate">Replicate · API</option>
+                <option value="stability">Stability AI · API</option>
+                <option value="custom">Custom / Vault API</option>
+                <option value="chatgpt">ChatGPT · Nova-AI chat</option>
+                <option value="arena">Arena.ai · free</option>
+                <option value="bing">Bing Image Creator</option>
+                <option value="cloudflare">Cloudflare Flux</option>
+                <option value="huggingface">Hugging Face Flux</option>
+                <option value="stock">Free stock images</option>
+              </select></label>
+              <label>Image model (Song)<select id="studioImportImageModel"></select></label>
+            </div>
             <div class="studio-audio-action">
               <button class="studio-audio-video-btn" id="studioAudioVideoBtn" type="button">🎵 Audio → Video</button>
               <input id="studioAudioVideoInput" type="file" hidden accept="audio/*,.mp3,.wav,.m4a,.aac" />
@@ -526,6 +554,30 @@
               </select></label>
             </div>
             <div class="field-row">
+              <label>Image provider<select id="studioScriptImageProvider">
+                <option value="">Studio default</option>
+                <option value="nvidia" selected>NVIDIA NIM · free</option>
+                <option value="gemini">Gemini 2.5 Flash / Imagen</option>
+                <option value="agnes">Agnes.ai · free API</option>
+                <option value="openrouter">OpenRouter · API</option>
+                <option value="together">Together AI · Flux</option>
+                <option value="siliconflow">SiliconFlow · Flux</option>
+                <option value="fireworks">Fireworks AI · API</option>
+                <option value="openai">OpenAI · GPT-Image</option>
+                <option value="fal">Fal.ai · API</option>
+                <option value="replicate">Replicate · API</option>
+                <option value="stability">Stability AI · API</option>
+                <option value="custom">Custom / Vault API</option>
+                <option value="chatgpt">ChatGPT · Nova-AI chat</option>
+                <option value="arena">Arena.ai · free</option>
+                <option value="bing">Bing Image Creator</option>
+                <option value="cloudflare">Cloudflare Flux</option>
+                <option value="huggingface">Hugging Face Flux</option>
+                <option value="stock">Free stock images</option>
+              </select></label>
+              <label>Image model (Story)<select id="studioScriptImageModel"></select></label>
+            </div>
+            <div class="field-row">
               <label>Video mode<select id="studioVideoMode">
                 <option value="images" selected>🖼️ Image mode · images → full video</option>
                 <option value="ai">🤖 AI Video · har scene ka real AI clip</option>
@@ -582,6 +634,30 @@
           <section class="panel-section studio-pane" data-pane="visualizer">
             <div class="section-head"><span class="eyebrow">Vizzy.io Visualizer Video</span><span class="studio-pill" id="studioVizState">108 Styles</span></div>
             <label class="studio-check" style="margin-bottom:6px;"><input type="checkbox" id="studioVizEnable" /> Visualizer Layer Active</label>
+            <div class="field-row">
+              <label>Image provider<select id="studioVizImageProvider">
+                <option value="">Studio default</option>
+                <option value="nvidia" selected>NVIDIA NIM · free</option>
+                <option value="gemini">Gemini 2.5 Flash / Imagen</option>
+                <option value="agnes">Agnes.ai · free API</option>
+                <option value="openrouter">OpenRouter · API</option>
+                <option value="together">Together AI · Flux</option>
+                <option value="siliconflow">SiliconFlow · Flux</option>
+                <option value="fireworks">Fireworks AI · API</option>
+                <option value="openai">OpenAI · GPT-Image</option>
+                <option value="fal">Fal.ai · API</option>
+                <option value="replicate">Replicate · API</option>
+                <option value="stability">Stability AI · API</option>
+                <option value="custom">Custom / Vault API</option>
+                <option value="chatgpt">ChatGPT · Nova-AI chat</option>
+                <option value="arena">Arena.ai · free</option>
+                <option value="bing">Bing Image Creator</option>
+                <option value="cloudflare">Cloudflare Flux</option>
+                <option value="huggingface">Hugging Face Flux</option>
+                <option value="stock">Free stock images</option>
+              </select></label>
+              <label>Image model (Visualizer)<select id="studioVizImageModel"></select></label>
+            </div>
             <div class="field-row">
               <label>Kick Mode (1 Only)
                 <select id="studioVizKickMode">
@@ -1123,7 +1199,6 @@
             <option value="minimax">MiniMax</option>
             <option value="openrouter">OpenRouter</option>
             <option value="groq">Groq</option>
-            <option value="pollinations">Pollinations (chat only)</option>
             <option value="custom">Custom / Ollama</option>
           </select>
         </div>
@@ -1204,7 +1279,7 @@
             </select>
           </div>
         </div>
-        <p class="help">Local Auto: Bing → Cloudflare → Hugging Face → copyright-free stock images. Live Auto: Hugging Face Flux seedhe browser se (token browser me rehta hai) → phir server providers. <strong>Free stock images</strong> Openverse (CC0/public domain) se internet par se dhoondhi jaati hain — video banane ke liye safe aur bina kisi key ke. Pollinations use nahi hota. Keys browser localStorage me rehti hain.</p>
+        <p class="help">Local Auto: NVIDIA FLUX.2 Klein 4B → Gemini → Agnes → Cloudflare → Hugging Face → Bing. <strong>Free stock images</strong> Openverse (CC0/public domain) se internet par se dhoondhi jaati hain. Keys browser localStorage me rehti hain.</p>
 
         <div class="field-row">
           <div class="field">

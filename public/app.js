@@ -82,6 +82,7 @@ const els = {
   stopBtn: $('stopBtn'),
   modes: $('modes'),
   tierSelect: $('tierSelect'),
+  composerImageModel: $('composerImageModel'),
   attachBtn: $('attachBtn'),
   attachments: $('attachments'),
   micBtn: $('micBtn'),
@@ -170,6 +171,12 @@ const els = {
   studioArenaNoteVideo: $('studioArenaNoteVideo'),
   studioImageProvider: $('studioImageProvider'),
   studioImageModel: $('studioImageModel'),
+  studioImportImageProvider: $('studioImportImageProvider'),
+  studioImportImageModel: $('studioImportImageModel'),
+  studioScriptImageProvider: $('studioScriptImageProvider'),
+  studioScriptImageModel: $('studioScriptImageModel'),
+  studioVizImageProvider: $('studioVizImageProvider'),
+  studioVizImageModel: $('studioVizImageModel'),
   studioVideoProvider: $('studioVideoProvider'),
   studioVideoMode: $('studioVideoMode'),
   studioVideoModeProvider: $('studioVideoModeProvider'),
@@ -462,7 +469,6 @@ const PROVIDERS = {
   minimax: { base: 'https://api.minimax.io/v1', model: 'MiniMax-M2.1' },
   openrouter: { base: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct' },
   groq: { base: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
-  pollinations: { base: 'https://gen.pollinations.ai/v1', model: 'openai/gpt-oss-20b' },
   custom: { base: 'http://localhost:11434/v1', model: '' },
 };
 
@@ -504,7 +510,7 @@ const DEFAULT_SETTINGS = {
   apiKey: '',
   apiKeys: {},
   providerModels: {},
-  mediaModels: { image: 'auto', video: 'ltx' },
+  mediaModels: { image: 'black-forest-labs/flux.2-klein-4b', video: 'ltx' },
   mediaCredentials: {
     cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '', grokKey: '',
     agnesKey: '', nvidiaToken: '',
@@ -516,8 +522,8 @@ const DEFAULT_SETTINGS = {
   },
   // Chat se video banate waqt kaunsa mode chalega: images | ai | edit.
   videoCreationMode: 'images',
-  imageProvider: 'auto',
-  imageProviderManual: false,
+  imageProvider: 'nvidia',
+  imageProviderManual: true,
   imageRatio: '16:9',
   videoProvider: 'auto',
   provider: 'nvidia',
@@ -560,9 +566,20 @@ settings.mediaModels = { ...DEFAULT_SETTINGS.mediaModels, ...(storedSettings.med
 // Purane paid model ids (Kling/Seedance/Veo) hatao — sirf FREE models.
 if (PAID_MEDIA_MODELS.has(String(settings.mediaModels.video || ''))) settings.mediaModels.video = 'ltx';
 if (PAID_MEDIA_MODELS.has(String(settings.mediaModels.image || ''))) settings.mediaModels.image = 'auto';
-// Purana generic 'flux' id ab catalog me nahi — 'auto' (provider default) par shift.
-if (String(settings.mediaModels.image || '') === 'flux') settings.mediaModels.image = 'auto';
-if (!String(settings.mediaModels.image || '').trim()) settings.mediaModels.image = 'auto';
+// Purane generic 'flux' ya 'auto' default ko verified fast FLUX.2 Klein 4B par shift (user khud badal sakta hai).
+if (String(settings.mediaModels.image || '') === 'flux' || !String(settings.mediaModels.image || '').trim()) {
+  settings.mediaModels.image = 'black-forest-labs/flux.2-klein-4b';
+}
+if (!localStorage.getItem('nova.defaultFlux2Klein.v1')) {
+  if (!settings.mediaModels.image || settings.mediaModels.image === 'auto' || /pollinations/i.test(settings.mediaModels.image)) {
+    settings.mediaModels.image = 'black-forest-labs/flux.2-klein-4b';
+    settings.imageProvider = 'nvidia';
+    settings.imageProviderManual = true;
+  }
+  localStorage.setItem('nova.defaultFlux2Klein.v1', '1');
+}
+if (settings.provider === 'pollinations') settings.provider = 'nvidia';
+if (settings.imageProvider === 'pollinations') settings.imageProvider = 'nvidia';
 if (!String(settings.mediaModels.video || '').trim()) settings.mediaModels.video = 'ltx';
 settings.mediaCredentials = { ...DEFAULT_SETTINGS.mediaCredentials, ...(storedSettings.mediaCredentials || {}) };
 settings.mediaKeyVault = { ...DEFAULT_SETTINGS.mediaKeyVault, ...(storedSettings.mediaKeyVault || {}) };
@@ -588,9 +605,12 @@ if (!settings.apiKeys[settings.provider] && settings.apiKey) {
   settings.apiKeys[settings.provider] = settings.apiKey;
   needsSettingsSave = true;
 }
-if (storedSettings.mediaKey && !settings.apiKeys.pollinations) {
-  settings.apiKeys.pollinations = storedSettings.mediaKey;
+if (storedSettings.mediaKey) {
   delete settings.mediaKey;
+  needsSettingsSave = true;
+}
+if (settings.apiKeys?.pollinations) {
+  delete settings.apiKeys.pollinations;
   needsSettingsSave = true;
 }
 if (!settings.providerModels[settings.provider] && settings.customModel) {
@@ -2569,6 +2589,7 @@ async function runChat(chat) {
     const response = await fetch('/api/chat', {
       method: 'POST',
       headers: {
+        ...apiHeaders(),
         'content-type': 'application/json',
         'x-api-key': token,
         'x-provider': settings.provider || 'nvidia',
@@ -2703,6 +2724,7 @@ async function runAgent(chat) {
     const response = await fetch('/api/agent', {
       method: 'POST',
       headers: {
+        ...apiHeaders(),
         'content-type': 'application/json',
         'x-api-key': settings.apiKey || '',
         'x-provider': settings.provider || 'nvidia',
@@ -5550,6 +5572,8 @@ async function createVisualizerVideoJob() {
         visualizers,
         visualizerConfig: { ...studioState.vizConfig, enabled: true },
         bpm: Number(els.studioBpm?.value) || 0,
+        imageProvider: studioImageProvider(),
+        imageModel: settings.mediaModels.image,
       }),
     });
     const job = await response.json();
@@ -6682,9 +6706,22 @@ async function arenaOpenWindow() {
 
 // Studio pane me provider select — blank ho to chune hue model ka provider ya global setting use karo.
 function studioImageProvider() {
-  const picked = String(els.studioImageProvider?.value || '').trim();
+  const picked = String(
+    els.studioScriptImageProvider?.value
+    || els.studioImportImageProvider?.value
+    || els.studioVizImageProvider?.value
+    || els.studioImageProvider?.value
+    || '',
+  ).trim();
   if (picked) return picked;
-  const modelId = String(els.studioImageModel?.value || settings.mediaModels.image || '').trim();
+  const modelId = String(
+    els.studioScriptImageModel?.value
+    || els.studioImportImageModel?.value
+    || els.studioVizImageModel?.value
+    || els.studioImageModel?.value
+    || settings.mediaModels.image
+    || '',
+  ).trim();
   const entry = mediaModelEntry('image', modelId);
   const inferred = String(entry?.provider || '').trim();
   if (inferred && inferred !== 'auto') return inferred;
@@ -7225,6 +7262,8 @@ async function renderStudioVideo() {
       audioFx: [...studioState.audioFx],
       motionFx: [...studioState.motionFx],
       textOverlays: [...studioState.textOverlays],
+      imageProvider: studioImageProvider(),
+      imageModel: settings.mediaModels.image,
     }
     : studioPayload();
   if (!payload) return;
@@ -9241,17 +9280,18 @@ function mergeVaultModelsIntoCatalog(catalog) {
 }
 
 function fillMediaSelect(select, models, selected, fallback) {
+  if (!select) return;
   select.replaceChildren();
-  const list = Array.isArray(models) && models.length ? models : fallback;
+  const rawList = Array.isArray(models) && models.length ? models : fallback;
+  const list = rawList.filter((item) => !/pollinations|pelistin/i.test(`${item?.id || ''} ${item?.title || ''} ${item?.provider || ''} ${item?.note || ''}`));
   const ids = [...new Set(list.map((item) => String(item.id || '')).filter(Boolean))];
-  if (selected && !ids.includes(selected)) ids.unshift(selected);
+  if (selected && !/pollinations|pelistin/i.test(selected) && !ids.includes(selected)) ids.unshift(selected);
   for (const id of ids) {
     const item = list.find((entry) => String(entry.id) === id) || {};
     const option = document.createElement('option');
     option.value = id;
     const title = item.title ? String(item.title) : id;
     const note = item.note ? String(item.note) : '';
-    // Sirf FREE models — paid koi nahi. Locked/slow ka status user ko dikhta hai.
     const status = item.status === 'locked' ? ' · 🔒 key me enable karo'
       : item.status === 'slow' ? ' · slow (4+ min)' : '';
     option.textContent = note ? `${title} — ${note}${status}` : `${title}${status}`;
@@ -9260,6 +9300,40 @@ function fillMediaSelect(select, models, selected, fallback) {
     select.append(option);
   }
   select.value = selected && ids.includes(selected) ? selected : ids[0] || '';
+}
+
+function allImageModelSelects() {
+  return [
+    els.imageModelSelect,
+    els.studioImageModel,
+    els.studioScriptImageModel,
+    els.studioImportImageModel,
+    els.studioVizImageModel,
+    els.composerImageModel,
+  ].filter(Boolean);
+}
+
+function allStudioImageProviderSelects() {
+  return [
+    els.studioImageProvider,
+    els.studioScriptImageProvider,
+    els.studioImportImageProvider,
+    els.studioVizImageProvider,
+  ].filter(Boolean);
+}
+
+function syncAllImageModelSelects(selected) {
+  const val = selected || settings.mediaModels.image || 'black-forest-labs/flux.2-klein-4b';
+  for (const sel of allImageModelSelects()) {
+    fillMediaSelect(sel, mediaCatalog.image, val, MEDIA_FALLBACK.image);
+  }
+}
+
+function syncAllStudioProviderSelects(prov) {
+  const val = prov && prov !== 'auto' ? prov : '';
+  for (const sel of allStudioImageProviderSelects()) {
+    if ([...sel.options].some((o) => o.value === val)) sel.value = val;
+  }
 }
 
 // Catalog me se ek model entry (provider/status samet).
@@ -9287,26 +9361,32 @@ function bindMediaModelListeners() {
   if (mediaModelListenersReady) return;
   mediaModelListenersReady = true;
   const handleImageModelChange = (val, fromStudio = false) => {
-    settings.mediaModels.image = val || 'auto';
-    if (els.imageModelSelect && els.imageModelSelect.value !== settings.mediaModels.image) {
-      els.imageModelSelect.value = settings.mediaModels.image;
-    }
-    if (els.studioImageModel && els.studioImageModel.value !== settings.mediaModels.image) {
-      els.studioImageModel.value = settings.mediaModels.image;
+    settings.mediaModels.image = val || 'black-forest-labs/flux.2-klein-4b';
+    for (const sel of allImageModelSelects()) {
+      if (sel.value !== settings.mediaModels.image) sel.value = settings.mediaModels.image;
     }
     applyModelProvider('image', settings.mediaModels.image);
     const entry = mediaModelEntry('image', settings.mediaModels.image);
     const prov = String(entry?.provider || '').trim();
-    if (fromStudio && els.studioImageProvider) {
-      els.studioImageProvider.value = prov && prov !== 'auto' ? prov : '';
+    if (prov && prov !== 'auto') {
+      syncAllStudioProviderSelects(prov);
+    } else if (fromStudio) {
+      syncAllStudioProviderSelects('');
     }
     saveSettings();
+    if (studioState.jobId) {
+      syncActiveJobEffectsPatch({ imageModel: settings.mediaModels.image, imageProvider: studioImageProvider() });
+    }
     if (fromStudio) {
-      toast(`Studio image model: ${entry?.title || settings.mediaModels.image}`);
+      toast(`Image model set: ${entry?.title || settings.mediaModels.image}`);
     }
   };
-  els.imageModelSelect?.addEventListener('change', () => handleImageModelChange(els.imageModelSelect.value, false));
-  els.studioImageModel?.addEventListener('change', () => handleImageModelChange(els.studioImageModel.value, true));
+  for (const sel of [els.imageModelSelect, els.composerImageModel]) {
+    sel?.addEventListener('change', () => handleImageModelChange(sel.value, sel === els.composerImageModel));
+  }
+  for (const sel of [els.studioImageModel, els.studioScriptImageModel, els.studioImportImageModel, els.studioVizImageModel]) {
+    sel?.addEventListener('change', () => handleImageModelChange(sel.value, true));
+  }
   els.videoModelSelect?.addEventListener('change', () => {
     settings.mediaModels.video = els.videoModelSelect.value;
     applyModelProvider('video', els.videoModelSelect.value);
@@ -9333,13 +9413,14 @@ async function loadMediaModels() {
 
   const savedImage = settings.mediaModels.image;
   const savedVideo = settings.mediaModels.video;
-  fillMediaSelect(els.imageModelSelect, mediaCatalog.image, savedImage, MEDIA_FALLBACK.image);
-  if (els.studioImageModel) {
-    fillMediaSelect(els.studioImageModel, mediaCatalog.image, savedImage, MEDIA_FALLBACK.image);
-  }
+  syncAllImageModelSelects(savedImage);
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, savedVideo, MEDIA_FALLBACK.video);
-  settings.mediaModels.image = els.imageModelSelect.value || 'auto';
-  settings.mediaModels.video = els.videoModelSelect.value || DEFAULT_SETTINGS.mediaModels.video;
+  settings.mediaModels.image = els.imageModelSelect?.value || savedImage || 'black-forest-labs/flux.2-klein-4b';
+  settings.mediaModels.video = els.videoModelSelect?.value || DEFAULT_SETTINGS.mediaModels.video;
+  const activeEntry = mediaModelEntry('image', settings.mediaModels.image);
+  if (activeEntry?.provider && activeEntry.provider !== 'auto') {
+    syncAllStudioProviderSelects(activeEntry.provider);
+  }
   saveSettings();
 }
 
@@ -10031,10 +10112,7 @@ function openSettings() {
   }
   ensureVaultFromCredentials();
   mediaCatalog = mergeVaultModelsIntoCatalog(mediaCatalog);
-  fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
-  if (els.studioImageModel) {
-    fillMediaSelect(els.studioImageModel, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
-  }
+  syncAllImageModelSelects(settings.mediaModels.image);
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, settings.mediaModels.video, MEDIA_FALLBACK.video);
   renderMediaVault();
   if (els.mediaVaultBaseUrl && !editingVaultItem && els.mediaVaultProvider) {
@@ -10495,6 +10573,10 @@ function apiHeaders() {
     'x-api-key': settings.apiKey || '',
     'x-provider': settings.provider || 'nvidia',
     'x-upstream-base': settings.baseUrl || PROVIDERS.nvidia.base,
+    'x-image-model': String(settings.mediaModels?.image || 'black-forest-labs/flux.2-klein-4b'),
+    'x-image-provider': String(studioImageProvider() || settings.imageProvider || 'nvidia'),
+    'x-video-model': String(settings.mediaModels?.video || 'ltx'),
+    'x-video-provider': String(settings.videoProvider || 'auto'),
     // Agnes / NVIDIA / Custom keys browser se server ko har request me jaati hain (plus full multi-key vault header).
     'x-agnes-key': agnesKeys[0] || '',
     'x-nvidia-key': nvidiaKey,
@@ -11426,20 +11508,23 @@ for (const sel of [els.studioSongGenre, els.studioImportSongGenre]) {
 for (const sel of [els.studioRegionFeel, els.studioImportRegionFeel, els.studioImageRegionFeel]) {
   sel?.addEventListener('change', () => syncStudioStyleValues({ regionFeel: sel.value }));
 }
-els.studioImageProvider?.addEventListener('change', () => {
-  const chosenProv = String(els.studioImageProvider.value || '').trim();
-  if (chosenProv) {
-    settings.imageProvider = chosenProv;
-    settings.imageProviderManual = true;
-  }
-  const currentEntry = mediaModelEntry('image', els.studioImageModel?.value || settings.mediaModels.image);
-  if (chosenProv && currentEntry?.provider && currentEntry.provider !== 'auto' && currentEntry.provider !== chosenProv) {
-    settings.mediaModels.image = 'auto';
-    if (els.studioImageModel) els.studioImageModel.value = 'auto';
-    if (els.imageModelSelect) els.imageModelSelect.value = 'auto';
-  }
-  saveSettings();
-});
+for (const sel of allStudioImageProviderSelects()) {
+  sel.addEventListener('change', () => {
+    const chosenProv = String(sel.value || '').trim();
+    syncAllStudioProviderSelects(chosenProv);
+    if (chosenProv) {
+      settings.imageProvider = chosenProv;
+      settings.imageProviderManual = true;
+      if (els.imageProviderSelect) els.imageProviderSelect.value = chosenProv;
+    }
+    const currentEntry = mediaModelEntry('image', settings.mediaModels.image);
+    if (chosenProv && currentEntry?.provider && currentEntry.provider !== 'auto' && currentEntry.provider !== chosenProv) {
+      settings.mediaModels.image = 'auto';
+      syncAllImageModelSelects('auto');
+    }
+    saveSettings();
+  });
+}
 els.studioVideoBtn?.addEventListener('click', generateStudioVideoClip);
 els.studioThumbBtn?.addEventListener('click', generateStudioThumbnail);
 els.studioChatGptBtn?.addEventListener('click', chatGptLogin);
@@ -11824,9 +11909,7 @@ els.saveSettings.addEventListener('click', async () => {
   };
   syncActiveKey();
   settings.mediaModels.image = els.imageModelSelect.value || DEFAULT_SETTINGS.mediaModels.image;
-  if (els.studioImageModel && els.studioImageModel.value !== settings.mediaModels.image) {
-    els.studioImageModel.value = settings.mediaModels.image;
-  }
+  syncAllImageModelSelects(settings.mediaModels.image);
   settings.mediaModels.video = els.videoModelSelect.value || DEFAULT_SETTINGS.mediaModels.video;
   ensureVaultFromCredentials();
   renderMediaVault();
@@ -11949,12 +12032,9 @@ function boot() {
   ensureVaultFromCredentials();
   mediaCatalog = mergeVaultModelsIntoCatalog(mediaCatalog);
   renderMediaVault();
-  if (els.imageModelSelect) {
-    fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
-  }
-  if (els.studioImageModel) {
-    fillMediaSelect(els.studioImageModel, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
-  }
+  syncAllImageModelSelects(settings.mediaModels.image);
+  const activeProv = mediaModelEntry('image', settings.mediaModels.image)?.provider || settings.imageProvider;
+  if (activeProv && activeProv !== 'auto') syncAllStudioProviderSelects(activeProv);
   bindMediaModelListeners();
   syncFfmpegOperationFields();
   loadFolders();
