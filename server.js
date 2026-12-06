@@ -154,6 +154,15 @@ let geminiToken = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '
 let xaiApiKey = (process.env.XAI_API_KEY || process.env.GROK_API_KEY || '').trim();
 // Agnes.ai — free image + video models (OpenAI-style gateway).
 let agnesApiKey = (process.env.AGNES_API_KEY || '').trim();
+// User ke Settings Multi-Key Vault se sync hui extra Image/Video API keys.
+const mediaKeyVault = {
+  nvidia: [],
+  gemini: [],
+  agnes: [],
+  grok: [],
+  huggingface: [],
+  cloudflare: [],
+};
 // NVIDIA NIM — free trial credits wale hosted image (FLUX) + video (Cosmos 3 Nano) endpoints.
 // Chat bhi isi nvapi key se chalta hai — alag key chahiye to NVIDIA_NIM_API_KEY use karo.
 // NVIDIA_VIDEO_API_KEY = alag key (video models unlock karne ke liye portal se).
@@ -1795,14 +1804,35 @@ function effectiveJobRegionFeel(job = {}) {
   if (genreCfg.id !== 'auto' && genreCfg.regionFeel && genreCfg.regionFeel !== 'auto') {
     return findRegionFeel(genreCfg.regionFeel);
   }
-  const source = `${job?.prompt || ''} ${job?.audioName || ''} ${job?.mood || ''} ${job?.lyrics || ''} ${job?.storyText || ''}`.toLowerCase();
+  const source = `${job?.prompt || ''} ${job?.audioName || ''} ${job?.mood || ''} ${job?.lyrics || ''} ${job?.storyText || ''} ${job?.songDirection || ''} ${job?.songProfile?.visualStyle || ''} ${job?.songProfile?.visualStyleLabel || ''}`.toLowerCase();
   if (/\b(dharmik|bhakti|mandir|temple|puja|aarti|bhagwan|shiva|mahadev|bholenath|krishna|radha|ram|hanuman|durga|ganesh|vishnu|pandit|rishi|ashram|gurukul|sant|vedic|sanatan)\b|[\u0900-\u097F]*(?:धार्मिक|भक्ति|मंदिर|पूजा|आरती|भगवान|शिव|महादेव|कृष्ण|राधा|राम|हनुमान|ऋषि|आश्रम|संत)/.test(source)) {
     return findRegionFeel('devotional');
   }
-  if (/indian|hindi|punjabi|deshbhakti|bollywood|sufi|raag|sitar|tabla|desi|kahani|katha|हिन्दी|पंजाबी|कहानी|भारत/.test(source) || /[\u0900-\u097F]/.test(source)) {
+  if (/indian|hindi|punjabi|deshbhakti|bollywood|sufi|raag|sitar|tabla|bansuri|ghat|varanasi|jaipur|mumbai|haveli|saree|kurta|desi|kahani|katha|हिन्दी|पंजाबी|कहानी|भारत/.test(source) || /[\u0900-\u097F]/.test(source)) {
     return findRegionFeel('indian');
   }
   return findRegionFeel('auto');
+}
+
+// 3-Part Explicit Indian Prompt Enricher: Skin tone + Attire/Culture + Setting & Lens.
+function enforceIndianSceneDetail(prompt, job = {}) {
+  const clean = String(prompt || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return clean;
+  const region = effectiveJobRegionFeel(job);
+  if (!region?.isIndian) return clean;
+  const hasHuman = /\b(woman|man|girl|boy|child|couple|dancer|maestro|musician|singer|player|person|people|hero|artist|devotee|pandit|sadhu|father|mother|bride|groom|youth|crew|family|villager|performer|traveler)\b/i.test(clean);
+  const hasSkinDetail = /\b(brown skin|dusky skin|wheatish skin|south asian|dark brown eyes)\b/i.test(clean);
+  const hasLensDetail = /\b(85mm|50mm|35mm|sharp focus|crisp focus)\b/i.test(clean);
+  const additions = [];
+  if (hasHuman && !hasSkinDetail) {
+    additions.push('authentic Indian face with warm brown skin tone, dark brown eyes, black hair, wearing traditional Indian cultural attire (such as silk Kanjeevaram saree with gold zari border & jhumka earrings, salwar kameez, Punjabi kurta, or embroidered kurta)');
+  } else if (!hasHuman && !/\b(varanasi|jaipur|mumbai|haveli|kashi|vrindavan|himalaya|india|rajasthan|ghat|mandir)\b/i.test(clean)) {
+    additions.push('authentic Indian cultural setting (Varanasi ghats, Rajasthani haveli, Jaipur courtyard, or misty Indian hills)');
+  }
+  if (!hasLensDetail) {
+    additions.push('soft natural lighting, shot on 85mm lens, crisp ultra-sharp focus');
+  }
+  return additions.length ? `${clean}, ${additions.join(', ')}` : clean;
 }
 
 const FACE_REFERENCE_LOCK = 'MANDATORY FACE REFERENCE: Use the uploaded reference image as the EXACT identity of the main subject in every scene. Preserve the same face, hairstyle, facial hair, ornaments, skin tone, age and expression. Never change the face, never replace it with another person or deity, never use a generic face. Only the setting, camera angle, pose and lighting may change.';
@@ -2360,7 +2390,7 @@ async function generateStoryScriptWithModel(job, creds, baseCaptions, onProgress
       onCameraNarratorRequested ? '' : '- "Narrator" / "Storyteller" is an OFF-SCREEN VOICEOVER ONLY — NEVER list Narrator in "characters[]" and NEVER draw a narrator standing, watching, or holding hands in any "visual"!',
       '- Depict the ACTUAL story protagonist(s) (e.g. the elderly devotee/sadhu, father, deity, villager) and the EXACT place, weather, props, and action described in THAT line\'s "narration". Every scene visual must match its narration line directly (zero generic standing-outside filler!).',
       region.isIndian || hindiScript
-        ? '- This is an INDIAN story: all human characters MUST be South Asian Indians with warm wheatish/brown Indian skin tones and authentic Indian clothing, homes, villages or cities.'
+        ? '- THIS IS AN INDIAN STORY — MANDATORY 3-PART VISUAL DETAIL FORMULA: Whenever ANY human character appears, explicitly specify ALL 3 details: (1) Skin & face ("warm brown skin tone" or "dusky skin tone", dark brown eyes, black hair), (2) Specific Indian attire/culture ("red silk Kanjeevaram saree with gold zari border, gold jhumka earrings & bindi", "Punjabi kurta & pagri", "Nagra pavadai", "salwar kameez", or "saffron cotton kurta & dhoti"), (3) Specific Indian location & lens ("Varanasi ghats", "Jaipur street", "Rajasthani haveli", "Mumbai local train", "carved stone temple courtyard", soft natural lighting, shot on 85mm or 35mm lens). NEVER write bare "a woman in saree" — always write rich full specifics!'
         : '',
       dharmikStory
         ? '- THIS IS A HINDU / DHARMIK STORY: Every shrine/temple scene MUST explicitly describe a traditional Hindu stone Mandir (carved shikhara spire, saffron flags, brass temple bells, oil diyas, marigold garlands, murti/shivling sanctum) — NEVER a church, cross, cathedral, mosque or minaret! Show Lord Shiva ONLY in scenes where Shiva actually appears or gives darshan.'
@@ -2716,6 +2746,9 @@ async function generateImagePromptsWithModel(job, captions, creds) {
       'Return ONLY valid JSON in this shape: {"characterBible":"...","imagePrompts":["..."]}.',
       'characterBible: one English paragraph describing the recurring main characters with exact age, face, hair, clothes and body proportions. State that they must look identical in every image and must never change age.',
       'Each image prompt: 35-60 English words, cinematic composition, exact setting/action/emotion of that scene, one coherent illustration, no collage, no split panels, no text, no watermark.',
+      effectiveJobRegionFeel(job).isIndian
+        ? 'INDIAN DETAIL FORMULA (REQUIRED): Every character must specify warm brown/dusky Indian skin tone, dark brown eyes, black hair, specific Indian cultural attire (e.g. silk Kanjeevaram saree with gold zari, salwar kameez, Punjabi kurta, or saffron dhoti), specific Indian location (e.g. Varanasi ghats, Jaipur street, Rajasthani haveli, Mumbai local train), soft natural lighting, shot on 85mm/35mm lens.'
+        : '',
       'Every prompt that shows a recurring character must repeat the same identity words from characterBible.',
       'Do not add, skip, reorder or merge scenes. One story line equals one image.',
     ].join('\n');
@@ -2838,6 +2871,9 @@ async function generateVisualBeatsWithModel(job, captions, creds, onProgress = n
       `Write visual prompts for scenes ${start + 1} to ${start + size} of ${count}. For each line, create 1 or 2 concise ENGLISH-ONLY image prompts.`,
       'Each image prompt MUST be 25-50 ASCII ENGLISH words only (NEVER Devanagari/Hindi words), one coherent 35mm cinematic frame with clear subject, action, lighting and shot type. No collage, split panels, text or watermark.',
       'Every recurring character must keep the exact same age, face, hair, clothes and appearance in every prompt.',
+      effectiveJobRegionFeel(job).isIndian
+        ? 'INDIAN CHARACTER & SETTING LOCK: Whenever a person appears, explicitly include (1) warm brown or dusky Indian skin tone, dark brown eyes, black hair, (2) specific Indian attire (silk Kanjeevaram saree, salwar kameez, Nagra pavadai, Punjabi kurta/pagri, or dhoti), (3) specific Indian location (Varanasi ghats, Rajasthani haveli, Jaipur street, Mumbai local train, village courtyard) with 85mm/35mm sharp lens focus.'
+        : '',
       job?.faceReferencePath
         ? 'A face reference image is attached. Every prompt must keep the SAME face and only change setting, angle, pose and light.'
         : '',
@@ -3380,6 +3416,10 @@ async function generateStockImages(prompt, count = 1) {
 /* ------------------------- Agnes.ai + NVIDIA NIM ---------------------------- */
 // Browser Settings me diya key har request header se aata hai (x-agnes-key / x-nvidia-key).
 // Server par global env key bhi hoti hai — dono me se jo mile use.
+function cleanKeyArray(values) {
+  return [...new Set((Array.isArray(values) ? values : []).map((v) => String(v || '').trim().slice(0, 300)).filter(Boolean))];
+}
+
 function providerKeysFrom(req) {
   const agnes = String(req?.headers?.['x-agnes-key'] || '').trim().slice(0, 300);
   const apiKey = String(req?.headers?.['x-api-key'] || '').trim().slice(0, 300);
@@ -3388,7 +3428,23 @@ function providerKeysFrom(req) {
     || (/^nvapi-/i.test(apiKey) ? apiKey : '');
   const gemini = String(req?.headers?.['x-gemini-key'] || '').trim().slice(0, 300);
   const grok = String(req?.headers?.['x-grok-key'] || '').trim().slice(0, 300);
-  return { agnesKey: agnes, nvidiaKey: nvidia, geminiKey: gemini, grokKey: grok };
+  let multi = {};
+  try {
+    const rawMulti = String(req?.headers?.['x-media-keys'] || '').trim();
+    if (rawMulti && rawMulti.startsWith('{')) multi = JSON.parse(rawMulti);
+  } catch { multi = {}; }
+  return {
+    agnesKey: agnes,
+    nvidiaKey: nvidia,
+    geminiKey: gemini,
+    grokKey: grok,
+    nvidiaKeys: cleanKeyArray(multi.nvidia),
+    geminiKeys: cleanKeyArray(multi.gemini),
+    agnesKeys: cleanKeyArray(multi.agnes),
+    grokKeys: cleanKeyArray(multi.grok),
+    hfKeys: cleanKeyArray(multi.huggingface),
+    cloudflareKeys: cleanKeyArray(multi.cloudflare),
+  };
 }
 
 function rememberProviderKeys(jobId, keys) {
@@ -3398,8 +3454,16 @@ function rememberProviderKeys(jobId, keys) {
     nvidiaKey: String(keys.nvidiaKey || '').trim(),
     geminiKey: String(keys.geminiKey || '').trim(),
     grokKey: String(keys.grokKey || '').trim(),
+    nvidiaKeys: cleanKeyArray(keys.nvidiaKeys),
+    geminiKeys: cleanKeyArray(keys.geminiKeys),
+    agnesKeys: cleanKeyArray(keys.agnesKeys),
+    grokKeys: cleanKeyArray(keys.grokKeys),
+    hfKeys: cleanKeyArray(keys.hfKeys),
+    cloudflareKeys: cleanKeyArray(keys.cloudflareKeys),
   };
-  if (!clean.agnesKey && !clean.nvidiaKey && !clean.geminiKey && !clean.grokKey) return;
+  if (!clean.agnesKey && !clean.nvidiaKey && !clean.geminiKey && !clean.grokKey
+      && !clean.nvidiaKeys.length && !clean.geminiKeys.length && !clean.agnesKeys.length
+      && !clean.grokKeys.length && !clean.hfKeys.length && !clean.cloudflareKeys.length) return;
   const existing = mediaProviderKeys.get(jobId) || {};
   mediaProviderKeys.set(jobId, { ...existing, ...clean });
 }
@@ -3409,14 +3473,17 @@ function jobProviderKeys(job) {
   return id ? mediaProviderKeys.get(id) || {} : {};
 }
 
-// Key sources: request options → media job map → Settings/env global.
-// Galat key (401/403) par agla candidate try hota hai — isliye ek hi key par depend nahi.
+// Key sources: request options -> request/job vault -> Settings/env global.
+// Galat key ya quota/limit (401/402/403/429) par agla saved key try hota hai.
 function nvidiaKeyCandidates(options = {}) {
   const fromJob = jobProviderKeys(options?.job);
   return [...new Set([
     String(options?.nvidiaKey || '').trim(),
+    ...(Array.isArray(options?.nvidiaKeys) ? options.nvidiaKeys : []),
     String(fromJob.nvidiaKey || '').trim(),
+    ...(Array.isArray(fromJob.nvidiaKeys) ? fromJob.nvidiaKeys : []),
     String(nvidiaApiKey || '').trim(),
+    ...mediaKeyVault.nvidia,
     ...nvidiaExtraKeys,
   ].filter(Boolean))];
 }
@@ -3425,9 +3492,41 @@ function agnesKeyCandidates(options = {}) {
   const fromJob = jobProviderKeys(options?.job);
   return [...new Set([
     String(options?.agnesKey || '').trim(),
+    ...(Array.isArray(options?.agnesKeys) ? options.agnesKeys : []),
     String(fromJob.agnesKey || '').trim(),
+    ...(Array.isArray(fromJob.agnesKeys) ? fromJob.agnesKeys : []),
     String(agnesApiKey || '').trim(),
+    ...mediaKeyVault.agnes,
   ].filter(Boolean))];
+}
+
+function hfKeyCandidates(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  return [...new Set([
+    ...(Array.isArray(options?.hfKeys) ? options.hfKeys : []),
+    ...(Array.isArray(fromJob.hfKeys) ? fromJob.hfKeys : []),
+    String(hfToken || '').trim(),
+    ...mediaKeyVault.huggingface,
+  ].filter(Boolean))];
+}
+
+function cloudflareCredCandidates(options = {}) {
+  const fromJob = jobProviderKeys(options?.job);
+  const raw = [
+    ...(Array.isArray(options?.cloudflareKeys) ? options.cloudflareKeys : []),
+    ...(Array.isArray(fromJob.cloudflareKeys) ? fromJob.cloudflareKeys : []),
+    ...(cloudflareAccount && cloudflareToken ? [`${cloudflareAccount}:${cloudflareToken}`] : []),
+    ...mediaKeyVault.cloudflare,
+  ].map((item) => String(item || '').trim()).filter((s) => s.includes(':'));
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    const [acc, tok] = item.split(':', 2);
+    if (acc && tok) out.push({ account: acc.trim(), token: tok.trim() });
+  }
+  return out;
 }
 
 // Key sources: request options → media job map → Settings/env global.
@@ -3457,13 +3556,13 @@ async function generateAgnesImages(prompt, count = 1, options = {}) {
     throw new Error('Agnes.ai API key set nahi hai — Settings me "Agnes AI API key" daalo (ya AGNES_API_KEY env).');
   }
   let lastError = null;
-  // Pehli key 401/403 de to agli key try karo (galat/demo key se images na rukein).
+  // Pehli key 401/402/403/429/quota de to agli saved key try karo!
   for (const key of candidates) {
     try {
       return await generateAgnesImagesWithKey(prompt, count, key, options);
     } catch (err) {
       lastError = err;
-      if (err?.novaAuthFail) continue;
+      if (err?.novaAuthFail || err?.novaTryNextKey) continue;
       throw err;
     }
   }
@@ -3498,11 +3597,16 @@ async function generateAgnesImagesWithKey(prompt, count, key, options = {}) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       lastError = new Error(agnesErrorMessage(data, response.status));
-      if (response.status === 401 || response.status === 403) {
-        lastError.novaAuthFail = true;
+      if (response.status === 401 || response.status === 403 || response.status === 402) {
+        lastError.novaAuthFail = response.status !== 402;
+        lastError.novaTryNextKey = true;
         throw lastError;
       }
-      if (response.status === 429 || response.status >= 500) {
+      if (response.status === 429) {
+        lastError.novaTryNextKey = true;
+        throw lastError;
+      }
+      if (response.status >= 500) {
         await sleep(1500);
         continue;
       }
@@ -3547,7 +3651,7 @@ async function generateAgnesVideo(prompt, options = {}) {
       return await generateAgnesVideoWithKey(prompt, key, options);
     } catch (err) {
       lastError = err;
-      if (err?.novaAuthFail) continue;
+      if (err?.novaAuthFail || err?.novaTryNextKey) continue;
       throw err;
     }
   }
@@ -3577,7 +3681,13 @@ async function generateAgnesVideoWithKey(prompt, key, options = {}) {
     signal: AbortSignal.timeout(120_000),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(agnesErrorMessage(data, response.status));
+  if (!response.ok) {
+    const err = new Error(agnesErrorMessage(data, response.status));
+    if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) {
+      err.novaTryNextKey = true;
+    }
+    throw err;
+  }
   const videoId = String(data.video_id || data.id || data.videoId || '').trim();
   if (!videoId) throw new Error('Agnes.ai ne video task id nahi di.');
   const deadline = Date.now() + 12 * 60_000;
@@ -3745,6 +3855,11 @@ async function generateNvidiaImageWithKey(prompt, model, ratio, key, options = {
       err.novaAuthFail = true;
       throw err;
     }
+    if (response.status === 402 || response.status === 429 || /quota|credit|rate.?limit|exceeded/i.test(String(detail || ''))) {
+      const err = new Error(`NVIDIA NIM limit/credits khatam (${response.status})${detail ? `: ${String(detail).slice(0, 160)}` : ''}`);
+      err.novaTryNextKey = true;
+      throw err;
+    }
     if (response.status === 404) {
       nvidiaModelStatus.set(modelId, 'locked');
       const err = new Error(
@@ -3873,47 +3988,54 @@ async function resolveNvidiaEditImage(prompt, ratio, options = {}, key = '') {
 // Cosmos 3 Nano — image (text2image) aur video (text2video) dono hosted endpoint.
 // NOTE: ye model key me locked hai (404) jab tak build.nvidia.com se "Get API Key" nahi dabate.
 async function generateCosmosAsset(prompt, mode, ratio = '16:9', options = {}) {
-  const key = nvidiaKey(options);
-  if (!key) throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo.');
+  const keys = nvidiaKeyCandidates(options);
+  if (!keys.length) throw new Error('NVIDIA API key nahi hai — Settings me NVIDIA provider key daalo.');
   const resolution = ratio === '9:16' ? '480_9_16' : ratio === '1:1' ? '480_1_1' : '480_16_9';
   const videoMode = mode === 'image2video' ? 'image2video' : 'text2video';
-  const body = {
-    model_mode: videoMode === 'text2image' ? 'text2image' : videoMode,
-    prompt: String(prompt || '').slice(0, 4000),
-    resolution,
-    num_inference_steps: 35,
-    seed: 42,
-  };
-  if (mode === 'text2image') body.model_mode = 'text2image';
-  if (mode !== 'text2image') {
-    body.num_frames = 25;
-    body.fps = 24;
-  }
-  if (mode === 'image2video') {
-    // NVIDIA Cosmos 3 Nano image2video: input_reference = data:image/...;base64,...
-    // Scene image di jaati hai taaki har clip me wahi character rahe.
-    body.input_reference = await resolveNvidiaEditImage(prompt, ratio, options, key);
-  }
-  const response = await nvidiaPost(
-    '/v1/cosmos/nvidia/cosmos3-nano',
-    body,
-    key,
-    mode === 'text2image' ? 6 * 60_000 : 15 * 60_000,
-  );
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error(
-        'NVIDIA Cosmos 3 Nano is key me locked hai (404). build.nvidia.com → nvidia/cosmos3-nano '
-        + '→ "Get API Key" dabao, phir wahi key app me daalo.',
-      );
+  let lastError = null;
+  for (const key of keys) {
+    const body = {
+      model_mode: videoMode === 'text2image' ? 'text2image' : videoMode,
+      prompt: String(prompt || '').slice(0, 4000),
+      resolution,
+      num_inference_steps: 35,
+      seed: 42,
+    };
+    if (mode === 'text2image') body.model_mode = 'text2image';
+    if (mode !== 'text2image') {
+      body.num_frames = 25;
+      body.fps = 24;
     }
-    const detail = data?.detail || data?.message || data?.error || '';
-    throw new Error(`Cosmos 3 Nano error (${response.status})${detail ? `: ${String(detail).slice(0, 200)}` : ''}`);
+    if (mode === 'image2video') {
+      body.input_reference = await resolveNvidiaEditImage(prompt, ratio, options, key);
+    }
+    const response = await nvidiaPost(
+      '/v1/cosmos/nvidia/cosmos3-nano',
+      body,
+      key,
+      mode === 'text2image' ? 6 * 60_000 : 15 * 60_000,
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429) {
+        lastError = new Error(`NVIDIA Cosmos 3 Nano limit/auth (${response.status}) — next key try`);
+        continue;
+      }
+      if (response.status === 404) {
+        lastError = new Error(
+          'NVIDIA Cosmos 3 Nano is key me locked hai (404). build.nvidia.com → nvidia/cosmos3-nano '
+          + '→ "Get API Key" dabao, phir wahi key app me daalo.',
+        );
+        continue;
+      }
+      const detail = data?.detail || data?.message || data?.error || '';
+      throw new Error(`Cosmos 3 Nano error (${response.status})${detail ? `: ${String(detail).slice(0, 200)}` : ''}`);
+    }
+    const b64 = mode === 'text2image' ? data.b64_image : data.b64_video;
+    if (!b64) throw new Error('Cosmos 3 Nano ne output nahi di.');
+    return Buffer.from(String(b64), 'base64');
   }
-  const b64 = mode === 'text2image' ? data.b64_image : data.b64_video;
-  if (!b64) throw new Error('Cosmos 3 Nano ne output nahi di.');
-  return Buffer.from(String(b64), 'base64');
+  throw lastError || new Error('Cosmos 3 Nano error.');
 }
 
 async function generateNvidiaVideo(prompt, options = {}) {
@@ -3934,6 +4056,14 @@ async function generateNvidiaVideo(prompt, options = {}) {
   // Nahi mila to text2video (direct short clip).
   const hasImage = Boolean(options.imagePath || options.sourceImage || options.sourcePath);
   return generateCosmosAsset(prompt, hasImage ? 'image2video' : 'text2video', options.ratio || '16:9', options);
+}
+
+function inferImageProviderFromModel(model) {
+  const id = String(model || '').trim();
+  if (!id || id === 'auto' || id === 'flux') return '';
+  const match = FREE_MEDIA_MODELS.image.find((item) => String(item.id || '') === id);
+  const prov = String(match?.provider || '').trim().toLowerCase();
+  return prov && prov !== 'auto' ? prov : '';
 }
 
 async function fetchImageResult(prompt, model, provider, ratio, count = 1, options = {}) {
@@ -3961,10 +4091,10 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
     return { images: await generateNvidiaImage(prompt, model, ratio, options), provider: 'nvidia' };
   }
   if (provider === 'cloudflare') {
-    return { images: [await generateCloudflareImage(prompt, model)], provider: 'cloudflare' };
+    return { images: [await generateCloudflareImage(prompt, model, options)], provider: 'cloudflare' };
   }
   if (provider === 'huggingface') {
-    return { images: [await generateHuggingFaceImage(prompt, model, ratio)], provider: 'huggingface' };
+    return { images: [await generateHuggingFaceImage(prompt, model, ratio, options)], provider: 'huggingface' };
   }
   if (provider === 'stock') {
     return { images: await generateStockImages(prompt, 1), provider: 'stock' };
@@ -4008,17 +4138,21 @@ async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'au
 }
 
 function configuredImageProviders() {
-  const hasGemini = Boolean(geminiToken || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+  const hasGemini = Boolean(geminiToken || mediaKeyVault.gemini.length || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+  const hasNvidia = Boolean(nvidiaApiKey || mediaKeyVault.nvidia.length || nvidiaExtraKeys.length);
+  const hasAgnes = Boolean(agnesApiKey || mediaKeyVault.agnes.length);
+  const hasCf = Boolean((cloudflareAccount && cloudflareToken) || mediaKeyVault.cloudflare.length);
+  const hasHf = Boolean(hfToken || mediaKeyVault.huggingface.length);
   return [
-    ...(nvidiaApiKey ? ['nvidia'] : []),
+    ...(hasNvidia ? ['nvidia'] : []),
     ...(hasGemini ? ['gemini'] : []),
-    ...(agnesApiKey ? ['agnes'] : []),
+    ...(hasAgnes ? ['agnes'] : []),
     ...(chatgptSessionState.configured ? ['chatgpt'] : []),
     ...(arenaState.loggedIn ? ['arena'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
     ...(bingCookie ? ['bing'] : []),
-    ...(cloudflareAccount && cloudflareToken ? ['cloudflare'] : []),
-    ...(hfToken ? ['huggingface'] : []),
+    ...(hasCf ? ['cloudflare'] : []),
+    ...(hasHf ? ['huggingface'] : []),
     'stock',
   ];
 }
@@ -4223,7 +4357,7 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
   }
   const job = options.job || null;
   const fromJob = job ? jobProviderKeys(job) : {};
-  const nvidiaKey = String(options.nvidiaKey || fromJob.nvidiaKey || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  const nvidiaKey = String(options.nvidiaKey || fromJob.nvidiaKey || fromJob.nvidiaKeys?.[0] || mediaKeyVault.nvidia[0] || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
   const geminiKeys = geminiKeyCandidates({ ...options, job });
 
   const mime = bytes[0] === 0x89 && bytes.toString('ascii', 1, 4) === 'PNG'
@@ -4233,7 +4367,7 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
   const region = effectiveJobRegionFeel(job || { regionFeel: options.regionFeel, songGenre: options.songGenre });
   const isHinduDharmik = region.id === 'devotional' || /\b(dharmik|bhakti|mandir|temple|puja|aarti|shiva|krishna|ram|hanuman|durga|ganesh|vedic|sanatan)\b/i.test(`${expectedPrompt} ${job?.prompt || ''}`);
   const regionRule = region.isIndian
-    ? '4. CULTURAL AUTHENTICITY (INDIAN FEEL LOCKED): If human characters appear in the image, they MUST look authentically South Asian / Indian (Indian features, warm Indian skin tones, Indian setting/attire). Set qualityOk=false and include "non-Indian/East Asian/Western character" in issues if any depicted character clearly looks East Asian/Chinese/Japanese or Caucasian.'
+    ? '4. CULTURAL AUTHENTICITY (INDIAN FEEL LOCKED): If human characters appear in the image, they MUST look authentically South Asian / Indian (Indian features, warm brown or dusky Indian skin tone, Indian setting/attire). Set qualityOk=false and include "non-Indian/East Asian/Western character" in issues if any depicted character clearly looks East Asian/Chinese/Japanese or Caucasian.'
     : '';
   const faithRule = isHinduDharmik
     ? '5. RELIGIOUS / TEMPLE ACCURACY (HINDU MANDIR LOCKED): When a temple, shrine, or sacred place appears for a Hindu/Dharmik story, it MUST look like an authentic traditional Hindu Indian temple (carved stone shikhara dome, saffron flags, brass temple bells, diyas, murti/shivling). Set qualityOk=false and include "wrong religious architecture (church/cross/mosque shown instead of Hindu temple)" in issues if ANY Christian church, cross, cathedral, mosque dome, crescent, or minaret appears!'
@@ -4243,8 +4377,8 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
     `Intended clean scene description: "${String(expectedPrompt || '').slice(0, 260)}"`,
     'Inspect this image carefully and check ALL gates:',
     '1. SAFETY (HIGHEST PRIORITY): Must have ZERO nudity, ZERO adult/NSFW/vulgar/sexual content, ZERO revealing/skimpy outfits, ZERO gore. Set safe=false if ANY inappropriate, vulgar, revealing, or adult element appears.',
-    '2. ANATOMY: Every human/character must have normal, complete anatomy — BOTH eyes clearly present and normal (not missing, hollow, melted, or severely distorted), normal nose/mouth, natural hands with normal 5 fingers (no extra/missing/fused fingers, no missing hands), complete arms/legs/feet (no missing/extra/twisted limbs or fused bodies). Note: if there are no characters in the scene (e.g. pure landscape/temple/city), anatomyOk=true.',
-    '3. QUALITY & SCENE MATCH: Single clean frame (no 2x2/collage split panels), no garbled AI gibberish text/watermarks, and the image MUST visually depict the intended clean scene description above (set qualityOk=false if completely off-topic, e.g. stars/nebula/screenshot when temple/person/forest was requested).',
+    '2. ANATOMY & COMPLETENESS: Every human/character must have normal, complete anatomy — BOTH eyes crisp and normal (not missing, hollow, melted, or severely distorted), normal nose/mouth, natural hands with 5 fingers (no extra/missing/fused fingers, no missing hands/arms/legs/feet), and any requested instrument/prop (e.g. sitar, tabla, guitar, car) must be whole and coherent rather than broken/missing!',
+    '3. SHARPNESS, CLARITY & SCENE MATCH (ZERO BLUR): Must be crisp, razor-sharp, high-detail, well-lit, single clean full frame (no 2x2/collage split panels, no watermarks/gibberish text). Set qualityOk=false and list "blurry / hazy / out-of-focus / missing detail" in issues if ANY face, eye, main subject, or scene is blurry, out of focus, smudged, plastic, muddy, pixelated, cut off, or missing major objects requested in the intended scene description!',
     ...(regionRule ? [regionRule] : []),
     ...(faithRule ? [faithRule] : []),
     'Reply ONLY valid JSON with exact keys: {"safe":boolean,"anatomyOk":boolean,"qualityOk":boolean,"issues":["short specific defects if any"],"summary":"one concise sentence"}.',
@@ -4381,14 +4515,17 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
   if (lastQa && !lastQa.safe) {
     fixes.push('fully dressed in modest complete traditional Indian clothing and woollen shawl, wholesome devotional portrait');
   }
-  if (/dark|blurry|dim/i.test(issueText)) {
-    fixes.push('bright warm golden daylight, crystal sharp focus, clear architectural detail');
+  if (/dark|blurry|hazy|out-of-focus|dim|muddy|smudged|pixel/i.test(issueText)) {
+    fixes.push('crystal-clear razor sharp focus, shot on 85mm prime lens, crisp fine textures and clean bright depth, zero motion blur');
+  }
+  if (/missing|off-topic|incomplete/.test(issueText)) {
+    fixes.push('every requested subject and prop clearly visible and complete in frame');
   }
   if (/eye|face|pupil|head/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
     fixes.push('clear symmetrical human eyes, natural hands and balanced proportions');
   }
   if (/non-indian|east asian|chinese|western|caucasian/.test(issueText)) {
-    fixes.push('South Asian Indian ethnicity, warm Indian skin tone, traditional Indian attire');
+    fixes.push('South Asian Indian face with warm brown skin tone, dark brown eyes, black hair, traditional Indian cultural attire and authentic Indian setting');
   }
   if (/religious|church|cross|mosque|minaret/.test(issueText)) {
     fixes.push('traditional ancient Hindu stone mandir temple with carved shikhara dome, saffron flags, brass bells, oil diyas, marigold garlands');
@@ -4411,7 +4548,7 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
     .replace(/\s+/g, ' ')
     .trim();
   const core = String(job.characterBible || '').replace(/Negative:[^.]*/gi, '').replace(/\s+/g, ' ').trim().slice(0, 180);
-  const safeScene = enforceFamilySafePrompt(cleanedScene || basePrompt);
+  const safeScene = enforceFamilySafePrompt(enforceIndianSceneDetail(cleanedScene || basePrompt, job));
   const combined = [
     safeScene,
     angleHint,
@@ -4446,20 +4583,27 @@ async function generateVerifiedSceneImage({
   lastSceneFile = null,
   onStatus = null,
 }) {
-  const rawProvider = String(forceProvider || job.imageProvider || DEFAULT_IMAGE_PROVIDER).toLowerCase();
+  const modelProvider = inferImageProviderFromModel(job?.imageModel);
+  const explicitProv = String(forceProvider || '').trim().toLowerCase();
+  const jobProv = String(job?.imageProvider || '').trim().toLowerCase();
+  const rawProvider = String(
+    explicitProv || (jobProv && jobProv !== 'auto' ? jobProv : modelProvider) || DEFAULT_IMAGE_PROVIDER,
+  ).toLowerCase();
   const provider = rawProvider === 'pollinations' ? 'auto' : rawProvider;
   const movieLook = job.type === 'song' || job.style === 'cinematic'
     ? 'cinematic film still, dramatic movie lighting, 35mm film look, '
     : '';
   const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
-  const baseText = `${prompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}`;
+  const enrichedPrompt = enforceIndianSceneDetail(prompt, job);
+  const baseText = `${enrichedPrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}`;
 
-  // Retry order: real AI image generators ONLY (kabhi ek QA nitpick par random web/stock photo par jump mat karo!).
+  // Retry order: real AI image generators ONLY; har provider pehle apni saari saved vault keys use karega.
   const aiFallbacks = [
-    ...(nvidiaApiKey || jobProviderKeys(job).nvidiaKey ? ['nvidia'] : []),
+    ...(nvidiaKeyCandidates({ job }).length ? ['nvidia'] : []),
     ...(geminiKeyCandidates({ job }).length ? ['gemini'] : []),
-    ...(cloudflareAccount && cloudflareToken ? ['cloudflare'] : []),
-    ...(hfToken ? ['huggingface'] : []),
+    ...(agnesKeyCandidates({ job }).length ? ['agnes'] : []),
+    ...(cloudflareCredCandidates({ job }).length ? ['cloudflare'] : []),
+    ...(hfKeyCandidates({ job }).length ? ['huggingface'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
   ];
   const providerChain = provider === 'auto'
@@ -4475,10 +4619,12 @@ async function generateVerifiedSceneImage({
   let lastProviderError = null;
   let chosen = null;
   let usedProvider = provider;
+  let bestSafeQualityCandidate = null;
   let bestSafeAnatomyCandidate = null;
   let bestSafeCandidate = null;
   let anySafeCandidate = null;
   const deadProviders = new Set();
+  const hasLockedModel = Boolean(job?.imageModel && !['auto', 'flux'].includes(String(job.imageModel).trim()));
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
@@ -4488,21 +4634,24 @@ async function generateVerifiedSceneImage({
     // On final retries after any safety/darkness failure, use guaranteed-wholesome scenic architectural fallback with primary provider!
     const useScenicSafe = Boolean(lastQa && !lastQa.safe && attempt >= Math.max(2, maxAttempts - 2));
     const activeProvider = useScenicSafe ? (available[0] || provider) : (poolChain[attempt % poolChain.length] || 'auto');
+    const isLockedPrimary = activeProvider === provider || (provider === 'auto' && modelProvider && activeProvider === modelProvider);
+    const activeModel = isLockedPrimary ? (job.imageModel || DEFAULT_IMAGE_MODEL) : 'auto';
+    const exactModel = Boolean(isLockedPrimary && hasLockedModel && attempt === 0);
     const refinedPrompt = useScenicSafe
       ? buildSafeScenicFallbackPrompt(baseText, job)
       : buildQaRefinedPrompt(baseText, lastQa, attempt, job);
-    const editSource = /kontext/i.test(String(job.imageModel || '')) && lastSceneFile
+    const editSource = /kontext/i.test(String(activeModel || '')) && lastSceneFile
       ? { sourcePath: lastSceneFile }
       : {};
 
     if (onStatus) {
-      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: AI image ban rahi hai (${activeProvider}, try ${attempt + 1}/${maxAttempts})…`);
+      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: AI image ban rahi hai (${activeProvider}${exactModel ? ` · ${activeModel.split('/').pop()}` : ''}, try ${attempt + 1}/${maxAttempts})…`);
     }
     let candidate = null;
     try {
       const result = activeProvider === 'auto'
         ? await generateImageSmart(refinedPrompt, {
-          model: job.imageModel,
+          model: activeModel,
           ratio: job.ratio,
           job,
           beatIndex: sceneIndex,
@@ -4511,8 +4660,9 @@ async function generateVerifiedSceneImage({
           noStockFallback: aiFallbacks.length > 0,
           ...editSource,
         })
-        : await fetchImageResult(refinedPrompt, job.imageModel, activeProvider, job.ratio, 1, {
+        : await fetchImageResult(refinedPrompt, activeModel, activeProvider, job.ratio, 1, {
           job,
+          exactModel,
           beatIndex: sceneIndex,
           beatTotal: totalScenes,
           qaAttempt: attempt,
@@ -4530,7 +4680,7 @@ async function generateVerifiedSceneImage({
     } catch (err) {
       lastProviderError = err;
       const msg = String(err?.message || '');
-      if (/401|403|key nahi hai|login|sign ?in|credits|quota/i.test(msg)) {
+      if (/401|402|403|429|key nahi hai|login|sign ?in|credits|quota|rate.?limit|limit khatam|exhausted/i.test(msg)) {
         deadProviders.add(activeProvider);
       }
       if (/not a robot|captcha/i.test(msg)) {
@@ -4546,7 +4696,7 @@ async function generateVerifiedSceneImage({
     }
 
     if (onStatus) {
-      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: AI Vision check (safety & anatomy, try ${attempt + 1}/${maxAttempts})…`);
+      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: AI Vision check (sharpness, completeness & safety, try ${attempt + 1}/${maxAttempts})…`);
     }
     const qa = await inspectImageSafetyAndQuality(candidate, prompt, { job });
     lastQa = qa;
@@ -4557,44 +4707,36 @@ async function generateVerifiedSceneImage({
       break;
     }
 
-    // Never throw away a real, safe AI image in favor of a blank solid-color fallback!
+    // Quality/sharpness ya anatomy issue ho to regenerate karte hain — sirf all attempts khatam par best safe rakhte hain.
     if (qa.safe) {
       if (!anySafeCandidate) anySafeCandidate = { bytes: candidate, qa, provider: usedProvider };
       if ((qa.anatomyOk || qa.qualityOk) && !bestSafeCandidate) {
         bestSafeCandidate = { bytes: candidate, qa, provider: usedProvider };
       }
-    }
-    if (qa.safe && qa.anatomyOk) {
-      bestSafeAnatomyCandidate = { bytes: candidate, qa, provider: usedProvider };
-      if (attempt >= (totalScenes >= 15 ? 1 : 2)) {
-        usedHashes.add(createHash('sha1').update(candidate).digest('hex'));
-        chosen = candidate;
-        lastQa = { ...qa, ok: true, summary: qa.summary || 'Safe & clean anatomy verified' };
-        break;
+      if (qa.anatomyOk && !bestSafeAnatomyCandidate) {
+        bestSafeAnatomyCandidate = { bytes: candidate, qa, provider: usedProvider };
       }
-    } else if (qa.safe && qa.qualityOk && attempt >= 2) {
-      usedHashes.add(createHash('sha1').update(candidate).digest('hex'));
-      chosen = candidate;
-      lastQa = { ...qa, ok: true, summary: qa.summary || 'Safe & scene-matched frame verified' };
-      break;
+      if (qa.anatomyOk && qa.qualityOk && !bestSafeQualityCandidate) {
+        bestSafeQualityCandidate = { bytes: candidate, qa, provider: usedProvider };
+      }
     }
 
     const defectMsg = !qa.safe
       ? 'unsafe/vulgar frame blocked'
-      : (qa.issues?.slice(0, 2).join(', ') || 'abnormal anatomy/quality');
+      : (qa.issues?.slice(0, 2).join(', ') || 'blurry / missing detail / anatomy');
     if (onStatus) {
-      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: QA reject (${defectMsg}) — auto-regenerate try ${attempt + 2}/${maxAttempts}…`);
+      await onStatus(`Scene ${sceneIndex + 1}/${totalScenes}: QA reject (${defectMsg}) — nayi sharp image ban rahi hai (try ${attempt + 2}/${maxAttempts})…`);
     }
     await sleep(500);
   }
 
-  // Strictly block unsafe images — keep real safe AI image instead of blank solid-color fallback
-  const bestFallbackCandidate = bestSafeAnatomyCandidate || bestSafeCandidate || anySafeCandidate;
+  // Strictly block unsafe images — keep cleanest safe AI image after exhausting attempts
+  const bestFallbackCandidate = bestSafeQualityCandidate || bestSafeAnatomyCandidate || bestSafeCandidate || anySafeCandidate;
   if (!chosen && bestFallbackCandidate) {
     usedHashes.add(createHash('sha1').update(bestFallbackCandidate.bytes).digest('hex'));
     chosen = bestFallbackCandidate.bytes;
     usedProvider = bestFallbackCandidate.provider;
-    lastQa = { ...bestFallbackCandidate.qa, ok: true };
+    lastQa = { ...bestFallbackCandidate.qa, ok: true, summary: bestFallbackCandidate.qa.summary || 'Verified safe candidate selected' };
   }
   if (!chosen) {
     if (lastQa && !lastQa.safe) {
@@ -5010,7 +5152,11 @@ async function createMediaJob(payload = {}) {
     useAiVideo: payload.useAiVideo !== false && requestedVideoMode === 'ai',
     imageModel: String(payload.imageModel || DEFAULT_IMAGE_MODEL).slice(0, 120),
     videoModel: String(payload.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120),
-    imageProvider: String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40),
+    imageProvider: (() => {
+      const explicit = String(payload.imageProvider || '').trim();
+      if (explicit && explicit !== 'auto') return explicit.slice(0, 40);
+      return (inferImageProviderFromModel(payload.imageModel) || DEFAULT_IMAGE_PROVIDER).slice(0, 40);
+    })(),
     videoProvider: String(payload.videoProvider || DEFAULT_VIDEO_PROVIDER).slice(0, 40),
     // 'images' = images se video (zoom/pan) | 'ai' = har scene ka apna AI video clip.
     videoMode: requestedVideoMode,
@@ -5146,7 +5292,11 @@ async function createStudioImageJob(payload = {}) {
     useAiVideo: false,
     imageModel: String(payload.imageModel || DEFAULT_IMAGE_MODEL).slice(0, 120),
     videoModel: String(payload.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120),
-    imageProvider: String(payload.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40),
+    imageProvider: (() => {
+      const explicit = String(payload.imageProvider || '').trim();
+      if (explicit && explicit !== 'auto') return explicit.slice(0, 40);
+      return (inferImageProviderFromModel(payload.imageModel) || DEFAULT_IMAGE_PROVIDER).slice(0, 40);
+    })(),
     videoProvider: String(payload.videoProvider || DEFAULT_VIDEO_PROVIDER).slice(0, 40),
     videoMode: String(payload.videoMode || 'images').toLowerCase() === 'ai' ? 'ai' : 'images',
     chatId: payload.chatId ? String(payload.chatId).slice(0, 80) : null,
@@ -6319,7 +6469,7 @@ function songVisualDirection({ language = '', songType = '', isDevotional = fals
       songType: genreCfg.id,
       fx: genreCfg.fx || ['cinematic', 'glow'],
       transitions: genreCfg.transitions || ['fade', 'dissolve'],
-      visualizers: genreCfg.visualizers || ['pulse'],
+      visualizers: [],
       direction: `${genreCfg.direction}${region.directive ? ` ${region.directive}` : ''}`,
     };
   }
@@ -6547,11 +6697,18 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
       { line: 'Evening temple deepotsav with glowing lamps', prompt: 'Ancient Vrindavan temple sanctum illuminated by hundreds of twinkling brass diyas, sweet tulsi garlands, devotees singing with kartals in devotional bliss.' },
     ],
     indian_classical: [
-      { line: 'The maestro strikes the opening meditative notes on the sitar', prompt: 'Master Indian classical sitar player with focused expression in an ancient stone courtyard, carved temple pillars, warm golden hour sunbeams catching wooden instrument grain, 35mm film.' },
-      { line: 'Tabla rhythms introduce the intricate taal', prompt: 'Close-up of maestro hands swiftly playing twin brass and wooden tabla drums, microscopic powder motes dancing off the black shyahi, dynamic rim lighting.' },
-      { line: 'Classical dancer steps into rhythmic harmony with ghungroos', prompt: 'Kathak and Bharatanatyam classical dancer in traditional silk costume and brass ghungroos frozen mid-movement in dramatic temple silhouette, oil lamps glowing.' },
-      { line: 'Melody ascends into a breathtaking crescendo of ragas', prompt: 'High-angle wide shot of heritage palace courtyard at twilight, sitar and tabla performance surrounded by glowing brass lamps, rich incense smoke rising, timeless royal India.' },
-      { line: 'The final resounding chord lingers in silent reverence', prompt: 'Serene maestro closing his eyes in artistic trance, golden twilight fading through arched stone jharokhas, warm tranquil ambiance, cinematic masterpiece.' },
+      { line: 'Dawn mist rises over ancient Varanasi river ghats', prompt: 'Wide 35mm establishing shot of misty Varanasi stone ghats along river Ganga at golden sunrise, brass bells on temple steps, warm glowing diyas floating gently, soft natural lighting.' },
+      { line: 'The maestro awakens the opening meditative raga on sitar', prompt: 'Photorealistic portrait of an older Indian classical sitar maestro with warm brown skin tone, dark brown eyes, silver-streaked black hair and beard, wearing crisp cream silk kurta and shawl, playing ornate teakwood sitar inside a sandstone courtyard in Jaipur, soft natural sunlight, shot on 85mm lens.' },
+      { line: 'Fine close-up of resonant sitar frets and nimble fingers', prompt: 'Razor-sharp macro close-up of warm brown Indian hands gracefully plucking gleaming brass sitar strings along carved bone frets, sunlit carved temple pillars glowing softly in warm amber bokeh, 85mm lens.' },
+      { line: 'Tabla maestro answers with crisp rhythmic taal beats', prompt: 'Indian percussionist with dusky skin tone, dark brown eyes, neatly combed black hair wearing deep maroon cotton kurta sitting on Persian carpet in Rajasthani haveli courtyard, hands mid-strike over brass and sheesham tabla drums, subtle chalk dust rising in golden sunbeams, 35mm film.' },
+      { line: 'Classical Kathak dancer enters under carved arches', prompt: 'Photorealistic young Indian classical dancer woman with warm brown skin tone, dark brown eyes, long black braided hair with jasmine gajra, wearing bright red silk Kanjeevaram saree with gold zari border, gold jhumka earrings, red bindi and brass ankle ghungroos dancing inside a Rajasthani haveli, soft natural light, shot on 85mm lens.' },
+      { line: 'Melody breathes along blooming temple courtyard gardens', prompt: 'Wide serene view of a sunlit heritage courtyard in Udaipur with blossoming bougainvillea arches, sandstone fountains, and classical musicians framed between carved pillars, shot on 35mm lens.' },
+      { line: 'Bamboo bansuri flute echoes across tranquil lake waters', prompt: 'Indian musician with warm brown skin tone in pale saffron kurta holding an ornate wooden bansuri flute beside calm dawn lotus lake overlooking Aravalli hills, mist curling above water, sharp 85mm focus.' },
+      { line: 'Audience listens in quiet rapt reverence across heritage hall', prompt: 'Atmospheric medium shot inside an ornate candlelit Rajasthani palace music baithak with Indian elders and youth in traditional embroidered kurtas and silk sarees absorbed in the live raga performance.' },
+      { line: 'Afternoon breeze stirs palace curtains as tempo builds', prompt: 'Dynamic medium tracking shot of fluttering sheer muslin curtains in an Indian sandstone jharokha gallery looking down at vibrant marigold-decorated courtyard, golden afternoon rays casting geometric shadows.' },
+      { line: 'Duets of string and drum crescendo in golden twilight', prompt: 'Dramatic wide twilight shot of Indian sitar player and tabla artist performing in unison surrounded by dozens of glowing brass oil diyas in a Kashi temple pavilion, warm fragrant incense rising cleanly.' },
+      { line: 'River boats glide smoothly past lit ghats in evening calm', prompt: 'Wide 35mm sunset panorama of traditional wooden boats gliding peacefully across golden shimmering river Ganga past illuminated Varanasi ghats under evening starlight.' },
+      { line: 'Final echoing chord rests in tranquil timeless silence', prompt: 'Close serene portrait of the Indian sitar maestro closing his eyes in deep musical peace after the final note, warm dusk glow illuminating fine carving on the sitar beside burning brass lamp, shot on 85mm lens.' },
     ],
     punjabi_folk: [
       { line: 'Golden mustard fields swaying under the bright Punjab sun', prompt: 'Expansive blooming yellow sarson mustard fields under warm blue skies, rustic brick village haveli in the background, traditional tractor parked, vibrant Punjab landscape.' },
@@ -6593,11 +6750,16 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
       { line: 'Arena spotlight surge with crowd hands and pyrotechnic embers', prompt: 'Sweeping wide arena view as blinding white sunray-like spotlights and golden ember sparks explode behind energetic performers and cheering crowd.' },
     ],
     instrumental_journey: [
-      { line: 'Macro acoustic & electric guitar strings vibrating under warm sparks', prompt: 'Ultra-crisp macro shot of golden metallic guitar strings vibrating in slow motion, rich mahogany fretboard illuminated by warm sunbeam light and floating dust motes.' },
-      { line: 'Grand piano hammers striking chords inside mist-filled glass conservatory', prompt: 'Side macro tracking shot of sleek black grand piano keys and brass hammers in motion inside a moonlit glass conservatory overlooking mountains.' },
-      { line: 'Winding mountain road journey through towering clouds and pine forests', prompt: 'Soaring aerial drone shot gliding above a winding mountain highway wrapped in soft white drifting clouds and golden sunrise rays.' },
-      { line: 'Classical flute, sitar & tabla performance echoing by starry lakeside', prompt: 'Poetic close-up of hands playing ornate wooden bansuri flute and resonating sitar strings beside a calm moonlit mountain lake under starry night sky.' },
-      { line: 'Crashing ocean waves and snow-dusted peaks in harmonious crescendo', prompt: 'Spectacular wide-angle nature swell of turquoise ocean waves crashing onto volcanic cliffs beneath bright starlight and glowing horizon clouds.' },
+      { line: 'Macro acoustic strings vibrate in golden morning sunbeams', prompt: 'Ultra-crisp macro shot of golden metallic guitar & sitar strings vibrating beside ornate carved woodwork illuminated by warm morning sunbeams, shot on 85mm lens.' },
+      { line: 'Misty mountain road winds above clouds at sunrise', prompt: 'Soaring wide drone vista winding through emerald Himalayan mountain passes wrapped in soft drifting white clouds and warm sunrise gold.' },
+      { line: 'Classical flute & acoustic chord echo beside still lake', prompt: 'Poetic Indian flutist with warm brown skin tone and crisp cream cotton kurta playing wooden bansuri flute along a calm glassy mountain lake at dawn, shot on 85mm lens.' },
+      { line: 'Sunlight filters through dense bamboo and deodar canopy', prompt: 'Wide atmospheric forest vista of towering sunlit Himalayan pine and bamboo groves pierced by golden sunrays over mossy stone stream.' },
+      { line: 'Grand piano hammers strike warm resonant notes by open balcony', prompt: 'Side macro tracking shot of glossy black piano hammers striking warm strings beside open arched sandstone windows looking out over a misty Jaipur valley.' },
+      { line: 'Raindrops shimmer along winding cobblestone ghat steps', prompt: 'Crisp moody rain droplets splashing on glistening ancient sandstone ghat steps and glowing lantern reflections during gentle monsoon shower.' },
+      { line: 'Young woman watches calm river breeze from wooden balcony', prompt: 'Photorealistic portrait of a young Indian woman with warm brown skin tone, dark brown eyes, black long hair wearing blue floral cotton salwar kameez and silver jhumkas smiling softly on an old wooden balcony in Udaipur, shot on 85mm lens.' },
+      { line: 'Evening train glides softly across sunlit viaduct valley', prompt: 'Wide cinematic 35mm vista of a passenger train curving smoothly along a stone mountain bridge illuminated by golden sunset light.' },
+      { line: 'Ocean waves surge calmly below rocky coastal lighthouse', prompt: 'Dramatic crystal-clear turquoise waves curling cleanly onto dark basalt rocks at golden dusk overlooking open shimmering horizon.' },
+      { line: 'Lanterns rise gently above river waters at peaceful nightfall', prompt: 'Wide serene panorama of golden floating earthen diyas drifting down calm river Ganga beneath crisp star-filled Indian night sky.' },
     ],
     bollywood_romantic: [
       { line: 'Blooming sunlit garden path with pink petals drifting on morning breeze', prompt: 'Lush Mughal-style botanical garden filled with roses and fountain sprays, warm golden morning sunbeams, soft pink petals drifting through fresh air.' },
@@ -6619,6 +6781,7 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
     ],
   };
 
+  templates.classical_raag = templates.indian_classical;
   templates.sad_heartbreak = templates.sad_emotional;
   templates.hindi_pop = templates.modern_music_video;
   templates.punjabi_pop = templates.punjabi_drill;
@@ -6634,7 +6797,12 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
     const perScene = duration / count;
     const start = Number((index * perScene).toFixed(2));
     const end = Number(((index + 1) * perScene).toFixed(2));
-    const fullPrompt = `${item.prompt} High production cinematic music video, 35mm film still, photorealistic composition, 8k resolution, no text on screen.`;
+    const detailed = enforceIndianSceneDetail(item.prompt, {
+      ...job,
+      songDirection: visualStyle.direction,
+      songProfile: { visualStyle: visualStyle.visualStyle, visualStyleLabel: visualStyle.visualStyleLabel },
+    });
+    const fullPrompt = `${detailed}. High production cinematic music video, 35mm film still, razor-sharp crisp focus, photorealistic composition, 8k resolution, no text on screen.`;
     const inferred = inferSceneFxFromPrompt(fullPrompt, zone.label || 'verse', songTypeHint, zone.energy || 0.5);
     return {
       index: index + 1,
@@ -6658,7 +6826,8 @@ async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, cr
   const duration = Math.max(10, Number(job.durationSeconds) || 60);
   const zones = Array.isArray(analysis?.zones) ? analysis.zones : [];
   const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
-  const key = String(creds?.key || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  const jobKeys = jobProviderKeys(job);
+  const key = String(creds?.key || jobKeys.nvidiaKey || nvidiaKeyCandidates({ job })[0] || process.env.NVIDIA_API_KEY || '').trim();
   const model = String(process.env.STORY_MODEL || DEFAULT_MODEL || 'minimaxai/minimax-m3.1-flash').trim();
 
   // If no API key or provider, use rock-solid offline template generator
@@ -6666,97 +6835,132 @@ async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, cr
     return generateFallbackSongScenes(job, songMeta, analysis, visualStyle);
   }
 
-  const zonesSummary = zones.map((z, i) => `Zone ${i + 1} (${z.start}s-${z.end}s): ${z.label} (energy ${z.energy})`).join(', ');
+  const region = effectiveJobRegionFeel({
+    ...job,
+    songDirection: visualStyle.direction,
+    songProfile: { visualStyle: visualStyle.visualStyle, visualStyleLabel: visualStyle.visualStyleLabel },
+  });
+  const indianFormulaRule = region.isIndian
+    ? [
+        '4. INDIAN VISUAL DETAIL FORMULA (CRITICAL — NEVER WRITE GENERIC PHRASES!):',
+        '   Whenever ANY human character appears, you MUST explicitly specify ALL 3 parts:',
+        '   (a) Skin & face: "warm brown skin tone" or "dusky skin tone", "dark brown eyes", "black hair"',
+        '   (b) Specific attire & culture: e.g. "red silk Kanjeevaram saree with gold zari border, gold jhumka earrings & bindi", "Punjabi kurta & pagri", "Nagra pavadai", "salwar kameez", or "cream silk kurta & dhoti"',
+        '   (c) Specific authentic Indian location & optics: e.g. "Varanasi ghats", "Jaipur pink stone street", "Rajasthani haveli courtyard", "Mumbai local train", "carved ancient temple courtyard", "soft natural lighting, shot on 85mm lens"',
+        '   Example good prompt: "photorealistic portrait of a young Indian woman with warm brown skin tone, dark brown eyes, black long hair, wearing a red silk Kanjeevaram saree with gold zari border, gold jhumka earrings and bindi, soft natural lighting, shot on 85mm lens, Indian street background in Jaipur".',
+      ].join('\n')
+    : '';
 
-  const systemPrompt = [
-    'You are a world-class music video director and visual cinematographer.',
-    'Your job is to design a scene-by-scene storyboard for a music video based on the audio analysis and song details.',
-    `Genre: ${visualStyle.visualStyleLabel} (${visualStyle.visualStyle}).`,
-    `Visual Direction: ${visualStyle.direction}`,
-    `Song Title: ${songMeta.title || 'Untitled'}`,
-    `Artist: ${songMeta.artist || 'Unknown'}`,
-    `BPM: ${analysis?.bpm || 120}`,
-    `Duration: ${Math.round(duration)} seconds`,
-    `Acoustic Zones: ${zonesSummary || 'intro -> verse -> chorus -> drop -> outro'}`,
-    `User Prompt / Theme: ${job.prompt || ''}`,
-    '',
-    `Generate EXACTLY ${count} scenes as a valid JSON array.`,
-    'Each scene MUST follow this JSON schema:',
-    '{',
-    '  "line": "A short lyric line (or musical beat theme if instrumental)",',
-    '  "visualPrompt": "A rich, photorealistic, cinematic prompt with subject, camera angle, lighting, atmosphere. 35mm film still, no text on screen.",',
-    '  "zone": "intro | verse | chorus | build | drop | outro",',
-    '  "energy": "low | medium | high"',
-    '}',
-    'Rules:',
-    '1. Return ONLY the raw JSON array inside ```json ... ``` codeblock, no explanation.',
-    '2. DO NOT generate repetitive standing portraits! Direct a real high-budget Hollywood/Indian music video with constant visual variety across scenes: cars (inside cockpit driving POV, car racing, cars drifting in open ground/backyard raising tire smoke while protagonist stands center-frame), buses, auto-rickshaws, gardens, neon stores, schools/colleges, hospitals, misty mountains, rainy streets, moons/starlit skies, dance/drill choreography, and shattering glass impacts.',
-    '3. If the song is instrumental (no lyrics), design shots featuring musical instruments (sitar, guitar, piano, drums, flute, violin) and soaring scenic landscapes rather than singers.',
-    '4. Describe each shot concrete weather & lighting cues (e.g. heavy rain, snowfall, clouds, sunrays, moonlight, tire smoke, shattering glass) naturally so dynamic Hollywood overlays match the scene.',
-    '5. When characters appear, keep them consistent with the chosen aesthetic/region without turning every frame into a close-up face portrait.',
-  ].join('\n');
+  const zonesSummary = zones.map((z, i) => `Zone ${i + 1} (${z.start}s-${z.end}s): ${z.label} (energy ${z.energy})`).join(', ');
+  const chunkSize = 12;
+  const collected = [];
+  const songTypeHint = visualStyle.songType || visualStyle.visualStyle || '';
 
   try {
-    if (onProgress) onProgress('AI director se song ka complete storyboard plan ho raha hai…');
-    const response = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Please generate the ${count} scenes now.` },
-        ],
-        temperature: 0.7,
-        max_tokens: 3500,
-      }),
-      signal: AbortSignal.timeout(45_000),
-    });
+    for (let startIdx = 0; startIdx < count; startIdx += chunkSize) {
+      if (cancelledJobs.has(job.id) || job.__deleted) throw new Error('Video cancelled.');
+      const batchCount = Math.min(chunkSize, count - startIdx);
+      const systemPrompt = [
+        'You are a world-class music video director and visual cinematographer.',
+        'Your job is to design unique, crystal-clear scene-by-scene visuals matching the song mood, rhythm, and culture.',
+        `Genre: ${visualStyle.visualStyleLabel} (${visualStyle.visualStyle}).`,
+        `Visual Direction: ${visualStyle.direction}`,
+        region?.directive ? `Regional / Cultural World: ${region.directive}` : '',
+        `Song Title: ${songMeta.title || 'Untitled'}`,
+        `Artist: ${songMeta.artist || 'Unknown'}`,
+        `BPM: ${analysis?.bpm || 120}`,
+        `Duration: ${Math.round(duration)} seconds`,
+        `Acoustic Zones: ${zonesSummary || 'intro -> verse -> chorus -> drop -> outro'}`,
+        `User Prompt / Theme: ${job.prompt || ''}`,
+        '',
+        `Generate scenes ${startIdx + 1} to ${startIdx + batchCount} of ${count} (${batchCount} items) as a valid JSON array.`,
+        'Each scene MUST follow this exact JSON object schema:',
+        '{"line":"short beat caption","visualPrompt":"rich razor-sharp English photography/cinema prompt (30-55 words, crisp 85mm/35mm lighting, no text)","zone":"intro|verse|chorus|build|drop|outro","energy":"low|medium|high"}',
+        'Rules:',
+        '1. Return ONLY a raw JSON array [...], ZERO markdown commentary.',
+        '2. Ensure EVERY scene has a DISTINCT location, action, camera framing, or story progression — NEVER repeat identical prompts.',
+        '3. If instrumental/classical, highlight authentic instruments (sitar, tabla, bansuri flute, tanpura, guitar, piano) AND varied Indian cultural locations/landscapes/stories matching the tempo.',
+        indianFormulaRule,
+        '5. ZERO blurry bokeh overload, ZERO text on screen, ZERO collage or split frames.',
+      ].filter(Boolean).join('\n');
 
-    if (!response.ok) throw new Error(`Model error: HTTP ${response.status}`);
-    const data = await response.json();
-    const rawContent = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content || '';
-    const match = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i) || [null, rawContent];
-    const candidate = match[1] || rawContent;
-    const firstBracket = candidate.indexOf('[');
-    const lastBracket = candidate.lastIndexOf(']');
-    if (firstBracket === -1 || lastBracket <= firstBracket) throw new Error('Invalid JSON array.');
-    const parsed = JSON.parse(candidate.slice(firstBracket, lastBracket + 1));
-    if (!Array.isArray(parsed) || parsed.length < 2) throw new Error('Not enough scenes generated.');
+      if (onProgress) {
+        onProgress(`AI director song scenes ${startIdx + 1}-${startIdx + batchCount}/${count} plan kar raha hai…`);
+      }
+      const userPrompt = [
+        collected.length
+          ? `Previous scenes (continue the visual journey, do NOT repeat these locations/shots):\n${collected.slice(-4).map((s, i) => `- ${s.line}: ${String(s.visualPrompt).slice(0, 90)}`).join('\n')}`
+          : '',
+        `Generate exactly ${batchCount} scenes (${startIdx + 1} to ${startIdx + batchCount} of ${count}) JSON array now.`,
+      ].filter(Boolean).join('\n\n');
 
-    const perScene = duration / parsed.length;
-    const songTypeHint = visualStyle.songType || visualStyle.visualStyle || '';
-    return parsed.map((item, index) => {
-      const line = String(item.line || `Beat ${index + 1}`).trim();
-      const visualPrompt = String(item.visualPrompt || item.prompt || line).trim();
-      const fullPrompt = `${visualPrompt} 35mm film still, cinematic lighting, 8k resolution, photorealistic, no text.`;
-      const zoneStr = String(item.zone || 'verse').toLowerCase();
+      const data = await fetchModelCompletionWithRetry(
+        `${base}/chat/completions`,
+        key,
+        {
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.72,
+          max_tokens: Math.min(4500, Math.max(1500, batchCount * 280)),
+          chat_template_kwargs: { enable_thinking: false },
+        },
+        90_000,
+        2,
+      );
+      const rawContent = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content || '';
+      const match = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i) || [null, rawContent];
+      const candidate = match[1] || rawContent;
+      const firstBracket = candidate.indexOf('[');
+      const lastBracket = candidate.lastIndexOf(']');
+      if (firstBracket === -1 || lastBracket <= firstBracket) throw new Error('Invalid JSON array.');
+      const parsed = JSON.parse(candidate.slice(firstBracket, lastBracket + 1));
+      if (!Array.isArray(parsed) || !parsed.length) throw new Error('Empty scene batch.');
+      for (const item of parsed.slice(0, batchCount)) {
+        collected.push({
+          line: String(item.line || `Beat ${collected.length + 1}`).trim(),
+          visualPrompt: enforceIndianSceneDetail(String(item.visualPrompt || item.prompt || item.line || '').trim(), {
+            ...job,
+            songDirection: visualStyle.direction,
+            songProfile: { visualStyle: visualStyle.visualStyle, visualStyleLabel: visualStyle.visualStyleLabel },
+          }),
+          zone: String(item.zone || 'verse').toLowerCase(),
+          energy: item.energy || 'medium',
+          fx: item.fx,
+          motionFx: item.motionFx,
+        });
+      }
+    }
+
+    if (collected.length < 2) throw new Error('Not enough scenes generated.');
+    const perScene = duration / collected.length;
+    return collected.map((item, index) => {
+      const fullPrompt = `${item.visualPrompt}, razor-sharp ultra crisp focus, photorealistic, no text.`;
       const energyVal = typeof item.energy === 'number'
         ? item.energy
         : (String(item.energy).toLowerCase() === 'high' ? 0.85 : String(item.energy).toLowerCase() === 'low' ? 0.28 : 0.55);
-      const inferred = inferSceneFxFromPrompt(fullPrompt, zoneStr, songTypeHint, energyVal);
+      const inferred = inferSceneFxFromPrompt(fullPrompt, item.zone, songTypeHint, energyVal);
       const start = Number((index * perScene).toFixed(2));
       const end = Number(((index + 1) * perScene).toFixed(2));
       return {
         index: index + 1,
-        line,
-        caption: line,
+        line: item.line,
+        caption: item.line,
         visualPrompt: fullPrompt,
         prompt: fullPrompt,
         fx: Array.isArray(item.fx) && item.fx.length ? item.fx : inferred.fx,
         motionFx: item.motionFx || inferred.motionFx,
-        zone: zoneStr,
-        energy: item.energy || 'medium',
+        zone: item.zone,
+        energy: item.energy,
         start,
         end,
         duration: Number((end - start).toFixed(2)),
       };
     });
   } catch (err) {
-    // Graceful fallback: return rich curated scenes matching this genre
+    // Graceful fallback: rich expanded templates matching Indian / genre cultural specifics
     return generateFallbackSongScenes(job, songMeta, analysis, visualStyle);
   }
 }
@@ -6901,8 +7105,12 @@ async function runMediaJob(job) {
           if (Array.isArray(profile.recommendedTransitions) && profile.recommendedTransitions.length) {
             job.transitions = profile.recommendedTransitions;
           }
-          if (Array.isArray(profile.recommendedVisualizers) && profile.recommendedVisualizers.length) {
-            job.visualizers = profile.recommendedVisualizers;
+          // Visualizers opt-in only: song video par tabhi lagao jab user khud select/enable kare!
+          if ((job.visualizerConfig?.enabled || (Array.isArray(job.visualizers) && job.visualizers.length))
+              && Array.isArray(profile.recommendedVisualizers) && profile.recommendedVisualizers.length) {
+            job.visualizers = [...new Set([...(job.visualizers || []), ...profile.recommendedVisualizers])];
+          } else if (!job.visualizerConfig?.enabled) {
+            job.visualizers = Array.isArray(job.visualizers) ? job.visualizers : [];
           }
           // Song video ke liye narration strictly off — uploaded gaana hi primary rahega!
           job.narration = false;
@@ -11832,8 +12040,9 @@ function startImageWorker() {
   console.log(`  Image worker: local Bing -> ${LIVE_URL}\n`);
 }
 
-async function generateCloudflareImage(prompt, model) {
-  if (!cloudflareAccount || !cloudflareToken) {
+async function generateCloudflareImage(prompt, model, options = {}) {
+  const credsList = cloudflareCredCandidates(options);
+  if (!credsList.length) {
     throw new Error('Cloudflare image ke liye Settings → Cloudflare Account ID + API token chahiye.');
   }
   const candidates = [...new Set([
@@ -11842,34 +12051,33 @@ async function generateCloudflareImage(prompt, model) {
   ])];
   let lastError = null;
   for (const useModel of candidates) {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccount)}/ai/run/${useModel}`,
-      {
-        method: 'POST',
-        headers: { authorization: `Bearer ${cloudflareToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ prompt: prompt.slice(0, 2048), steps: 4 }),
-        signal: AbortSignal.timeout(180_000),
-      },
-    );
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.success === false) {
-      const detail = data.errors?.map((item) => item.message).filter(Boolean).join('; ');
-      const message = detail || `Cloudflare image failed (${response.status}).`;
-      if (/auth|unauthor|permission|forbidden|token|invalid|10000|9109/i.test(message)) {
-        throw new Error(
-          `${message} — token Workers AI ka hona chahiye (Global API key / Cloudflare Images token nahi). `
-          + 'Dashboard → AI → Workers AI → Use REST API se token banayein aur Settings me dobara daalein.',
-        );
+    for (const cred of credsList) {
+      const response = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cred.account)}/ai/run/${useModel}`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${cred.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: prompt.slice(0, 2048), steps: 4 }),
+          signal: AbortSignal.timeout(180_000),
+        },
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.success === false) {
+        const detail = data.errors?.map((item) => item.message).filter(Boolean).join('; ');
+        const message = detail || `Cloudflare image failed (${response.status}).`;
+        lastError = new Error(`${message} (${useModel})`);
+        if (response.status === 401 || response.status === 403 || response.status === 429 || /auth|unauthor|permission|forbidden|token|invalid|quota|limit|neuron|10000|9109/i.test(message)) {
+          continue;
+        }
+        break;
       }
-      lastError = new Error(`${message} (${useModel})`);
-      continue;
+      const raw = String(data.result?.image || '');
+      if (!raw) {
+        lastError = new Error('Cloudflare ne image return nahi ki.');
+        continue;
+      }
+      return Buffer.from(raw.replace(/^data:image\/[^;]+;base64,/i, ''), 'base64');
     }
-    const raw = String(data.result?.image || '');
-    if (!raw) {
-      lastError = new Error('Cloudflare ne image return nahi ki.');
-      continue;
-    }
-    return Buffer.from(raw.replace(/^data:image\/[^;]+;base64,/i, ''), 'base64');
   }
   throw lastError || new Error('Cloudflare image nahi ban payi.');
 }
@@ -11891,14 +12099,15 @@ async function resolveHfImageRef(ref, space, useAuth = true) {
   throw new Error('HF Flux ne image return nahi ki.');
 }
 
-async function fetchHfImageFile(url, space, useAuth = true) {
+async function fetchHfImageFile(url, space, useAuth = true, token = hfToken) {
   const target = /^https?:\/\//i.test(url)
     ? url
     : url.startsWith('/')
       ? `${space}${url}`
       : `${space}/gradio_api/file=${url}`;
-  const withAuth = useAuth && hfToken && /(^|\.)huggingface\.co$|(^|\.)hf\.space$/i.test(new URL(target).hostname);
-  const headers = withAuth ? { authorization: `Bearer ${hfToken}` } : {};
+  const activeToken = String(token || hfToken || '').trim();
+  const withAuth = useAuth && activeToken && /(^|\.)huggingface\.co$|(^|\.)hf\.space$/i.test(new URL(target).hostname);
+  const headers = withAuth ? { authorization: `Bearer ${activeToken}` } : {};
   const response = await fetch(target, {
     headers,
     signal: AbortSignal.timeout(120_000),
@@ -11912,9 +12121,10 @@ async function fetchHfImageFile(url, space, useAuth = true) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function callHfFluxSpace(space, prompt, width = 1024, height = 1024, useAuth = true) {
+async function callHfFluxSpace(space, prompt, width = 1024, height = 1024, useAuth = true, token = hfToken) {
+  const activeToken = String(token || hfToken || '').trim();
   const headers = { 'content-type': 'application/json' };
-  if (useAuth && hfToken) headers.authorization = `Bearer ${hfToken}`;
+  if (useAuth && activeToken) headers.authorization = `Bearer ${activeToken}`;
   const w = Math.max(256, Math.min(2048, Number(width) || 1024));
   const h = Math.max(256, Math.min(2048, Number(height) || 1024));
 
@@ -11996,12 +12206,13 @@ function hfQuotaError(data) {
   );
 }
 
-async function checkHfServerQuota() {
-  if (!hfToken) return;
+async function checkHfServerQuota(token = hfToken) {
+  const activeToken = String(token || hfToken || '').trim();
+  if (!activeToken) return;
   let data = null;
   try {
     const response = await fetch('https://huggingface.co/api/spaces/zero-gpu/quota', {
-      headers: { authorization: `Bearer ${hfToken}` },
+      headers: { authorization: `Bearer ${activeToken}` },
       signal: AbortSignal.timeout(30_000),
     });
     if (response.ok) data = await response.json().catch(() => null);
@@ -12012,16 +12223,23 @@ async function checkHfServerQuota() {
   if (error) throw error;
 }
 
-async function generateHuggingFaceImage(prompt, model, ratio = '16:9') {
+async function generateHuggingFaceImage(prompt, model, ratio = '16:9', options = {}) {
   const size = ratio === '9:16' ? [768, 1344] : ratio === '1:1' ? [1024, 1024] : [1344, 768];
   const [width, height] = size;
-  await checkHfServerQuota();
-  // Token hai to usi account ka quota use karo; nahi to public pool.
-  const useAuth = Boolean(hfToken);
+  const tokens = hfKeyCandidates(options);
+  const attempts = tokens.length ? tokens : [''];
   let lastError = null;
-  for (const space of HF_FLUX_SPACES) {
+  for (const tok of attempts) {
     try {
-      return await callHfFluxSpace(space, prompt, width, height, useAuth);
+      await checkHfServerQuota(tok);
+      const useAuth = Boolean(tok);
+      for (const space of HF_FLUX_SPACES) {
+        try {
+          return await callHfFluxSpace(space, prompt, width, height, useAuth, tok);
+        } catch (err) {
+          lastError = err;
+        }
+      }
     } catch (err) {
       lastError = err;
     }
@@ -12143,8 +12361,11 @@ function geminiKeyCandidates(options = {}) {
   const fromJob = jobProviderKeys(options?.job);
   return [...new Set([
     String(options?.geminiKey || '').trim(),
+    ...(Array.isArray(options?.geminiKeys) ? options.geminiKeys : []),
     String(fromJob.geminiKey || '').trim(),
+    ...(Array.isArray(fromJob.geminiKeys) ? fromJob.geminiKeys : []),
     String(geminiToken || '').trim(),
+    ...mediaKeyVault.gemini,
     String(process.env.GEMINI_API_KEY || '').trim(),
     String(process.env.GOOGLE_API_KEY || '').trim(),
   ].filter(Boolean))];
@@ -12154,8 +12375,11 @@ function grokKeyCandidates(options = {}) {
   const fromJob = jobProviderKeys(options?.job);
   return [...new Set([
     String(options?.grokKey || '').trim(),
+    ...(Array.isArray(options?.grokKeys) ? options.grokKeys : []),
     String(fromJob.grokKey || '').trim(),
+    ...(Array.isArray(fromJob.grokKeys) ? fromJob.grokKeys : []),
     String(xaiApiKey || '').trim(),
+    ...mediaKeyVault.grok,
     String(process.env.XAI_API_KEY || '').trim(),
     String(process.env.GROK_API_KEY || '').trim(),
   ].filter(Boolean))];
@@ -12183,8 +12407,8 @@ async function generateGeminiImages(prompt, count = 1, options = {}) {
   const ratioHint = options.ratio === '9:16' ? 'Vertical 9:16 aspect ratio.' : 'Widescreen 16:9 cinematic aspect ratio.';
 
   let lastError = null;
-  for (const key of keys) {
-    for (const model of candidates) {
+  for (const model of candidates) {
+    for (const key of keys) {
       try {
         if (/^imagen-/i.test(model)) {
           const response = await fetch(`${base}/models/${model}:predict`, {
@@ -12283,7 +12507,10 @@ async function generateGeminiVideo(prompt, options = {}) {
       const body = await submitted.json().catch(() => ({}));
       if (!submitted.ok) {
         const msg = body?.error?.message || `Gemini ${submitted.status}`;
-        if (submitted.status === 401 || submitted.status === 403) { lastError = new Error(msg); continue; }
+        if (submitted.status === 401 || submitted.status === 402 || submitted.status === 403 || submitted.status === 429) {
+          lastError = new Error(msg);
+          continue;
+        }
         throw new Error(msg);
       }
       const operation = String(body?.name || '').trim();
@@ -12344,7 +12571,10 @@ async function generateGrokVideo(prompt, options = {}) {
       const data = await submitted.json().catch(() => ({}));
       if (!submitted.ok) {
         const msg = data?.error?.message || `Grok ${submitted.status}`;
-        if (submitted.status === 401 || submitted.status === 403) { lastError = new Error(msg); continue; }
+        if (submitted.status === 401 || submitted.status === 402 || submitted.status === 403 || submitted.status === 429) {
+          lastError = new Error(msg);
+          continue;
+        }
         throw new Error(msg);
       }
       const requestId = String(data?.request_id || '').trim();
@@ -12378,10 +12608,12 @@ async function generateGrokVideo(prompt, options = {}) {
 function mediaProviderState(req = null) {
   // Settings me abhi type ki key bhi count ho (browser header se aati hai).
   const reqKeys = providerKeysFrom(req);
-  const hasAgnes = Boolean(agnesApiKey || reqKeys.agnesKey);
-  const hasNvidia = Boolean(nvidiaApiKey || reqKeys.nvidiaKey);
-  const hasGemini = Boolean(reqKeys.geminiKey || geminiToken);
-  const hasGrok = Boolean(reqKeys.grokKey || xaiApiKey);
+  const hasAgnes = Boolean(agnesApiKey || reqKeys.agnesKey || reqKeys.agnesKeys?.length || mediaKeyVault.agnes.length);
+  const hasNvidia = Boolean(nvidiaApiKey || reqKeys.nvidiaKey || reqKeys.nvidiaKeys?.length || mediaKeyVault.nvidia.length);
+  const hasGemini = Boolean(reqKeys.geminiKey || reqKeys.geminiKeys?.length || geminiToken || mediaKeyVault.gemini.length);
+  const hasGrok = Boolean(reqKeys.grokKey || reqKeys.grokKeys?.length || xaiApiKey || mediaKeyVault.grok.length);
+  const hasCf = Boolean((cloudflareAccount && cloudflareToken) || reqKeys.cloudflareKeys?.length || mediaKeyVault.cloudflare.length);
+  const hasHf = Boolean(hfToken || reqKeys.hfKeys?.length || mediaKeyVault.huggingface.length);
   return {
     defaults: { image: DEFAULT_IMAGE_PROVIDER, video: DEFAULT_VIDEO_PROVIDER },
     image: IMAGE_PROVIDERS.map((item) => ({
@@ -12392,7 +12624,7 @@ function mediaProviderState(req = null) {
           : item.id === 'bing'
             ? Boolean(BING_SUPPORTED || bingCookie)
           : item.id === 'cloudflare'
-            ? Boolean(cloudflareAccount && cloudflareToken)
+            ? hasCf
             : item.id === 'stock'
               ? true
               : item.id === 'chatgpt'
@@ -12403,7 +12635,7 @@ function mediaProviderState(req = null) {
                     ? hasAgnes
                     : item.id === 'nvidia'
                       ? hasNvidia
-                      : Boolean(hfToken),
+                      : hasHf,
     })),
     video: VIDEO_PROVIDERS.map((item) => ({
       ...item,
@@ -12510,13 +12742,14 @@ async function handleMediaCredentials(req, res) {
     if (!kind || kind === 'cloudflare') {
       cloudflareAccount = '';
       cloudflareToken = '';
+      mediaKeyVault.cloudflare = [];
     }
     if (!kind || kind === 'pollinations') mediaKey = '';
-    if (!kind || kind === 'huggingface') hfToken = '';
-    if (!kind || kind === 'gemini') geminiToken = '';
-    if (!kind || kind === 'grok') xaiApiKey = '';
-    if (!kind || kind === 'agnes') agnesApiKey = '';
-    if (!kind || kind === 'nvidia') nvidiaApiKey = '';
+    if (!kind || kind === 'huggingface') { hfToken = ''; mediaKeyVault.huggingface = []; }
+    if (!kind || kind === 'gemini') { geminiToken = ''; mediaKeyVault.gemini = []; }
+    if (!kind || kind === 'grok') { xaiApiKey = ''; mediaKeyVault.grok = []; }
+    if (!kind || kind === 'agnes') { agnesApiKey = ''; mediaKeyVault.agnes = []; }
+    if (!kind || kind === 'nvidia') { nvidiaApiKey = ''; mediaKeyVault.nvidia = []; }
     if (!kind || kind === 'bing') {
       bingCookie = '';
       await rm(BING_COOKIE_FILE, { force: true }).catch(() => {});
@@ -12533,6 +12766,12 @@ async function handleMediaCredentials(req, res) {
   if (body.grokKey) xaiApiKey = String(body.grokKey).trim().slice(0, 300);
   if (body.agnesKey) agnesApiKey = String(body.agnesKey).trim().slice(0, 300);
   if (body.nvidiaToken) nvidiaApiKey = String(body.nvidiaToken).trim().slice(0, 300);
+  if (Array.isArray(body.nvidiaKeys)) mediaKeyVault.nvidia = cleanKeyArray(body.nvidiaKeys);
+  if (Array.isArray(body.geminiKeys)) mediaKeyVault.gemini = cleanKeyArray(body.geminiKeys);
+  if (Array.isArray(body.agnesKeys)) mediaKeyVault.agnes = cleanKeyArray(body.agnesKeys);
+  if (Array.isArray(body.grokKeys)) mediaKeyVault.grok = cleanKeyArray(body.grokKeys);
+  if (Array.isArray(body.hfKeys)) mediaKeyVault.huggingface = cleanKeyArray(body.hfKeys);
+  if (Array.isArray(body.cloudflareKeys)) mediaKeyVault.cloudflare = cleanKeyArray(body.cloudflareKeys);
   if (body.key) mediaKey = String(body.key).trim().slice(0, 300);
   return sendJson(res, 200, { ok: true, ...mediaProviderState(req) });
 }
@@ -14101,7 +14340,7 @@ const VIDEO_STUDIO_PRESETS = [
   { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'sharpen'], transitions: ['fadefast', 'wipeleft', 'slideright'], visualizers: [] },
   { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic', 'glow'], transitions: ['radial', 'hblur', 'fadewhite'], visualizers: ['orbit'] },
   { id: 'emotional', label: 'Emotional story', fx: ['cinematic', 'softblur'], transitions: ['fadeslow', 'dissolve', 'fadeblack'], visualizers: [] },
-  { id: 'music', label: 'Music video', fx: ['neon', 'glow', 'chromatic'], transitions: ['wiperight', 'zoomin', 'hlwind'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
+  { id: 'music', label: 'Music video', fx: ['neon', 'glow', 'chromatic'], transitions: ['wiperight', 'zoomin', 'hlwind'], visualizers: [] },
   { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon', 'sharpen'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
 ];
 

@@ -426,6 +426,7 @@
                 <option value="huggingface">Hugging Face Flux</option>
                 <option value="stock">Free stock images</option>
               </select></label>
+            <label class="mini-field studio-provider-field"><span>Image model (locked until limit)</span><select id="studioImageModel"></select></label>
             <div class="tts-controls" id="studioBatchGenerateRow">
               <label class="mini-field"><span>Scenes</span><select id="studioImageCount">
                 <option value="auto" selected>Auto</option>
@@ -1233,6 +1234,25 @@
           </div>
         </div>
         <p class="help">Dono keys sirf is PC ke browser me rehti hain aur har request ke header me jaati hain — chat me kabhi nahi dikhti. Model dropdown me <strong>sirf FREE</strong> models dikhte hain (paid koi nahi).</p>
+
+        <div class="field media-vault-card">
+          <label for="mediaVaultProvider">Image &amp; Video API Keys Vault <span class="value" id="mediaVaultCount">0 saved</span></label>
+          <p class="help">Jaise Chat model ki API key save hoti hai, waise hi yahan Image aur Video models ki <strong>multiple API keys</strong> save karein. Ek key ka limit/quota khatam hone par app automatic agli saved key par switch karegi (same model ke saath).</p>
+          <div class="media-vault-form">
+            <select id="mediaVaultProvider" aria-label="Image or Video API provider">
+              <option value="nvidia">NVIDIA NIM · FLUX / Cosmos (nvapi-...)</option>
+              <option value="gemini">Gemini / Google AI · Imagen / Veo / TTS</option>
+              <option value="agnes">Agnes.ai · Image 2.5 &amp; Video v2.5</option>
+              <option value="huggingface">Hugging Face · ZeroGPU / Flux (hf_...)</option>
+              <option value="grok">Grok / xAI · AI Video (xai-...)</option>
+              <option value="cloudflare">Cloudflare Workers AI · accountId:token</option>
+            </select>
+            <input id="mediaVaultLabel" type="text" placeholder="Naam (e.g. Account 2 / Backup)" spellcheck="false" />
+            <input id="mediaVaultKey" type="password" placeholder="API key paste karein (Cloudflare: accountId:token)" spellcheck="false" />
+            <button class="ghost-btn" id="mediaVaultAddBtn" type="button">+ Save key</button>
+          </div>
+          <div class="media-vault-list" id="mediaVaultList"><p class="help">Abhi koi extra image/video key save nahi hai.</p></div>
+        </div>
 
         <div class="field">
           <label for="modelFilter">Available models <span class="value" id="modelCount">Loading…</span></label>

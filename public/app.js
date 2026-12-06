@@ -169,6 +169,7 @@ const els = {
   studioArenaNote: $('studioArenaNote'),
   studioArenaNoteVideo: $('studioArenaNoteVideo'),
   studioImageProvider: $('studioImageProvider'),
+  studioImageModel: $('studioImageModel'),
   studioVideoProvider: $('studioVideoProvider'),
   studioVideoMode: $('studioVideoMode'),
   studioVideoModeProvider: $('studioVideoModeProvider'),
@@ -393,6 +394,12 @@ const els = {
   grokKeyInput: $('grokKeyInput'),
   agnesKeyInput: $('agnesKeyInput'),
   nvidiaTokenInput: $('nvidiaTokenInput'),
+  mediaVaultProvider: $('mediaVaultProvider'),
+  mediaVaultLabel: $('mediaVaultLabel'),
+  mediaVaultKey: $('mediaVaultKey'),
+  mediaVaultAddBtn: $('mediaVaultAddBtn'),
+  mediaVaultList: $('mediaVaultList'),
+  mediaVaultCount: $('mediaVaultCount'),
   imageModelSelect: $('imageModelSelect'),
   videoModelSelect: $('videoModelSelect'),
   videoRatioSelect: $('videoRatioSelect'),
@@ -498,6 +505,9 @@ const DEFAULT_SETTINGS = {
     cloudflareAccount: '', cloudflareToken: '', hfToken: '', geminiToken: '', grokKey: '',
     agnesKey: '', nvidiaToken: '',
   },
+  mediaKeyVault: {
+    nvidia: [], gemini: [], agnes: [], huggingface: [], grok: [], cloudflare: [],
+  },
   // Chat se video banate waqt kaunsa mode chalega: images | ai | edit.
   videoCreationMode: 'images',
   imageProvider: 'auto',
@@ -549,6 +559,10 @@ if (String(settings.mediaModels.image || '') === 'flux') settings.mediaModels.im
 if (!String(settings.mediaModels.image || '').trim()) settings.mediaModels.image = 'auto';
 if (!String(settings.mediaModels.video || '').trim()) settings.mediaModels.video = 'ltx';
 settings.mediaCredentials = { ...DEFAULT_SETTINGS.mediaCredentials, ...(storedSettings.mediaCredentials || {}) };
+settings.mediaKeyVault = { ...DEFAULT_SETTINGS.mediaKeyVault, ...(storedSettings.mediaKeyVault || {}) };
+for (const p of Object.keys(DEFAULT_SETTINGS.mediaKeyVault)) {
+  if (!Array.isArray(settings.mediaKeyVault[p])) settings.mediaKeyVault[p] = [];
+}
 // Purana default SAPI voice tha — naya default natural AI narration hai.
 if (!settings.voice || settings.voice === 'Microsoft Hazel Desktop') settings.voice = 'auto';
 
@@ -5227,7 +5241,7 @@ function studioFallbackCatalog() {
       { id: 'cartoon', label: 'Cartoon pop', fx: ['vibrant', 'sharpen'], transitions: ['slideleft', 'zoomin'], visualizers: ['sparkle'] },
       { id: 'comedy', label: 'Comedy quick-cut', fx: ['vibrant', 'sharpen'], transitions: ['fadefast', 'wipeleft'], visualizers: [] },
       { id: 'science', label: 'Science fiction', fx: ['neon', 'chromatic'], transitions: ['radial', 'hblur'], visualizers: ['orbit'] },
-      { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: ['bounce', 'flicker', 'eqbars', 'wavelength'] },
+      { id: 'music', label: 'Music video', fx: ['neon', 'glow'], transitions: ['wiperight', 'zoomin'], visualizers: [] },
       { id: 'vizzy', label: 'Vizzy.io Beat Visualizer', fx: ['cinematic', 'neon'], transitions: ['zoomin', 'fadefast'], visualizers: ['bounce', 'flicker', 'chroma', 'eqbars'] },
     ],
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
@@ -6660,10 +6674,14 @@ async function arenaOpenWindow() {
   }
 }
 
-// Studio pane me provider select — blank = global setting use karo.
+// Studio pane me provider select — blank ho to chune hue model ka provider ya global setting use karo.
 function studioImageProvider() {
   const picked = String(els.studioImageProvider?.value || '').trim();
   if (picked) return picked;
+  const modelId = String(els.studioImageModel?.value || settings.mediaModels.image || '').trim();
+  const entry = mediaModelEntry('image', modelId);
+  const inferred = String(entry?.provider || '').trim();
+  if (inferred && inferred !== 'auto') return inferred;
   return settings.imageProvider || DEFAULT_SETTINGS.imageProvider;
 }
 
@@ -9135,7 +9153,17 @@ async function generateVideo(chat, prompt) {
 }
 
 async function syncMediaCredentials() {
+  ensureVaultFromCredentials();
   const creds = settings.mediaCredentials || {};
+  const nvidiaKeys = vaultKeysFor('nvidia', [creds.nvidiaToken, settings.apiKeys?.nvidia]);
+  const geminiKeys = vaultKeysFor('gemini', [creds.geminiToken]);
+  const agnesKeys = vaultKeysFor('agnes', [creds.agnesKey]);
+  const grokKeys = vaultKeysFor('grok', [creds.grokKey]);
+  const hfKeys = vaultKeysFor('huggingface', [creds.hfToken]);
+  const cfCombo = (creds.cloudflareAccount && creds.cloudflareToken)
+    ? `${String(creds.cloudflareAccount).trim()}:${String(creds.cloudflareToken).trim()}`
+    : '';
+  const cloudflareKeys = vaultKeysFor('cloudflare', cfCombo ? [cfCombo] : []);
   try {
     const response = await fetch('/api/media-credentials', {
       method: 'POST',
@@ -9148,6 +9176,12 @@ async function syncMediaCredentials() {
         grokKey: String(creds.grokKey || ''),
         agnesKey: String(creds.agnesKey || ''),
         nvidiaToken: String(creds.nvidiaToken || ''),
+        nvidiaKeys,
+        geminiKeys,
+        agnesKeys,
+        grokKeys,
+        hfKeys,
+        cloudflareKeys,
       }),
     });
     const data = await response.json().catch(() => ({}));
@@ -9205,7 +9239,39 @@ function applyModelProvider(kind, id) {
   }
 }
 
+function bindMediaModelListeners() {
+  if (mediaModelListenersReady) return;
+  mediaModelListenersReady = true;
+  const handleImageModelChange = (val, fromStudio = false) => {
+    settings.mediaModels.image = val || 'auto';
+    if (els.imageModelSelect && els.imageModelSelect.value !== settings.mediaModels.image) {
+      els.imageModelSelect.value = settings.mediaModels.image;
+    }
+    if (els.studioImageModel && els.studioImageModel.value !== settings.mediaModels.image) {
+      els.studioImageModel.value = settings.mediaModels.image;
+    }
+    applyModelProvider('image', settings.mediaModels.image);
+    const entry = mediaModelEntry('image', settings.mediaModels.image);
+    const prov = String(entry?.provider || '').trim();
+    if (fromStudio && els.studioImageProvider) {
+      els.studioImageProvider.value = prov && prov !== 'auto' ? prov : '';
+    }
+    saveSettings();
+    if (fromStudio) {
+      toast(`Studio image model: ${entry?.title || settings.mediaModels.image}`);
+    }
+  };
+  els.imageModelSelect?.addEventListener('change', () => handleImageModelChange(els.imageModelSelect.value, false));
+  els.studioImageModel?.addEventListener('change', () => handleImageModelChange(els.studioImageModel.value, true));
+  els.videoModelSelect?.addEventListener('change', () => {
+    settings.mediaModels.video = els.videoModelSelect.value;
+    applyModelProvider('video', els.videoModelSelect.value);
+    saveSettings();
+  });
+}
+
 async function loadMediaModels() {
+  bindMediaModelListeners();
   try {
     const response = await fetch('/api/media-models', {
       headers: apiHeaders(),
@@ -9224,23 +9290,12 @@ async function loadMediaModels() {
   const savedImage = settings.mediaModels.image;
   const savedVideo = settings.mediaModels.video;
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, savedImage, MEDIA_FALLBACK.image);
+  if (els.studioImageModel) {
+    fillMediaSelect(els.studioImageModel, mediaCatalog.image, savedImage, MEDIA_FALLBACK.image);
+  }
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, savedVideo, MEDIA_FALLBACK.video);
   settings.mediaModels.image = els.imageModelSelect.value || 'auto';
   settings.mediaModels.video = els.videoModelSelect.value || DEFAULT_SETTINGS.mediaModels.video;
-  // Model chune hi provider switch (sirf ek baar listener).
-  if (!mediaModelListenersReady) {
-    mediaModelListenersReady = true;
-    els.imageModelSelect.addEventListener('change', () => {
-      settings.mediaModels.image = els.imageModelSelect.value;
-      applyModelProvider('image', els.imageModelSelect.value);
-      saveSettings();
-    });
-    els.videoModelSelect.addEventListener('change', () => {
-      settings.mediaModels.video = els.videoModelSelect.value;
-      applyModelProvider('video', els.videoModelSelect.value);
-      saveSettings();
-    });
-  }
   saveSettings();
 }
 
@@ -9931,7 +9986,12 @@ function openSettings() {
     needsSettingsSave = true;
   }
   fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
+  if (els.studioImageModel) {
+    fillMediaSelect(els.studioImageModel, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
+  }
   fillMediaSelect(els.videoModelSelect, mediaCatalog.video, settings.mediaModels.video, MEDIA_FALLBACK.video);
+  ensureVaultFromCredentials();
+  renderMediaVault();
   els.videoRatioSelect.value = settings.videoRatio || '16:9';
   els.videoDurationSelect.value = String(settings.videoDuration || 5);
   els.videoLengthSelect.value = String(settings.videoLengthSeconds || 60);
@@ -10079,23 +10139,189 @@ async function loadModels() {
   renderTiers();
 }
 
+const VAULT_CREDENTIAL_FIELD = {
+  nvidia: 'nvidiaToken',
+  gemini: 'geminiToken',
+  agnes: 'agnesKey',
+  huggingface: 'hfToken',
+  grok: 'grokKey',
+  cloudflare: 'cloudflareToken',
+};
+
+function vaultKeysFor(provider, extras = []) {
+  const list = Array.isArray(settings.mediaKeyVault?.[provider]) ? settings.mediaKeyVault[provider] : [];
+  const raw = [
+    ...list.map((entry) => String(entry?.key || '').trim()),
+    ...extras.map((v) => String(v || '').trim()),
+  ].filter(Boolean);
+  return [...new Set(raw)];
+}
+
+function maskMediaKey(key) {
+  const s = String(key || '').trim();
+  if (s.length <= 10) return '••••••';
+  return `${s.slice(0, 6)}••••${s.slice(-4)}`;
+}
+
+function ensureVaultFromCredentials() {
+  if (!settings.mediaKeyVault || typeof settings.mediaKeyVault !== 'object') {
+    settings.mediaKeyVault = { nvidia: [], gemini: [], agnes: [], huggingface: [], grok: [], cloudflare: [] };
+  }
+  const creds = settings.mediaCredentials || {};
+  const seed = (provider, rawKey, label) => {
+    const clean = String(rawKey || '').trim();
+    if (!clean) return;
+    if (!Array.isArray(settings.mediaKeyVault[provider])) settings.mediaKeyVault[provider] = [];
+    if (!settings.mediaKeyVault[provider].some((item) => item.key === clean)) {
+      settings.mediaKeyVault[provider].push({ id: `vk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, label, key: clean });
+    }
+  };
+  seed('nvidia', creds.nvidiaToken || (/^nvapi-/i.test(settings.apiKeys?.nvidia || '') ? settings.apiKeys.nvidia : ''), 'NVIDIA Key');
+  seed('gemini', creds.geminiToken, 'Gemini Key');
+  seed('agnes', creds.agnesKey, 'Agnes Key');
+  seed('huggingface', creds.hfToken, 'HF Token');
+  seed('grok', creds.grokKey, 'Grok Key');
+  if (creds.cloudflareAccount && creds.cloudflareToken) {
+    seed('cloudflare', `${creds.cloudflareAccount.trim()}:${creds.cloudflareToken.trim()}`, 'Cloudflare');
+  }
+}
+
+function syncPrimaryCredentialFromVault(provider) {
+  const list = Array.isArray(settings.mediaKeyVault?.[provider]) ? settings.mediaKeyVault[provider] : [];
+  const primary = String(list[0]?.key || '').trim();
+  if (provider === 'cloudflare') {
+    const [acc, tok] = primary.includes(':') ? primary.split(':', 2) : ['', primary];
+    settings.mediaCredentials.cloudflareAccount = acc || settings.mediaCredentials.cloudflareAccount || '';
+    settings.mediaCredentials.cloudflareToken = tok || '';
+    if (els.cfAccountInput && acc) els.cfAccountInput.value = acc;
+    if (els.cfTokenInput) els.cfTokenInput.value = tok || '';
+    return;
+  }
+  const field = VAULT_CREDENTIAL_FIELD[provider];
+  if (field) settings.mediaCredentials[field] = primary;
+  const inputMap = {
+    nvidia: els.nvidiaTokenInput,
+    gemini: els.geminiTokenInput,
+    agnes: els.agnesKeyInput,
+    huggingface: els.hfTokenInput,
+    grok: els.grokKeyInput,
+  };
+  if (inputMap[provider]) inputMap[provider].value = primary;
+}
+
+function renderMediaVault() {
+  if (!els.mediaVaultList) return;
+  const labels = {
+    nvidia: 'NVIDIA NIM',
+    gemini: 'Gemini',
+    agnes: 'Agnes.ai',
+    huggingface: 'Hugging Face',
+    grok: 'Grok / xAI',
+    cloudflare: 'Cloudflare',
+  };
+  const items = [];
+  for (const [provider, title] of Object.entries(labels)) {
+    const list = Array.isArray(settings.mediaKeyVault?.[provider]) ? settings.mediaKeyVault[provider] : [];
+    list.forEach((entry, index) => items.push({ provider, title, entry, index }));
+  }
+  if (els.mediaVaultCount) els.mediaVaultCount.textContent = `${items.length} saved`;
+  els.mediaVaultList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'help';
+    empty.textContent = 'Abhi koi extra image/video key save nahi hai — upar se provider chun kar add karein.';
+    els.mediaVaultList.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = `media-vault-item${item.index === 0 ? ' active' : ''}`;
+    const meta = document.createElement('div');
+    meta.className = 'media-vault-meta';
+    const badge = document.createElement('span');
+    badge.className = 'media-vault-badge';
+    badge.textContent = item.title;
+    const nameEl = document.createElement('strong');
+    nameEl.textContent = item.entry.label || `${item.title} #${item.index + 1}`;
+    const mask = document.createElement('code');
+    mask.textContent = maskMediaKey(item.entry.key);
+    meta.append(badge, nameEl, mask);
+    if (item.index === 0) {
+      const act = document.createElement('span');
+      act.className = 'media-vault-active';
+      act.textContent = 'Active #1';
+      meta.append(act);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'media-vault-actions';
+    if (item.index > 0) {
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'ghost-btn';
+      useBtn.textContent = 'Use #1';
+      useBtn.addEventListener('click', async () => {
+        const arr = settings.mediaKeyVault[item.provider];
+        const [picked] = arr.splice(item.index, 1);
+        arr.unshift(picked);
+        syncPrimaryCredentialFromVault(item.provider);
+        saveSettings();
+        renderMediaVault();
+        await syncMediaCredentials();
+        toast(`${item.title}: Key #1 updated`);
+      });
+      actions.append(useBtn);
+    }
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'ghost-btn';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const arr = settings.mediaKeyVault[item.provider] || [];
+      arr.splice(item.index, 1);
+      syncPrimaryCredentialFromVault(item.provider);
+      saveSettings();
+      renderMediaVault();
+      await syncMediaCredentials();
+      toast(`${item.title} key removed`);
+    });
+    actions.append(delBtn);
+    row.append(meta, actions);
+    els.mediaVaultList.append(row);
+  }
+}
+
 function apiHeaders() {
   const creds = settings.mediaCredentials || {};
   // User aksar key ko "API key" field me daalta hai (apiKeys.nvidia).
   // NIM calls ke liye use bhi x-nvidia-key bhejo, taaki dedicated field khali ho tab bhi key kaam kare.
-  const nvidiaKey = String(creds.nvidiaToken || '').trim()
-    || String(settings.apiKeys?.nvidia || '').trim()
-    || '';
+  const nvidiaKeys = vaultKeysFor('nvidia', [creds.nvidiaToken, settings.apiKeys?.nvidia]);
+  const geminiKeys = vaultKeysFor('gemini', [creds.geminiToken]);
+  const agnesKeys = vaultKeysFor('agnes', [creds.agnesKey]);
+  const grokKeys = vaultKeysFor('grok', [creds.grokKey]);
+  const hfKeys = vaultKeysFor('huggingface', [creds.hfToken]);
+  const cfCombo = (creds.cloudflareAccount && creds.cloudflareToken)
+    ? `${String(creds.cloudflareAccount).trim()}:${String(creds.cloudflareToken).trim()}`
+    : '';
+  const cloudflareKeys = vaultKeysFor('cloudflare', cfCombo ? [cfCombo] : []);
+  const nvidiaKey = nvidiaKeys[0] || '';
   return {
     'content-type': 'application/json',
     'x-api-key': settings.apiKey || '',
     'x-provider': settings.provider || 'nvidia',
     'x-upstream-base': settings.baseUrl || PROVIDERS.nvidia.base,
-    // Agnes / NVIDIA keys browser se server ko har request me jaati hain.
-    'x-agnes-key': String(creds.agnesKey || ''),
+    // Agnes / NVIDIA keys browser se server ko har request me jaati hain (plus multi-key JSON header).
+    'x-agnes-key': agnesKeys[0] || '',
     'x-nvidia-key': nvidiaKey,
-    'x-gemini-key': String(creds.geminiToken || ''),
-    'x-grok-key': String(creds.grokKey || ''),
+    'x-gemini-key': geminiKeys[0] || '',
+    'x-grok-key': grokKeys[0] || '',
+    'x-media-keys': JSON.stringify({
+      nvidia: nvidiaKeys,
+      gemini: geminiKeys,
+      agnes: agnesKeys,
+      grok: grokKeys,
+      huggingface: hfKeys,
+      cloudflare: cloudflareKeys,
+    }),
   };
 }
 
@@ -11013,6 +11239,20 @@ for (const sel of [els.studioSongGenre, els.studioImportSongGenre]) {
 for (const sel of [els.studioRegionFeel, els.studioImportRegionFeel, els.studioImageRegionFeel]) {
   sel?.addEventListener('change', () => syncStudioStyleValues({ regionFeel: sel.value }));
 }
+els.studioImageProvider?.addEventListener('change', () => {
+  const chosenProv = String(els.studioImageProvider.value || '').trim();
+  if (chosenProv) {
+    settings.imageProvider = chosenProv;
+    settings.imageProviderManual = true;
+  }
+  const currentEntry = mediaModelEntry('image', els.studioImageModel?.value || settings.mediaModels.image);
+  if (chosenProv && currentEntry?.provider && currentEntry.provider !== 'auto' && currentEntry.provider !== chosenProv) {
+    settings.mediaModels.image = 'auto';
+    if (els.studioImageModel) els.studioImageModel.value = 'auto';
+    if (els.imageModelSelect) els.imageModelSelect.value = 'auto';
+  }
+  saveSettings();
+});
 els.studioVideoBtn?.addEventListener('click', generateStudioVideoClip);
 els.studioThumbBtn?.addEventListener('click', generateStudioThumbnail);
 els.studioChatGptBtn?.addEventListener('click', chatGptLogin);
@@ -11139,6 +11379,43 @@ for (const [input, field] of [
     mediaCredentialsTimer = setTimeout(() => syncMediaCredentials(), 400);
   });
 }
+
+els.mediaVaultAddBtn?.addEventListener('click', async () => {
+  const provider = String(els.mediaVaultProvider?.value || 'nvidia').trim();
+  const label = String(els.mediaVaultLabel?.value || '').trim();
+  let keyVal = String(els.mediaVaultKey?.value || '').trim();
+  if (!keyVal) {
+    toast('Pehle API key paste karein');
+    els.mediaVaultKey?.focus();
+    return;
+  }
+  if (provider === 'cloudflare' && !keyVal.includes(':')) {
+    const acc = String(els.cfAccountInput?.value || settings.mediaCredentials?.cloudflareAccount || '').trim();
+    if (!acc) {
+      toast('Cloudflare ke liye accountId:apiToken format me paste karein (ya upar Account ID daalo)');
+      return;
+    }
+    keyVal = `${acc}:${keyVal}`;
+  }
+  if (!Array.isArray(settings.mediaKeyVault[provider])) settings.mediaKeyVault[provider] = [];
+  if (!settings.mediaKeyVault[provider].some((item) => item.key === keyVal)) {
+    settings.mediaKeyVault[provider].unshift({
+      id: `vk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label: label || `${provider.toUpperCase()} Key #${settings.mediaKeyVault[provider].length + 1}`,
+      key: keyVal,
+    });
+  } else {
+    toast('Ye key pehle se saved hai');
+    return;
+  }
+  syncPrimaryCredentialFromVault(provider);
+  if (els.mediaVaultLabel) els.mediaVaultLabel.value = '';
+  if (els.mediaVaultKey) els.mediaVaultKey.value = '';
+  saveSettings();
+  renderMediaVault();
+  await syncMediaCredentials();
+  toast(`${provider.toUpperCase()} key saved (${settings.mediaKeyVault[provider].length} total)`);
+});
 
 els.testCloudflareBtn.addEventListener('click', async () => {
   const button = els.testCloudflareBtn;
@@ -11283,7 +11560,12 @@ els.saveSettings.addEventListener('click', async () => {
   };
   syncActiveKey();
   settings.mediaModels.image = els.imageModelSelect.value || DEFAULT_SETTINGS.mediaModels.image;
+  if (els.studioImageModel && els.studioImageModel.value !== settings.mediaModels.image) {
+    els.studioImageModel.value = settings.mediaModels.image;
+  }
   settings.mediaModels.video = els.videoModelSelect.value || DEFAULT_SETTINGS.mediaModels.video;
+  ensureVaultFromCredentials();
+  renderMediaVault();
   settings.videoRatio = els.videoRatioSelect.value === '9:16' ? '9:16' : '16:9';
   settings.videoDuration = Number(els.videoDurationSelect.value) || 5;
   settings.videoLengthSeconds = Number(els.videoLengthSelect.value) || 60;
@@ -11400,6 +11682,15 @@ function boot() {
   autoGrow();
   els.input.focus();
   updateFolderButton();
+  ensureVaultFromCredentials();
+  renderMediaVault();
+  if (els.imageModelSelect) {
+    fillMediaSelect(els.imageModelSelect, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
+  }
+  if (els.studioImageModel) {
+    fillMediaSelect(els.studioImageModel, mediaCatalog.image, settings.mediaModels.image, MEDIA_FALLBACK.image);
+  }
+  bindMediaModelListeners();
   syncFfmpegOperationFields();
   loadFolders();
   loadAuthSession().catch(() => {});
