@@ -30,6 +30,15 @@ import {
   inferSceneFxFromPrompt,
 } from './lib/studio-fx.js';
 import {
+  STUDIO_BROLL_MODES,
+  PRO_CAPTION_STYLES,
+  VIDEO_EDITING_TEMPLATES,
+  findEditingTemplate,
+  listEditingTemplates,
+  buildProCaptionCues,
+  buildProCaptionFilters,
+} from './lib/video-templates.js';
+import {
   STUDIO_VISUALIZER_STYLES,
   findVisualizerStyle,
   resolveVisualizerColor,
@@ -202,6 +211,10 @@ const nvidiaExtraKeys = [
 ].filter(Boolean);
 // Runtime me pata chala ki kaunsa model kis key par khula hai (dropdown ka 🔒/works yahi se aata hai).
 const nvidiaModelStatus = new Map();
+// Broken/deprecated/non-working chat models runtime me auto-hide ho jate hain.
+const brokenChatModels = new Set();
+const dailyModelCache = new Map(); // providerId:dayKey -> { fetchedAt, items }
+const LEGACY_OR_UTILITY_CHAT_MODEL = /embed|rerank|guard|safety|shield|detector|calibration|reward|parse|ocr|clip|whisper|tts|moderation|image-edit|flux|stable-diffusion|cosmos|llama-2|llama2|gemma-2-|gemma2|gpt-3\.5|davinci|curie|babbage|ada|mistral-7b|mixtral-8x7b|phi-2|phi-3-mini|tinyllama|deprecate|legacy/i;
 // Jo model abhi jawab nahi de raha (timeout) — 10 minute tak skip karke doosra model use hota hai.
 const nvidiaDownUntil = new Map();
 const AGNES_BASE = 'https://apihub.agnes-ai.com';
@@ -3172,10 +3185,12 @@ function serializeMediaJob(job) {
 // Track types: video | image | audio | fx | transition
 // Har track me multiple clips ho sakte hain — user audio/image/video tracks
 // unlimited add kar sakta hai. Data job.trackList me persist hota hai.
-const STUDIO_TRACK_TYPES = ['video', 'image', 'audio', 'fx', 'transition'];
+const STUDIO_TRACK_TYPES = ['video', 'image', 'broll', 'caption', 'audio', 'fx', 'transition'];
 const STUDIO_TRACK_LABELS = {
   video: 'Video',
   image: 'Image',
+  broll: 'B-Roll',
+  caption: 'Captions',
   audio: 'Audio',
   fx: 'FX',
   transition: 'Transition',
@@ -3221,6 +3236,8 @@ function ensureStudioTrackList(job) {
   const defaults = [
     { type: 'video', label: 'V1 · Video' },
     { type: 'image', label: 'I1 · Images' },
+    { type: 'broll', label: 'BR1 · B-Roll' },
+    { type: 'caption', label: 'CC1 · Captions' },
     { type: 'audio', label: 'A1 · Audio' },
     { type: 'fx', label: 'FX1 · Effects' },
     { type: 'transition', label: 'T1 · Transitions' },
@@ -3255,6 +3272,119 @@ function ensureStudioTrackList(job) {
   }
   job.trackList = tracks;
   return tracks;
+}
+
+function applyEditingTemplateToJob(job, templateIdOrName) {
+  const tpl = findEditingTemplate(templateIdOrName);
+  if (!tpl || !job) return null;
+  job.templateId = tpl.id;
+  job.templateName = tpl.name;
+  job.templateCategory = tpl.category;
+  if (Array.isArray(tpl.fx) && tpl.fx.length) job.fx = [...tpl.fx];
+  if (Array.isArray(tpl.transitions) && tpl.transitions.length) job.transitions = [...tpl.transitions];
+  if (Array.isArray(tpl.motionFx) && tpl.motionFx.length) job.motionFx = [...tpl.motionFx];
+  if (Array.isArray(tpl.audioFx) && tpl.audioFx.length) job.audioFx = [...tpl.audioFx];
+  if (tpl.captionStyle) job.captionStyle = tpl.captionStyle;
+  if (tpl.brollMode) job.brollMode = tpl.brollMode;
+  ensureStudioTrackList(job);
+  return tpl;
+}
+
+function syncCaptionsToJobTrack(job, cues = [], styleId = '') {
+  if (!job) return [];
+  const chosenStyle = styleId || job.captionStyle || 'hormozi_pop';
+  job.captionStyle = chosenStyle;
+  job.captions = (Array.isArray(cues) ? cues : []).slice(0, 240);
+  const tracks = ensureStudioTrackList(job);
+  const capTrack = tracks.find((t) => t.type === 'caption');
+  if (capTrack) {
+    capTrack.clips = job.captions.map((c, idx) => ({
+      id: String(c.id || `cap_${idx}`).slice(0, 60),
+      kind: 'caption',
+      label: String(c.text || '').slice(0, 120),
+      path: null,
+      start: Math.max(0, Number(c.start) || 0),
+      duration: Math.max(0.2, Number(c.duration) || ((Number(c.end) || 2) - (Number(c.start) || 0)) || 2),
+      style: chosenStyle,
+      muted: false,
+      locked: false,
+      sceneIndex: null,
+      fx: [],
+      transition: null,
+    }));
+  }
+  return job.captions;
+}
+
+function generateJobProCaptions(job, { styleId = '', lines = null } = {}) {
+  if (!job) return [];
+  const rawLines = Array.isArray(lines) && lines.length
+    ? lines
+    : (Array.isArray(job.storyboardLines) && job.storyboardLines.length
+      ? job.storyboardLines
+      : (Array.isArray(job.scenes) && job.scenes.length
+        ? job.scenes.map((s, idx) => s.caption || job.storyboardTitles?.[idx] || '').filter(Boolean)
+        : (job.lyrics ? String(job.lyrics).split(/\r?\n/).filter((l) => l.trim()) : [])));
+  const starts = Array.isArray(job.storyboardStarts) && job.storyboardStarts.length
+    ? job.storyboardStarts
+    : (Array.isArray(job.visualBeats) ? job.visualBeats.map((b) => b.start) : []);
+  const ends = Array.isArray(job.storyboardEnds) && job.storyboardEnds.length
+    ? job.storyboardEnds
+    : (Array.isArray(job.visualBeats) ? job.visualBeats.map((b) => b.end) : []);
+  const style = styleId || job.captionStyle || 'hormozi_pop';
+  const cues = buildProCaptionCues({
+    lines: rawLines,
+    starts,
+    ends,
+    durationSeconds: job.durationSeconds || 60,
+    styleId: style,
+  });
+  return syncCaptionsToJobTrack(job, cues, style);
+}
+
+async function addBrollClipToJob(job, opts = {}) {
+  if (!job) throw new Error('Job missing');
+  const tracks = ensureStudioTrackList(job);
+  const brollTrack = tracks.find((t) => t.type === 'broll') || tracks.find((t) => t.type === 'video');
+  if (!brollTrack) throw new Error('B-Roll track nahi mila.');
+  const start = Math.max(0, Number(opts.start) || 0);
+  let duration = Math.max(0.5, Math.min(120, Number(opts.duration) || 4));
+  const layout = STUDIO_BROLL_MODES.some((m) => m.id === opts.layout) ? opts.layout : (job.brollMode || 'cutaway');
+  let relPath = opts.path ? String(opts.path).replace(/\\/g, '/') : null;
+  let kind = relPath && /\.(mp4|mov|webm|mkv)$/i.test(relPath) ? 'video' : 'image';
+  if (!relPath && opts.prompt) {
+    const dir = path.join(WORKSPACE, 'media-jobs', job.id);
+    await mkdir(dir, { recursive: true });
+    const generated = await generateSceneImage(job, `${opts.prompt}, clean cinematic B-Roll footage shot`, `broll_${Date.now().toString(36)}`);
+    const ext = generated.mime === 'image/png' ? 'png' : 'jpg';
+    const fileName = `broll-${Date.now().toString(36)}.${ext}`;
+    const abs = path.join(dir, fileName);
+    await writeFile(abs, generated.bytes);
+    relPath = path.relative(WORKSPACE, abs).replace(/\\/g, '/');
+    kind = 'image';
+  }
+  if (relPath && kind === 'video') {
+    const probed = await studioClipFileDuration({ path: relPath });
+    if (probed > 0 && !opts.duration) duration = probed;
+  }
+  const clip = {
+    id: `broll_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    kind,
+    label: String(opts.label || opts.prompt || (relPath ? path.basename(relPath) : 'B-Roll Clip')).slice(0, 140),
+    path: relPath,
+    start,
+    duration,
+    layout,
+    brollMode: layout,
+    muted: false,
+    locked: false,
+    sceneIndex: null,
+    fx: Array.isArray(opts.fx) ? opts.fx.slice(0, 12) : [],
+    transition: opts.transition ? String(opts.transition).slice(0, 60) : 'fade',
+  };
+  brollTrack.clips.push(clip);
+  extendJobDurationForClip(job, clip);
+  return clip;
 }
 
 // Timeline clip ki asli file length FFprobe se — UI se duration 0/5s aa jaye
@@ -3335,6 +3465,23 @@ async function applyStudioTimelinePayload(job, payload = {}) {
     }
   }
   if (Array.isArray(payload.textOverlays)) patch.textOverlays = payload.textOverlays.slice(0, 24);
+  if (payload.templateId) {
+    const tpl = applyEditingTemplateToJob(job, payload.templateId);
+    if (tpl) {
+      patch.templateId = tpl.id;
+      patch.templateName = tpl.name;
+      patch.templateCategory = tpl.category;
+      patch.captionStyle = tpl.captionStyle;
+      patch.brollMode = tpl.brollMode;
+    }
+  }
+  if (payload.captionStyle) patch.captionStyle = String(payload.captionStyle).slice(0, 60);
+  if (payload.brollMode) patch.brollMode = String(payload.brollMode).slice(0, 40);
+  if (Array.isArray(payload.captions)) {
+    syncCaptionsToJobTrack(job, payload.captions, patch.captionStyle || job.captionStyle);
+    patch.captions = job.captions;
+    patch.trackList = job.trackList;
+  }
   if (payload.imageModel) patch.imageModel = String(payload.imageModel).slice(0, 120);
   if (payload.imageProvider) {
     const prov = String(payload.imageProvider).trim();
@@ -5431,6 +5578,13 @@ async function createMediaJob(payload = {}) {
     audioFx,
     motionFx: motionFx.length ? motionFx : ['auto_cinematic'],
     textOverlays,
+    templateId: payload.templateId ? String(payload.templateId).slice(0, 80) : null,
+    templateName: payload.templateName ? String(payload.templateName).slice(0, 120) : null,
+    captionStyle: String(payload.captionStyle || 'hormozi_pop').slice(0, 60),
+    captions: Array.isArray(payload.captions) ? payload.captions.slice(0, 240) : [],
+    brollMode: String(payload.brollMode || 'cutaway').slice(0, 40),
+    awaitUserApproval: Boolean(payload.awaitUserApproval || payload.editFirst),
+    approvedToRender: Boolean(payload.renderNow),
     visualizerConfig: payload.visualizerConfig && typeof payload.visualizerConfig === 'object'
       ? {
         enabled: Boolean(payload.visualizerConfig.enabled || type === 'visualizer'),
@@ -5507,6 +5661,9 @@ async function createMediaJob(payload = {}) {
 
   // Bholenath/Shiva ka master prompt + default reference face har job par auto-lock.
   applyDefaultBholenathIdentity(job);
+  if (job.templateId) {
+    applyEditingTemplateToJob(job, job.templateId);
+  }
   if (studio && sourceAssets.some((asset) => asset.kind === 'image' || asset.kind === 'video')) {
     job.useAiVideo = false;
   }
@@ -6639,9 +6796,11 @@ async function renderExistingStudioJob(job, options = {}) {
     status: 'rendering',
     stage: 'render',
     progress: 75,
+    awaitUserApproval: false,
+    approvedToRender: true,
     // Browser side render ko rok do — server FFmpeg hi render karega (double render nahi).
     renderMode: 'server',
-    step: 'Saved images + audio track se final video render ho raha hai…',
+    step: 'Saved images + B-Roll + Captions se final video render ho raha hai…',
   });
   renderWithFfmpegFallback(job, directory, { narration, ambient }).catch(async (err) => {
     await updateMediaJob(job, {
@@ -8018,6 +8177,25 @@ async function runMediaJob(job) {
         progress: 75,
       });
     }
+    // Pro Captions + B-Roll timeline sync (auto captions generate if narration/lyrics/storyboard present)
+    if (job.studio && (!Array.isArray(job.captions) || !job.captions.length)) {
+      const capTrack = ensureStudioTrackList(job).find((t) => t.type === 'caption');
+      if (!capTrack?.muted) {
+        generateJobProCaptions(job, { styleId: job.captionStyle || 'hormozi_pop' });
+      }
+    } else {
+      ensureStudioTrackList(job);
+    }
+    if (job.awaitUserApproval && !job.approvedToRender) {
+      await updateMediaJob(job, {
+        status: 'awaiting-render',
+        stage: 'timeline',
+        progress: 82,
+        renderMode: 'studio',
+        step: '✅ Timeline, Template, B-Roll & Pro Captions ready — Studio me edit/preview karke "done" bolein final render ke liye.',
+      });
+      return;
+    }
     const bin = await ffmpegExecutable('ffmpeg');
     if (!bin) {
       await updateMediaJob(job, {
@@ -9248,6 +9426,118 @@ const AGENT_TOOLS = [
       parameters: { type: 'object', properties: { path: { type: 'string' } } },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'list_editing_templates',
+      description: 'List or search the 120 Pro Video Editing Style Templates (across YouTube Storytelling, Reels & Shorts, Bhakti, Cinema, Music Video, Documentary, Comedy, Tech, Podcast, Sports, Gaming, Wedding) plus 12 Pro Caption Styles and B-Roll modes BEFORE creating or editing a video.',
+      parameters: {
+        type: 'object',
+        properties: {
+          category: { type: 'string' },
+          query: { type: 'string' },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_video_timeline',
+      description: 'Inspect the live Video Studio timeline project (status, scenes, template, B-Roll clips, Pro Captions cues, FX, transitions, audio tracks). Pass jobId or leave empty for latest active chat/studio project.',
+      parameters: {
+        type: 'object',
+        properties: { jobId: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apply_editing_template',
+      description: 'Apply one of the 120 Pro Video Editing Style Templates onto an active Video Studio timeline project, configuring FX, transitions, motion, audio FX, Pro Caption style, and B-Roll mode live on timeline.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string' },
+          templateId: { type: 'string' },
+        },
+        required: ['templateId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_broll_clip',
+      description: 'Insert a Pro B-Roll overlay or cutaway clip onto the B-Roll timeline track at a timestamp. Can use an uploaded file path OR generate an AI B-Roll visual from prompt.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string' },
+          path: { type: 'string' },
+          prompt: { type: 'string' },
+          label: { type: 'string' },
+          start: { type: 'number' },
+          duration: { type: 'number' },
+          layout: { type: 'string', description: 'cutaway | pip_tr | pip_br | pip_bl | split_top | overlay_blend' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_pro_captions',
+      description: 'Generate or restyle timed Pro Captions on the Captions timeline track from story narration, lyrics, scenes, or custom lines. Styles: hormozi_pop, mrbeast_bold, karaoke_gold, netflix_minimal, neon_cyber, hindi_royal_gold, news_ticker, cinema_boxed, typewriter_mono, pill_badge, comic_shake, soft_whisper.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string' },
+          captionStyle: { type: 'string' },
+          text: { type: 'string', description: 'Optional custom caption lines (newline separated)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'edit_timeline_clip',
+      description: 'Edit, trim, move, mute/unmute, add clip FX/transition, or remove a clip or scene directly on the Video Studio timeline.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string' },
+          trackType: { type: 'string', description: 'video | image | broll | caption | audio | fx | transition' },
+          clipId: { type: 'string' },
+          sceneIndex: { type: 'number' },
+          action: { type: 'string', description: 'update | remove' },
+          start: { type: 'number' },
+          duration: { type: 'number' },
+          muted: { type: 'boolean' },
+          fx: { type: 'array', items: { type: 'string' } },
+          transition: { type: 'string' },
+          label: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'render_video_job',
+      description: 'Start final FFmpeg MP4 rendering of the edited timeline project. ONLY call this AFTER the user explicitly says "done", "render", or confirms they want final MP4 export.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string' },
+          force: { type: 'boolean' },
+        },
+      },
+    },
+  },
 ];
 
 const TOOL_LABELS = {
@@ -9259,8 +9549,15 @@ const TOOL_LABELS = {
   generate_image: 'Creating an image…',
   generate_video: 'Creating a short video…',
   create_media_job: 'Starting resumable video project…',
-  create_video_studio_project: 'Video Studio agent — story, FX, timeline aur render…',
-  analyze_media: 'Media probe kar ke timeline plan kar rahe hain…',
+  create_video_studio_project: 'Preparing Antigravity Studio Timeline…',
+  analyze_media: 'Probing uploaded media with FFprobe…',
+  list_editing_templates: 'Browsing 120 Pro Editing Templates…',
+  get_video_timeline: 'Inspecting live timeline tracks…',
+  apply_editing_template: 'Applying Pro Editing Style Template…',
+  add_broll_clip: 'Placing Pro B-Roll clip on timeline…',
+  generate_pro_captions: 'Generating Pro Captions track…',
+  edit_timeline_clip: 'Editing clip on timeline…',
+  render_video_job: 'Rendering final MP4 via FFmpeg…',
   run_command: 'Running CMD command…',
   start_app: 'Starting the built app…',
   test_app: 'Testing the built app…',
@@ -13547,17 +13844,20 @@ async function runTool(name, args, root = WORKSPACE) {
       const rawArgDur = Number(args.durationSeconds) || 0;
       const duration = Math.min(1200, Math.max(15, promptDur > 0 ? promptDur : (rawArgDur || 60)));
       const isComedy = /comedy|meme|funny|humor|humour|hasya|mazedar/i.test(`${category} ${promptText}`);
+      const matchedTpl = args.templateId ? findEditingTemplate(args.templateId) : findEditingTemplate(category || promptText);
       const preset = VIDEO_STUDIO_PRESETS.find((item) => isComedy ? item.id === 'comedy' : category.includes(item.id))
         || VIDEO_STUDIO_PRESETS.find((item) => category === 'cartoon' && item.id === 'cartoon')
         || VIDEO_STUDIO_PRESETS[0];
       const type = /cartoon|anime|comic/.test(category) ? 'cartoon'
         : isComedy ? 'meme'
-          : /music|song|gaana/.test(category) ? 'song' : 'story';
+          : (/music|song|gaana/.test(category) || Boolean(args.audioPath && !/story|kahani|katha|bhakti/i.test(promptText))) ? 'song' : 'story';
       const style = /cartoon|anime|comic/.test(category) ? 'cartoon'
         : isComedy ? 'meme' : 'cinematic';
       const mood = isComedy ? 'comedy' : 'auto';
+      const renderNow = Boolean(args.renderNow && args.__renderApproved);
       const job = await createMediaJob({
         prompt: promptText,
+        storyText: args.storyText ? String(args.storyText).slice(0, 20_000) : '',
         chatId: args.chatId,
         type,
         category: category || (isComedy ? 'comedy' : 'story'),
@@ -13569,14 +13869,21 @@ async function runTool(name, args, root = WORKSPACE) {
         sourceAssets: args.sourceAssets || [],
         audioPath: args.audioPath || null,
         bgmPath: args.bgmPath || null,
-        fx: Array.isArray(args.fx) && args.fx.length ? args.fx : preset.fx,
-        transitions: Array.isArray(args.transitions) && args.transitions.length ? args.transitions : preset.transitions,
+        templateId: matchedTpl?.id || args.templateId || null,
+        captionStyle: args.captionStyle || matchedTpl?.captionStyle || 'hormozi_pop',
+        brollMode: args.brollMode || matchedTpl?.brollMode || 'cutaway',
+        fx: Array.isArray(args.fx) && args.fx.length ? args.fx : (matchedTpl?.fx || preset.fx),
+        transitions: Array.isArray(args.transitions) && args.transitions.length ? args.transitions : (matchedTpl?.transitions || preset.transitions),
+        motionFx: Array.isArray(args.motionFx) && args.motionFx.length ? args.motionFx : (matchedTpl?.motionFx || ['kenburns']),
         visualizers: Array.isArray(args.visualizers) && args.visualizers.length ? args.visualizers : preset.visualizers,
-        audioFx: args.audioFx || [],
+        audioFx: Array.isArray(args.audioFx) && args.audioFx.length ? args.audioFx : (matchedTpl?.audioFx || []),
         bpm: Number(args.bpm) || 0,
         narration: args.narration !== false,
         voice: parseRequestedVoice(promptText, args.voice),
         useAiVideo: false,
+        editFirst: !renderNow,
+        awaitUserApproval: !renderNow,
+        renderNow,
         imageModel: args.imageModel || args.__agentCreds?.providerKeys?.imageModel || DEFAULT_IMAGE_MODEL,
         imageProvider: args.imageProvider || args.__agentCreds?.providerKeys?.imageProvider || DEFAULT_IMAGE_PROVIDER,
         videoModel: args.videoModel || args.__agentCreds?.providerKeys?.videoModel || DEFAULT_VIDEO_MODEL,
@@ -13589,7 +13896,176 @@ async function runTool(name, args, root = WORKSPACE) {
         });
         if (args.__agentCreds.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
       }
-      return `VIDEO STUDIO STARTED — job ${job.id}. ${job.durationSeconds}s · ${job.sceneCount} scenes · ${(job.fx || []).length} FX · ${(job.transitions || []).length} transitions · ${(job.visualizers || []).length} visualizers. Autosave ON — band karke dobara kholein to yahin se resume hoga. Sidebar me Done/Remaining live dikhega.`;
+      return `TIMELINE PROJECT READY — job ${job.id}. Template: ${job.templateName || 'Custom'} · ${job.durationSeconds}s · ${job.sceneCount} scenes · Caption: ${job.captionStyle}. Timeline assets/B-Roll/Captions prepare ho rahe hain; jab complete ho jayein to user "done" bolkar final MP4 render karwayega.`;
+    }
+
+    if (name === 'list_editing_templates') {
+      const items = listEditingTemplates({
+        category: args.category || '',
+        query: args.query || '',
+        limit: Math.min(30, Number(args.limit) || 20),
+      });
+      const cats = [...new Set(VIDEO_EDITING_TEMPLATES.map((t) => t.category))];
+      const capStyles = PRO_CAPTION_STYLES.map((c) => `${c.id} (${c.label})`).join(', ');
+      return [
+        `TOTAL TEMPLATES: ${VIDEO_EDITING_TEMPLATES.length} Pro Templates across ${cats.length} categories (${cats.join(', ')})`,
+        `PRO CAPTION STYLES (${PRO_CAPTION_STYLES.length}): ${capStyles}`,
+        `B-ROLL MODES: ${STUDIO_BROLL_MODES.map((m) => m.id).join(', ')}`,
+        'MATCHED TEMPLATES:',
+        ...items.map((t) => `- ${t.id} | ${t.name} [${t.category}] — ${t.desc} | FX: ${t.fx.join(',')} | Caption: ${t.captionStyle}`),
+      ].join('\n');
+    }
+
+    const resolveTargetJob = (rawId) => {
+      const idStr = String(rawId || '').trim();
+      if (idStr) return mediaJobs.find((item) => item.id === idStr) || null;
+      if (args.chatId) {
+        const byChat = mediaJobs.find((item) => item.chatId === args.chatId);
+        if (byChat) return byChat;
+      }
+      return mediaJobs.find((item) => item.studio) || mediaJobs[0] || null;
+    };
+
+    if (name === 'get_video_timeline') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'No active Video Studio timeline job found yet.';
+      const tracks = ensureStudioTrackList(job);
+      return [
+        `TIMELINE — job ${job.id} (${job.status})`,
+        `Prompt: ${job.prompt}`,
+        `Duration: ${job.durationSeconds}s · Ratio: ${job.ratio} · Template: ${job.templateName || job.templateId || 'none'}`,
+        `Caption Style: ${job.captionStyle || 'hormozi_pop'} (${(job.captions || []).length} cues)`,
+        `Scenes (${(job.scenes || []).length}): ${(job.scenes || []).map((s, i) => `#${i + 1}[${s.status}] ${String(s.caption || '').slice(0, 45)}`).join(' | ')}`,
+        `Tracks: ${tracks.map((t) => `${t.label}(${t.muted ? 'muted' : `${(t.clips || []).length} clips`})`).join(', ')}`,
+        `Output: ${job.output || 'not rendered yet (awaiting done)'}`,
+      ].join('\n');
+    }
+
+    if (name === 'apply_editing_template') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'Error: koi active timeline job nahi mila. Pehle create_video_studio_project call karein.';
+      const tpl = applyEditingTemplateToJob(job, args.templateId || '');
+      if (!tpl) return `Error: template '${args.templateId}' nahi mila. list_editing_templates call karein.`;
+      if (!job.captions?.length && (job.storyboardLines?.length || job.scenes?.length || job.lyrics)) {
+        generateJobProCaptions(job, { styleId: tpl.captionStyle });
+      }
+      await updateMediaJob(job, {
+        templateId: tpl.id,
+        templateName: tpl.name,
+        templateCategory: tpl.category,
+        fx: job.fx,
+        transitions: job.transitions,
+        motionFx: job.motionFx,
+        audioFx: job.audioFx,
+        captionStyle: job.captionStyle,
+        brollMode: job.brollMode,
+        captions: job.captions,
+        trackList: job.trackList,
+        step: `Template applied: ${tpl.name} (${tpl.category})`,
+      });
+      return `TEMPLATE APPLIED — job ${job.id} -> ${tpl.name} [${tpl.category}]. FX: ${tpl.fx.join(', ')} · Caption: ${tpl.captionStyle} · B-Roll: ${tpl.brollMode}.`;
+    }
+
+    if (name === 'add_broll_clip') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'Error: koi active timeline job nahi mila. Pehle create_video_studio_project call karein.';
+      if (args.__agentCreds?.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
+      const clip = await addBrollClipToJob(job, {
+        path: args.path || null,
+        prompt: args.prompt || '',
+        label: args.label || '',
+        start: args.start,
+        duration: args.duration,
+        layout: args.layout || job.brollMode || 'cutaway',
+      });
+      await updateMediaJob(job, {
+        brollMode: clip.layout,
+        durationSeconds: job.durationSeconds,
+        trackList: job.trackList,
+        step: `B-Roll added @ ${Number(clip.start).toFixed(1)}s (${clip.layout})`,
+      });
+      return `B-ROLL ADDED — job ${job.id} clip ${clip.id} @ ${clip.start}s for ${clip.duration}s (${clip.layout}) — ${clip.label}`;
+    }
+
+    if (name === 'generate_pro_captions') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'Error: koi active timeline job nahi mila.';
+      const customLines = typeof args.text === 'string' && args.text.trim()
+        ? args.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+        : null;
+      const cues = generateJobProCaptions(job, {
+        styleId: args.captionStyle || job.captionStyle || 'hormozi_pop',
+        lines: customLines,
+      });
+      await updateMediaJob(job, {
+        captionStyle: job.captionStyle,
+        captions: cues,
+        trackList: job.trackList,
+        step: `Pro Captions ready (${cues.length} cues · ${job.captionStyle})`,
+      });
+      return `PRO CAPTIONS GENERATED — job ${job.id} · ${cues.length} cues in style '${job.captionStyle}'.`;
+    }
+
+    if (name === 'edit_timeline_clip') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'Error: koi active timeline job nahi mila.';
+      const tracks = ensureStudioTrackList(job);
+      const track = args.trackType ? tracks.find((t) => t.type === args.trackType) : null;
+      if (args.action === 'remove' && track && args.clipId) {
+        const before = track.clips.length;
+        track.clips = track.clips.filter((c) => c.id !== args.clipId);
+        if (track.clips.length === before) return `Clip ${args.clipId} not found on ${track.type} track.`;
+      } else if (track && args.clipId) {
+        const clip = track.clips.find((c) => c.id === args.clipId);
+        if (!clip) return `Clip ${args.clipId} not found.`;
+        if (args.start !== undefined) clip.start = Math.max(0, Number(args.start) || 0);
+        if (args.duration !== undefined) clip.duration = Math.max(0.2, Number(args.duration) || clip.duration);
+        if (args.muted !== undefined) clip.muted = Boolean(args.muted);
+        if (args.label !== undefined) clip.label = String(args.label).slice(0, 140);
+        if (Array.isArray(args.fx)) clip.fx = args.fx.slice(0, 15);
+        if (args.transition !== undefined) clip.transition = args.transition ? String(args.transition).slice(0, 60) : null;
+        extendJobDurationForClip(job, clip);
+      } else if (Number.isInteger(Number(args.sceneIndex)) && Array.isArray(job.scenes) && job.scenes[Number(args.sceneIndex)]) {
+        const si = Number(args.sceneIndex);
+        if (Array.isArray(args.fx)) job.scenes[si].fx = args.fx.slice(0, 15);
+        if (args.transition !== undefined) job.scenes[si].transition = args.transition ? String(args.transition).slice(0, 60) : null;
+        if (args.label) job.scenes[si].caption = String(args.label).slice(0, 200);
+      }
+      await updateMediaJob(job, {
+        scenes: job.scenes,
+        trackList: job.trackList,
+        durationSeconds: job.durationSeconds,
+        step: `Timeline clip updated`,
+      });
+      return `TIMELINE UPDATED — job ${job.id} saved.`;
+    }
+
+    if (name === 'render_video_job') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'Error: koi timeline job nahi mila jise render kiya jaye.';
+      if (!args.__renderApproved) {
+        return `RENDER PAUSED — job ${job.id} (${job.status}) abhi timeline preview/edit stage par hai. User se pehle Timeline, Template, B-Roll aur Pro Captions dekhne ko kahein; jab user "done" ya "render karo" bole tabhi final MP4 render hoga.`;
+      }
+      if (args.__agentCreds) {
+        mediaTtsCredentials.set(job.id, {
+          key: args.__agentCreds.key || '',
+          baseUrl: args.__agentCreds.baseUrl || UPSTREAM_BASE,
+        });
+        if (args.__agentCreds.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
+      }
+      cancelledJobs.delete(job.id);
+      if (job.scenes?.length && job.scenes.every((s) => s.image || s.video)) {
+        await renderExistingStudioJob(job, { force: Boolean(args.force) });
+      } else {
+        await updateMediaJob(job, {
+          status: 'assets',
+          awaitUserApproval: false,
+          approvedToRender: true,
+          step: 'User confirmed DONE — final render start ho raha hai…',
+        });
+        runMediaJob(job).catch(() => {});
+      }
+      return `FINAL RENDER STARTED — job ${job.id} (${job.durationSeconds}s). FFmpeg B-Roll, Pro Captions aur Template FX ke saath final MP4 bana raha hai.`;
     }
 
     if (name === 'create_folder') {
@@ -13989,7 +14465,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'CODE RULE: For any request to create/fix an app, website, code file, script or project, ALWAYS call write_file (and create_folder when needed). Write real complete files into the allowed folder. If the folder is empty, scaffold the whole project. Never only describe or paste code in chat without saving it.',
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
     'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
-    'VIDEO STUDIO RULE: For any request that says "video studio", "pro editor", "CapCut-like", "edit this uploaded video/image/MP3", or asks for stacked FX/transitions/visualizers, call create_video_studio_project instead of plain create_media_job. One command must handle the whole job: first analyze_media for every uploaded path, then create_video_studio_project with exact durationSeconds, category, sourceAssets, audioPath/bgmPath, fx, transitions, 10-type beat visualizers and narration. Never ask the user to choose each effect. The job autosaves every scene; if it already has completed scenes, resuming must continue from the next unfinished scene, never restart from scene 1.',
+    'ANTIGRAVITY PRO VIDEO EDITOR RULE: Work inside chat just like Antigravity/Claude Code using real tools step-by-step on BOTH Story Videos and MP3 Song Videos! Always: (1) if uploaded files exist, call analyze_media first; (2) call list_editing_templates if the user wants to browse the 120 Pro templates or match the best template for the topic/mood; (3) call create_video_studio_project (with templateId, captionStyle, brollMode, audioPath if MP3 given, storyText if story written, and renderNow=false so it prepares scenes/voice/song visuals on Timeline first!); (4) call add_broll_clip and generate_pro_captions (or apply_editing_template / edit_timeline_clip) to add Pro B-Roll cutaways/PIPs and styled timed Pro Captions onto the live Timeline; (5) Summarize what is ready on each Timeline track (Template out of 120, Scenes, B-Roll, Pro Captions, Audio) and STOP before final MP4 render — invite user to inspect Studio Timeline or edit via chat, and ONLY call render_video_job AFTER user explicitly confirms "done" or "render karo"!',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
       : 'Permission mode: ask before running shell commands, starting apps or pushing to git.',
@@ -14104,6 +14580,9 @@ async function handleAgent(req, res, key) {
           nativeTools = false;
           continue;
         }
+        if (response.status === 404 || response.status === 410 || /does not exist|model.*not found|deprecate|decommission|retired/i.test(detail)) {
+          brokenChatModels.add(`${String(req.headers['x-provider'] || 'nvidia').toLowerCase()}:${model}`);
+        }
         const message = providerErrorMessage(detail, response.status)
           || `Provider responded with ${response.status}`;
         const lastUser = [...messages].reverse().find((item) => item.role === 'user')?.content || '';
@@ -14144,27 +14623,36 @@ async function handleAgent(req, res, key) {
 
         const lastUserMessage = [...messages].reverse().find((item) => item.role === 'user');
         const lastUserText = plainText(lastUserMessage?.content || '');
-        const explicitVideoIntent = (
-          /\b(video|reel|reels|shorts|clip|animation|movie|studio|timeline|render)\b/i.test(lastUserText)
-          && /\b(ban|bana|bnao|banao|bna|bno|create|make|generate|render|edit|editing)\b/i.test(lastUserText)
-          && !/\b(mat\s+banao|nahi\s+banana|don't|likh|likho|lyrics|kaise|kya\s+hai)\b/i.test(lastUserText)
+        const isDoneRenderConfirm = (
+          /\b(done|render\s+karo|render\s+now|final\s+banao|final\s+video|export\s+mp4|ready\s+hai\s+banao|haan\s+done|ok\s+done|kar\s+do\s+render)\b/i.test(lastUserText)
+          && !/\b(mat|nahi|don't|stop|cancel)\b/i.test(lastUserText)
+        );
+        const explicitVideoIntent = isDoneRenderConfirm || (
+          /\b(video|reel|reels|shorts|clip|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video)\b/i.test(lastUserText)
+          && /\b(ban|bana|bnao|banao|bna|bno|create|make|generate|render|edit|editing|lagao|laga|add|apply|dikha|bata)\b/i.test(lastUserText)
+          && !/\b(mat\s+banao|nahi\s+banana|don't|kaise\s+banate|kya\s+hai)\b/i.test(lastUserText)
         );
         const results = [];
         for (const call of calls) {
           sse(res, { type: 'tool', name: call.name, label: TOOL_LABELS[call.name] || `Using ${call.name}…`, args: call.args });
-          const needsChatId = ['create_media_job', 'create_video_studio_project'].includes(call.name);
-          const toolArgs = needsChatId
+          const needsChatContext = [
+            'create_media_job', 'create_video_studio_project', 'get_video_timeline',
+            'apply_editing_template', 'add_broll_clip', 'generate_pro_captions',
+            'edit_timeline_clip', 'render_video_job',
+          ].includes(call.name);
+          const toolArgs = needsChatContext
             ? {
                 ...call.args,
                 ...(!call.args.chatId && payload.chatId ? { chatId: payload.chatId } : {}),
+                __renderApproved: isDoneRenderConfirm,
                 __agentCreds: { key, baseUrl: base, providerKeys: providerKeysFrom(req) },
               }
             : call.args;
-          const isVideoTool = ['generate_video', 'create_media_job', 'create_video_studio_project'].includes(call.name);
+          const isVideoTool = ['generate_video', 'create_media_job', 'create_video_studio_project', 'render_video_job'].includes(call.name);
           const allowsVideoTool = !isVideoTool || explicitVideoIntent || Boolean(call.args?.audioPath);
           const result = allowsVideoTool
             ? await runTool(call.name, toolArgs, root)
-            : 'Blocked: user asked a normal chat/writing/coding prompt rather than explicitly commanding video rendering. Answer in direct Markdown text instead.';
+            : 'Blocked: user asked a normal chat/writing/coding prompt rather than explicitly commanding video editing/rendering. Answer in direct Markdown text instead.';
           results.push(`${call.name}: ${result}`);
           for (const fileMatch of result.matchAll(/FILE:(.+)$/gm)) {
             const fullPath = fileMatch[1].trim();
@@ -14186,10 +14674,13 @@ async function handleAgent(req, res, key) {
             const match = /(\/api\/imagine\?[^\s]+)/.exec(result);
             if (match) sse(res, { type: 'image', url: match[1] });
           }
-          if (call.name === 'create_media_job' || call.name === 'create_video_studio_project') {
+          if ([
+            'create_media_job', 'create_video_studio_project', 'apply_editing_template',
+            'add_broll_clip', 'generate_pro_captions', 'edit_timeline_clip', 'render_video_job',
+          ].includes(call.name)) {
             const match = /\b(mj_[a-z0-9_]+)\b/i.exec(result);
             const job = match ? mediaJobs.find((item) => item.id === match[1]) : null;
-            if (job) sse(res, { type: 'media_job', job });
+            if (job) sse(res, { type: 'media_job', job: serializeMediaJob(job) });
           }
           if (message.tool_calls) {
             conversation.push({ role: 'tool', tool_call_id: call.id, content: result });
@@ -14787,6 +15278,7 @@ const VIDEO_STUDIO_EXPORT_QUALITY = {
 };
 
 function videoStudioCatalog() {
+  const templateCategories = [...new Set(VIDEO_EDITING_TEMPLATES.map((t) => t.category))];
   return {
     fx: VIDEO_STUDIO_FX,
     fxCatalog: STUDIO_FX_CATALOG,
@@ -14797,6 +15289,10 @@ function videoStudioCatalog() {
     visualizers: VIDEO_STUDIO_VISUALIZERS,
     visualizerStyles: STUDIO_VISUALIZER_STYLES,
     presets: VIDEO_STUDIO_PRESETS,
+    templates: VIDEO_EDITING_TEMPLATES,
+    templateCategories,
+    captionStyles: PRO_CAPTION_STYLES,
+    brollModes: STUDIO_BROLL_MODES,
     categories: ['story', 'cartoon', 'comedy', 'science fiction', 'music', 'ad / promo', 'documentary'],
     songGenres: SONG_GENRE_CATEGORIES.map(({ id, label, mood, regionFeel }) => ({ id, label, mood, regionFeel })),
     regionFeels: REGION_FEEL_LIBRARY.map(({ id, label }) => ({ id, label })),
@@ -16336,14 +16832,22 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
       const duration = Math.max(0.2, Math.min(Number(clip.duration) || 5, target - start));
       const absolute = path.resolve(WORKSPACE, String(clip.path).replace(/\\/g, '/'));
       if (!pathInAllowedFolders(absolute)) continue;
-      if (track.type === 'video' || track.type === 'image') {
+      if (track.type === 'video' || track.type === 'image' || track.type === 'broll') {
         const index = audioIndex++;
-        if (track.type === 'image') {
+        const isImg = track.type === 'image' || clip.kind === 'image' || /\.(png|jpe?g|webp|gif|bmp)$/i.test(clip.path);
+        if (isImg) {
           args.push('-loop', '1', '-framerate', String(fps), '-t', duration.toFixed(3), '-i', absolute);
         } else {
           args.push('-stream_loop', '-1', '-t', duration.toFixed(3), '-i', absolute);
         }
-        extraVisualInputs.push({ index, kind: track.type, start, duration });
+        extraVisualInputs.push({
+          index,
+          kind: isImg ? 'image' : 'video',
+          trackType: track.type,
+          layout: String(clip.layout || clip.brollMode || job.brollMode || 'cutaway'),
+          start,
+          duration,
+        });
       } else if (track.type === 'audio') {
         const index = audioIndex++;
         args.push('-i', absolute);
@@ -16492,31 +16996,45 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     filters.push(...visual.filters);
     current = visual.current;
   }
-  // Extra video/image track clips — center overlay (CapCut jaisa layer).
+  // Extra video/image/B-Roll track clips — cutaway, PIP, split-screen & blend overlays.
   extraVisualInputs.forEach((clip, position) => {
     const start = clip.start;
     const duration = clip.duration;
     const fade = Math.min(0.25, duration / 3);
     const overlayLabel = `xov${position}`;
     const mergedLabel = `xovb${position}`;
-    const scale = `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2`;
-    if (clip.kind === 'image') {
-      filters.push(
-        `[${clip.index}:v]${scale},setsar=1,format=yuva420p,`
-        + `fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1,`
-        + `fade=t=out:st=${Math.max(0, duration - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1,`
-        + `tpad=start_duration=${start.toFixed(3)}:start_mode=add:color=black@0.0,setpts=PTS-STARTPTS[${overlayLabel}]`,
-      );
-    } else {
-      filters.push(
-        `[${clip.index}:v]${scale},setsar=1,fps=${fps},format=yuva420p,`
-        + `fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1,`
-        + `fade=t=out:st=${Math.max(0, duration - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1,`
-        + `tpad=start_duration=${start.toFixed(3)}:start_mode=add:color=black@0.0,setpts=PTS-STARTPTS[${overlayLabel}]`,
-      );
-    }
+    const layout = clip.layout || 'cutaway';
+    const isPip = layout.startsWith('pip_');
+    const pipW = Math.round(width * 0.34) & ~1;
+    const pipH = Math.round(height * 0.34) & ~1;
+    const scale = isPip
+      ? `scale=${pipW}:${pipH}:force_original_aspect_ratio=decrease:force_divisible_by=2`
+      : layout === 'split_top'
+        ? `scale=${width}:${Math.round(height / 2) & ~1}:force_original_aspect_ratio=increase:force_divisible_by=2,crop=${width}:${Math.round(height / 2) & ~1}`
+        : layout === 'cutaway'
+          ? `scale=${width}:${height}:force_original_aspect_ratio=increase:force_divisible_by=2,crop=${width}:${height}`
+          : `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2`;
+    const alphaExpr = layout === 'overlay_blend' ? ',colorchannelmixer=aa=0.65' : '';
+    const baseChain = clip.kind === 'image'
+      ? `[${clip.index}:v]${scale},setsar=1,format=yuva420p${alphaExpr},`
+      : `[${clip.index}:v]${scale},setsar=1,fps=${fps},format=yuva420p${alphaExpr},`;
     filters.push(
-      `[${current}][${overlayLabel}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=pass:repeatlast=0[${mergedLabel}]`,
+      baseChain
+      + `fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1,`
+      + `fade=t=out:st=${Math.max(0, duration - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1,`
+      + `tpad=start_duration=${start.toFixed(3)}:start_mode=add:color=black@0.0,setpts=PTS-STARTPTS[${overlayLabel}]`,
+    );
+    const posExpr = layout === 'pip_tr'
+      ? 'x=W-w-28:y=28'
+      : layout === 'pip_br'
+        ? 'x=W-w-28:y=H-h-96'
+        : layout === 'pip_bl'
+          ? 'x=28:y=H-h-96'
+          : layout === 'split_top'
+            ? 'x=0:y=0'
+            : 'x=(W-w)/2:y=(H-h)/2';
+    filters.push(
+      `[${current}][${overlayLabel}]overlay=${posExpr}:eof_action=pass:repeatlast=0[${mergedLabel}]`,
     );
     current = mergedLabel;
   });
@@ -16578,11 +17096,23 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   }
 
   // 3D Colorful Text & Title Overlays
+  const fontPathNeeded = (
+    (job.studio && !simple && !plain && Array.isArray(job.textOverlays) && job.textOverlays.length)
+    || (!plain && Array.isArray(job.captions) && job.captions.length)
+  );
+  const resolvedFont = fontPathNeeded ? await resolveWindowsFontPath() : '';
   if (job.studio && !simple && !plain && Array.isArray(job.textOverlays) && job.textOverlays.length) {
-    const fontPath = await resolveWindowsFontPath();
-    const txtRes = build3DTextOverlayFilters(job.textOverlays, current, width, height, fontPath);
+    const txtRes = build3DTextOverlayFilters(job.textOverlays, current, width, height, resolvedFont);
     filters.push(...txtRes.filters);
     current = txtRes.current;
+  }
+  // Pro Captions track overlay (burned when Captions track is not muted/hidden)
+  const capTrack = timelineTracks.find((t) => t?.type === 'caption');
+  const capEnabled = !plain && Array.isArray(job.captions) && job.captions.length && !capTrack?.muted && !capTrack?.hidden;
+  if (capEnabled) {
+    const capRes = buildProCaptionFilters(job.captions, job.captionStyle || 'hormozi_pop', current, width, height, resolvedFont);
+    filters.push(...capRes.filters);
+    current = capRes.current;
   }
 
   const padToTarget = Math.max(0, target - accumulated);
@@ -16977,25 +17507,76 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/models') {
       if (!key) return sendJson(res, 401, { error: 'No API key configured.' });
       try {
-        const response = await fetch(`${baseUrlFrom(req)}/models`, {
+        const provId = String(req.headers['x-provider'] || 'nvidia').trim().toLowerCase();
+        const baseTarget = baseUrlFrom(req);
+        const response = await fetch(`${baseTarget}/models`, {
           headers: { authorization: `Bearer ${key}` },
           signal: AbortSignal.timeout(12000),
         });
         const data = await response.json().catch(() => ({}));
-        const list = (data.data || [])
-          .map((model) => model.id)
-          .filter(Boolean)
-          .sort();
         if (!response.ok) {
           return sendJson(res, response.status, {
             error: providerErrorMessage(JSON.stringify(data), response.status) || 'Could not list models',
             models: [],
           });
         }
-        return sendJson(res, 200, { models: list });
+        const rows = (data.data || [])
+          .filter((m) => m?.id && !LEGACY_OR_UTILITY_CHAT_MODEL.test(String(m.id)) && !m?.deprecated && !brokenChatModels.has(`${provId}:${m.id}`))
+          .map((m) => ({ id: String(m.id), created: Number(m.created) || 0, provider: provId }));
+        rows.sort((a, b) => (b.created - a.created) || a.id.localeCompare(b.id));
+        const list = rows.map((r) => r.id);
+        return sendJson(res, 200, {
+          models: list,
+          provider: provId,
+          fetchedAt: Date.now(),
+          items: rows,
+        });
       } catch (err) {
         return sendJson(res, 502, { error: `Could not reach the provider: ${err.message}`, models: [] });
       }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/models/multi') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      const force = Boolean(payload.refresh);
+      const dayKey = new Date().toISOString().slice(0, 10);
+      const providersReq = Array.isArray(payload.providers) ? payload.providers : [];
+      const results = [];
+      await Promise.all(providersReq.slice(0, 10).map(async (p) => {
+        const provId = String(p?.id || 'custom').trim().toLowerCase();
+        const provName = String(p?.name || provId.toUpperCase()).slice(0, 40);
+        const pBase = String(p?.base || '').replace(/\/+$/, '');
+        const pKey = String(p?.key || '').trim() || (provId === 'nvidia' ? key : '');
+        if (!pBase || !pKey) return;
+        const cKey = `${provId}:${pBase}:${dayKey}`;
+        const cached = !force ? dailyModelCache.get(cKey) : null;
+        if (cached && cached.items?.length) {
+          results.push(...cached.items.filter((m) => !brokenChatModels.has(`${provId}:${m.id}`)));
+          return;
+        }
+        try {
+          const r = await fetch(`${pBase}/models`, {
+            headers: { authorization: `Bearer ${pKey}` },
+            signal: AbortSignal.timeout(9000),
+          });
+          if (!r.ok) return;
+          const d = await r.json().catch(() => ({}));
+          const rows = (d.data || [])
+            .filter((m) => m?.id && !LEGACY_OR_UTILITY_CHAT_MODEL.test(String(m.id)) && !m?.deprecated && !brokenChatModels.has(`${provId}:${m.id}`))
+            .map((m) => ({
+              id: String(m.id),
+              provider: provId,
+              providerName: provName,
+              created: Number(m.created) || 0,
+            }))
+            .sort((a, b) => (b.created - a.created) || a.id.localeCompare(b.id))
+            .slice(0, 28);
+          dailyModelCache.set(cKey, { fetchedAt: Date.now(), items: rows });
+          results.push(...rows);
+        } catch { /* unreachable provider skipped — never show dead endpoints */ }
+      }));
+      return sendJson(res, 200, { dayKey, fetchedAt: Date.now(), items: results });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -17554,7 +18135,7 @@ const server = http.createServer(async (req, res) => {
         if (action === 'add-track') {
           const type = STUDIO_TRACK_TYPES.includes(payload.type) ? payload.type : 'video';
           const count = tracks.filter((track) => track.type === type).length + 1;
-          const prefix = { video: 'V', image: 'I', audio: 'A', fx: 'FX', transition: 'T' }[type];
+          const prefix = { video: 'V', image: 'I', broll: 'BR', caption: 'CC', audio: 'A', fx: 'FX', transition: 'T' }[type] || 'V';
           tracks.push({
             id: `tr_${type}_${Date.now()}_${count}`,
             type,
@@ -18004,6 +18585,84 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/template') {
+      let payload;
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { error: 'Invalid JSON body.' }); }
+      const job = mediaJobs.find((item) => item.id === String(payload.jobId || ''));
+      if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
+      const tpl = applyEditingTemplateToJob(job, payload.templateId || payload.templateName || '');
+      if (!tpl) return sendJson(res, 404, { error: 'Template not found in 120 Pro templates.' });
+      if (!job.captions?.length && (job.storyboardLines?.length || job.scenes?.length || job.lyrics)) {
+        generateJobProCaptions(job, { styleId: tpl.captionStyle });
+      }
+      await updateMediaJob(job, {
+        templateId: tpl.id,
+        templateName: tpl.name,
+        templateCategory: tpl.category,
+        fx: job.fx,
+        transitions: job.transitions,
+        motionFx: job.motionFx,
+        audioFx: job.audioFx,
+        captionStyle: job.captionStyle,
+        brollMode: job.brollMode,
+        captions: job.captions,
+        trackList: job.trackList,
+        step: `Template applied: ${tpl.name} (${tpl.category})`,
+      });
+      return sendJson(res, 200, { ok: true, template: tpl, job: serializeMediaJob(job) });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/captions') {
+      let payload;
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { error: 'Invalid JSON body.' }); }
+      const job = mediaJobs.find((item) => item.id === String(payload.jobId || ''));
+      if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
+      const styleId = String(payload.captionStyle || job.captionStyle || 'hormozi_pop').slice(0, 60);
+      let captions;
+      if (Array.isArray(payload.captions) && payload.captions.length) {
+        captions = syncCaptionsToJobTrack(job, payload.captions, styleId);
+      } else {
+        const customLines = typeof payload.text === 'string' && payload.text.trim()
+          ? payload.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+          : null;
+        captions = generateJobProCaptions(job, { styleId, lines: customLines });
+      }
+      await updateMediaJob(job, {
+        captionStyle: job.captionStyle,
+        captions,
+        trackList: job.trackList,
+        step: `Pro Captions ready (${captions.length} cues · ${job.captionStyle})`,
+      });
+      return sendJson(res, 200, { ok: true, captions, captionStyle: job.captionStyle, job: serializeMediaJob(job) });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/video-studio/broll') {
+      let payload;
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { error: 'Invalid JSON body.' }); }
+      const job = mediaJobs.find((item) => item.id === String(payload.jobId || ''));
+      if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
+      try {
+        rememberProviderKeys(job.id, providerKeysFrom(req));
+        const clip = await addBrollClipToJob(job, {
+          path: payload.path || null,
+          prompt: payload.prompt || '',
+          label: payload.label || '',
+          start: payload.start,
+          duration: payload.duration,
+          layout: payload.layout || payload.brollMode || job.brollMode || 'cutaway',
+        });
+        await updateMediaJob(job, {
+          brollMode: clip.layout,
+          durationSeconds: job.durationSeconds,
+          trackList: job.trackList,
+          step: `B-Roll added @ ${Number(clip.start).toFixed(1)}s (${clip.layout}): ${clip.label}`,
+        });
+        return sendJson(res, 201, { ok: true, clip, job: serializeMediaJob(job) });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'B-Roll add nahi hua.' });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/video-studio/render') {
       let payload;
       try {
@@ -18199,6 +18858,8 @@ const server = http.createServer(async (req, res) => {
         await updateMediaJob(job, {
           status: 'assets',
           error: null,
+          awaitUserApproval: false,
+          approvedToRender: true,
           renderMode: job.assetsOnly ? 'studio' : null,
           step: provider && provider !== job.imageProvider
             ? `${provider} se saved scenes wahin se resume…`
@@ -18255,8 +18916,12 @@ const server = http.createServer(async (req, res) => {
         for (const key of ['scenes', 'visualBeats', 'imagePrompts', 'lineImagePrompts', 'sourceAssets']) {
           if (Array.isArray(payload[key])) patch[key] = payload[key].slice(0, 500);
         }
-        for (const key of ['audioPath', 'audioName', 'narrationPath', 'ambientPath', 'bgmPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel', 'imageModel', 'imageProvider']) {
+        for (const key of ['audioPath', 'audioName', 'narrationPath', 'ambientPath', 'bgmPath', 'output', 'outputUrl', 'step', 'mood', 'songGenre', 'regionFeel', 'imageModel', 'imageProvider', 'templateId', 'templateName', 'captionStyle', 'brollMode']) {
           if (key in payload) patch[key] = payload[key] == null ? null : String(payload[key]).slice(0, 2000);
+        }
+        if (Array.isArray(payload.captions)) {
+          patch.captions = syncCaptionsToJobTrack(job, payload.captions, payload.captionStyle || job.captionStyle);
+          patch.trackList = job.trackList;
         }
         if ('audioDurationSeconds' in payload) {
           patch.audioDurationSeconds = payload.audioDurationSeconds == null ? 0 : Math.max(0, Number(payload.audioDurationSeconds) || 0);

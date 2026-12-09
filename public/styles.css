@@ -2859,3 +2859,29 @@ video:-webkit-full-screen {
 @media (max-width: 720px) {
   .media-vault-form { grid-template-columns: 1fr; }
 }
+
+/* 120 Pro Editing Style Templates, B-Roll & Captions Tracks + Done-Gate Buttons */
+.studio-template-grid { display: grid; grid-template-columns: 1fr; gap: 6px; max-height: 295px; overflow-y: auto; margin-top: 8px; padding-right: 2px; }
+.studio-template-card { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px 10px; border: 1px solid #262932; border-radius: 9px; background: #121419; color: #e6e8ec; text-align: left; cursor: pointer; transition: .15s ease; }
+.studio-template-card:hover { border-color: #f0c674; background: #181713; }
+.studio-template-card.on { border-color: #f0c674; background: #211a0f; box-shadow: 0 0 0 1px #f0c674 inset; }
+.studio-template-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.studio-template-top strong { font-size: 11px; color: #f6f7f9; }
+.studio-template-top span { font-size: 9px; padding: 2px 6px; border-radius: 99px; background: #1f232b; color: #f0c674; }
+.studio-template-card small { font-size: 9.5px; color: #9ea3ad; line-height: 1.3; }
+.studio-template-tags { font-size: 8.5px; color: #79cda2; opacity: .9; }
+
+.multi-track--broll { min-height: 46px; }
+.multi-track--caption { min-height: 40px; }
+.multi-track--broll .track-clip { height: 34px; border-color: #2f5c6e; background: #101b22; }
+.multi-track--caption .track-clip { height: 28px; border-color: #6b5222; background: #1d170c; }
+.track-clip[data-kind="broll"] { border-color: #36788f; background: #101d24; color: #9be7ff; }
+.track-clip[data-kind="caption"] { border-color: #8c6b29; background: #1f190c; color: #ffe599; }
+
+.studio-live-caption { position: absolute; left: 50%; bottom: 10%; transform: translateX(-50%); max-width: 86%; padding: 5px 14px; border-radius: 8px; text-align: center; font-weight: 800; line-height: 1.22; pointer-events: none; z-index: 6; letter-spacing: .01em; }
+.studio-live-broll-badge { position: absolute; top: 10px; right: 12px; z-index: 6; padding: 4px 8px; border-radius: 7px; border: 1px solid rgba(124,247,255,.45); background: rgba(12,17,22,.8); color: #7cf7ff; font-size: 10px; font-weight: 700; pointer-events: none; }
+
+.job-done-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+.job-done-btn { padding: 6px 12px; border: 1px solid #f0c674; border-radius: 8px; background: linear-gradient(135deg, #f0c674, #d99b38); color: #12100b; font-size: 12px; font-weight: 700; cursor: pointer; }
+.job-done-btn:hover { filter: brightness(1.06); }
+.composer-provider-badge { display: inline-block; margin-left: 5px; padding: 1px 5px; border-radius: 5px; background: #22262f; color: #f0c674; font-size: 9px; font-weight: 700; text-transform: uppercase; vertical-align: middle; }

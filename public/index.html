@@ -198,6 +198,12 @@
         <button class="studio-rail-item active" type="button" data-pane="script" title="Script" aria-label="Script">
           <svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5M10 13h6M10 17h4" /></svg>
         </button>
+        <button class="studio-rail-item" type="button" data-pane="templates" title="120 Pro Editing Templates" aria-label="120 Editing Templates">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><rect x="13" y="13" width="8" height="7" rx="1.5" /></svg>
+        </button>
+        <button class="studio-rail-item" type="button" data-pane="captions" title="Pro Captions & B-Roll" aria-label="Captions and B-Roll">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 13h4M13 13h4M7 16h10" /></svg>
+        </button>
         <button class="studio-rail-item" type="button" data-pane="voiceover" title="Voiceover" aria-label="Voiceover">
           <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
         </button>
@@ -308,6 +314,12 @@
             <button class="studio-tab" type="button" data-pane="script" title="Story & Genres" aria-label="Story and Genres">
               <svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h9" /></svg>
             </button>
+            <button class="studio-tab" type="button" data-pane="templates" title="120 Pro Video Editing Templates" aria-label="120 Editing Templates">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><rect x="13" y="13" width="8" height="7" rx="1.5" /></svg>
+            </button>
+            <button class="studio-tab" type="button" data-pane="captions" title="Pro Captions & B-Roll" aria-label="Captions and B-Roll">
+              <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 13h4M13 13h4M7 16h10" /></svg>
+            </button>
             <button class="studio-tab" type="button" data-pane="voiceover" title="Text to audio" aria-label="Text to audio">
               <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zM17 9l4 6M21 9l-4 6" /></svg>
             </button>
@@ -364,6 +376,7 @@
               <label>Song / video genre<select id="studioImportSongGenre"></select></label>
               <label>Visual feel / region<select id="studioImportRegionFeel"></select></label>
             </div>
+            <label class="mini-field studio-provider-field"><span>Editing Style Template (120 Pro Styles)</span><select id="studioImportTemplate"></select></label>
             <div class="field-row studio-style-quick">
               <label>Image provider<select id="studioImportImageProvider">
                 <option value="">Studio default</option>
@@ -519,6 +532,7 @@
               <label>Song / video genre<select id="studioSongGenre"></select></label>
               <label>Visual feel / culture<select id="studioRegionFeel"></select></label>
             </div>
+            <label class="mini-field studio-provider-field"><span>Editing Style Template (120 Pro Styles — choose before creating)</span><select id="studioScriptTemplate"></select></label>
             <div class="field-row">
               <label>Mood / look<select id="studioMood">
                 <option value="auto" selected>Auto · song name se</option>
@@ -599,6 +613,38 @@
               </select></label>
             </div>
             <label class="studio-check"><input type="checkbox" id="studioNarration" checked /> Narration</label>
+          </section>
+
+          <section class="panel-section studio-pane" data-pane="templates">
+            <div class="section-head"><span class="eyebrow">120 Pro Editing Templates</span><span class="studio-pill" id="studioTemplateActiveBadge">Default</span></div>
+            <p class="help">Video banane se pehle ya editing ke dauran 100+ styles me se koi bhi template chuno — FX, transitions, motion, B-Roll layout aur Pro Caption style auto-set ho jayenge.</p>
+            <input id="studioTemplateSearch" class="studio-search-input" type="search" placeholder="Search Hormozi, Bhakti, Cinema, Neon, Wedding, Tech, Podcast…" autocomplete="off" />
+            <div class="studio-cat-pills" id="studioTemplateCats" style="margin-top:6px;"></div>
+            <div class="studio-template-grid" id="studioTemplateGrid"></div>
+          </section>
+
+          <section class="panel-section studio-pane" data-pane="captions">
+            <div class="section-head"><span class="eyebrow">Pro Captions & B-Roll</span><span class="studio-pill" id="studioCaptionCount">0 cues</span></div>
+            <div class="studio-group">
+              <h4>1. Pro Timed Captions</h4>
+              <label class="mini-field"><span>Caption Style</span><select id="studioCaptionStyle"></select></label>
+              <textarea id="studioCaptionText" class="studio-textarea" rows="3" placeholder="Optional: custom caption lines (blank chhodein to story narration / song lyrics se auto-sync hogi)…" style="margin-top:6px;"></textarea>
+              <button class="tts-btn studio-block-btn" id="studioGenCaptionsBtn" type="button">✨ Auto-Generate Pro Captions on Timeline</button>
+            </div>
+            <div class="studio-group" style="margin-top:12px;">
+              <h4>2. Pro B-Roll Cutaway / PIP Layer</h4>
+              <div class="field-row">
+                <label>Start (sec)<input id="studioBrollStart" type="number" min="0" step="0.5" value="3" /></label>
+                <label>Duration (sec)<input id="studioBrollDuration" type="number" min="0.5" max="60" step="0.5" value="4" /></label>
+              </div>
+              <label class="mini-field"><span>B-Roll Layout</span><select id="studioBrollLayout"></select></label>
+              <textarea id="studioBrollPrompt" class="studio-textarea" rows="2" placeholder="AI B-Roll visual likho (e.g. aerial sunset over ancient Indian temple) ya neeche se clip upload karo…" style="margin-top:6px;"></textarea>
+              <div class="tts-controls">
+                <button class="tts-btn" id="studioAddBrollAiBtn" type="button">+ Add AI B-Roll</button>
+                <button class="tts-btn" id="studioUploadBrollBtn" type="button">+ Upload B-Roll</button>
+                <input id="studioBrollFileInput" type="file" hidden accept="image/*,video/*,.mp4,.mov,.webm,.png,.jpg,.jpeg,.webp" />
+              </div>
+            </div>
           </section>
 
           <section class="panel-section studio-pane" data-pane="text">
@@ -785,8 +831,10 @@
           </section>
 
           <div class="render-dock">
-            <button class="studio-primary" id="studioRender" type="button">Create video <span>→</span></button>
-            <p id="studioRenderNote">Story, voice, images, FX and render — handled automatically.</p>
+            <label class="studio-check" style="margin-bottom:6px;" title="Antigravity mode: Pehle Timeline, B-Roll aur Pro Captions bana kar dikhata hai — 'Done' bolne ya button dabane par final MP4 render hota hai"><input type="checkbox" id="studioEditFirst" checked /> Edit on Timeline first (render only on Done)</label>
+            <button class="studio-primary" id="studioRender" type="button">Prepare Timeline <span>→</span></button>
+            <button class="studio-regen-btn" id="studioDoneRenderBtn" type="button" hidden style="margin-top:6px;">✓ Done · Render Final MP4</button>
+            <p id="studioRenderNote">Antigravity flow: Template, scenes, B-Roll aur Pro Captions Timeline par tayar hote hain — Done par final render.</p>
             <div class="studio-progress-card" id="studioProgressCard">
               <div class="studio-progress-card-header">
                 <span class="studio-progress-card-title">Video Generation</span>
@@ -904,6 +952,8 @@
               <div class="track-add-popover" id="studioTrackAddPopover" hidden>
                 <button type="button" data-track-type="video"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2" /><path d="M16 10l5-3v10l-5-3z" /></svg>Video track</button>
                 <button type="button" data-track-type="image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M4 17l5-5 4 4 3-3 4 4" /></svg>Image track</button>
+                <button type="button" data-track-type="broll"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><rect x="11" y="7" width="8" height="6" rx="1" /></svg>B-Roll track</button>
+                <button type="button" data-track-type="caption"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 14h10M7 17h6" /></svg>Captions track</button>
                 <button type="button" data-track-type="audio"><svg viewBox="0 0 24 24"><path d="M9 18V5l10-2v13" /><path d="M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></svg>Audio track</button>
                 <button type="button" data-track-type="fx"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4L12 3z" /></svg>FX track</button>
                 <button type="button" data-track-type="transition"><svg viewBox="0 0 24 24"><path d="M3 8h12l-3-3M21 16H9l3 3" /></svg>Transition track</button>

@@ -38,6 +38,13 @@ const studioState = {
   motionFx: new Set(['auto_cinematic']),
   textOverlays: [],
   activeTextStyle: '3d_gold_royal',
+  templateId: '',
+  templateName: '',
+  templateCategory: 'All',
+  templateSearch: '',
+  captionStyle: 'hormozi_pop',
+  captions: [],
+  brollMode: 'cutaway',
   fxCategory: 'All',
   transitionCategory: 'All',
   motionCategory: 'All',
@@ -299,6 +306,25 @@ const els = {
   studioTextDuration: $('studioTextDuration'),
   studioTextStylesGrid: $('studioTextStylesGrid'),
   studioAddTextBtn: $('studioAddTextBtn'),
+  studioImportTemplate: $('studioImportTemplate'),
+  studioScriptTemplate: $('studioScriptTemplate'),
+  studioTemplateActiveBadge: $('studioTemplateActiveBadge'),
+  studioTemplateSearch: $('studioTemplateSearch'),
+  studioTemplateCats: $('studioTemplateCats'),
+  studioTemplateGrid: $('studioTemplateGrid'),
+  studioCaptionCount: $('studioCaptionCount'),
+  studioCaptionStyle: $('studioCaptionStyle'),
+  studioCaptionText: $('studioCaptionText'),
+  studioGenCaptionsBtn: $('studioGenCaptionsBtn'),
+  studioBrollStart: $('studioBrollStart'),
+  studioBrollDuration: $('studioBrollDuration'),
+  studioBrollLayout: $('studioBrollLayout'),
+  studioBrollPrompt: $('studioBrollPrompt'),
+  studioAddBrollAiBtn: $('studioAddBrollAiBtn'),
+  studioUploadBrollBtn: $('studioUploadBrollBtn'),
+  studioBrollFileInput: $('studioBrollFileInput'),
+  studioEditFirst: $('studioEditFirst'),
+  studioDoneRenderBtn: $('studioDoneRenderBtn'),
   studioTextList: $('studioTextList'),
   studioTextCount: $('studioTextCount'),
   studioFxOverlayLayer: $('studioFxOverlayLayer'),
@@ -1428,24 +1454,45 @@ function jobCard(message) {
         const updated = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(updated.error || 'Resume nahi hua');
         applyJobUpdate(updated);
-        toast('Video wahin se resume ho raha hai — purani images dobara nahi bani gi.');
+        toast(job.status === 'awaiting-render'
+          ? 'Done! Final MP4 render start ho gaya hai.'
+          : 'Video wahin se resume ho raha hai — purani images dobara nahi bani gi.');
       } catch (err) {
         toast(err.message || 'Resume nahi hua');
       }
     };
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'ghost-btn';
-    retry.textContent = job.status === 'awaiting-render' ? 'Resume video' : 'Resume from saved images';
-    retry.addEventListener('click', () => resume());
-    card.append(retry);
-
-    const stock = document.createElement('button');
-    stock.type = 'button';
-    stock.className = 'ghost-btn';
-    stock.textContent = 'Resume with free stock';
-    stock.addEventListener('click', () => resume('stock'));
-    card.append(stock);
+    const doneRow = document.createElement('div');
+    doneRow.className = 'job-done-actions';
+    if (job.status === 'awaiting-render') {
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'job-done-btn';
+      doneBtn.textContent = '✓ Done · Render MP4';
+      doneBtn.addEventListener('click', () => resume());
+      doneRow.append(doneBtn);
+    } else {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'ghost-btn';
+      retry.textContent = 'Resume from saved images';
+      retry.addEventListener('click', () => resume());
+      const stock = document.createElement('button');
+      stock.type = 'button';
+      stock.className = 'ghost-btn';
+      stock.textContent = 'Resume with free stock';
+      stock.addEventListener('click', () => resume('stock'));
+      doneRow.append(retry, stock);
+    }
+    const studioBtn = document.createElement('button');
+    studioBtn.type = 'button';
+    studioBtn.className = 'ghost-btn';
+    studioBtn.textContent = '🎬 Open in Timeline';
+    studioBtn.addEventListener('click', () => {
+      studioState.jobId = job.id;
+      openStudio();
+    });
+    doneRow.append(studioBtn);
+    card.append(doneRow);
   }
 
   return card;
@@ -1895,43 +1942,83 @@ function renderComposerChatMenu() {
     menu.append(btn);
   }
 
-  const allModels = availableModels.length ? availableModels : TOP_MODELS;
-  if (allModels.length) {
-    const modelsHead = document.createElement('div');
-    modelsHead.className = 'composer-model-head';
-    modelsHead.textContent = `Chat Models (${allModels.length})`;
-    menu.append(modelsHead);
-    for (const id of allModels) {
-      const active = settings.tier === 'custom' && settings.customModel === id;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `composer-model-item${active ? ' on' : ''}`;
-      const meta = document.createElement('span');
-      meta.className = 'composer-model-meta';
-      const title = document.createElement('span');
-      title.className = 'composer-model-title';
-      title.textContent = shortModel(id);
-      const sub = document.createElement('span');
-      sub.className = 'composer-model-sub';
-      sub.textContent = id;
-      const tick = document.createElement('span');
-      tick.className = 'composer-model-tick';
-      tick.textContent = active ? '✓' : '';
-      meta.append(title, sub);
-      btn.append(meta, tick);
-      btn.addEventListener('click', () => {
-        settings.customModel = id;
-        settings.tier = 'custom';
-        if (els.modelInput) els.modelInput.value = id;
-        syncActiveModel();
-        saveSettings();
-        renderTiers();
-        renderModelList();
-        syncComposer();
-        closeComposerMenus();
-        toast(`Chat model: ${shortModel(id)}`);
-      });
-      menu.append(btn);
+  const PROVIDER_DISPLAY = {
+    nvidia: 'NVIDIA NIM',
+    groq: 'Groq',
+    openrouter: 'OpenRouter',
+    minimax: 'MiniMax',
+    custom: 'Custom API',
+  };
+  const OLD_CHAT_RE = /embed|rerank|guard|safety|shield|detector|calibration|reward|parse|ocr|clip|whisper|tts|moderation|image-edit|flux|stable-diffusion|cosmos|llama-2|llama2|gemma-2-|gemma2|gpt-3\.5|davinci|curie|babbage|ada|mistral-7b|mixtral-8x7b|phi-2|phi-3-mini|tinyllama|deprecate|legacy/i;
+  const activeProv = settings.provider || 'nvidia';
+  const primaryModels = (availableModels.length ? availableModels : TOP_MODELS)
+    .filter((id) => !OLD_CHAT_RE.test(id))
+    .map((id) => ({ id, provider: activeProv, providerName: PROVIDER_DISPLAY[activeProv] || activeProv.toUpperCase() }));
+  const extraItems = (Array.isArray(window.__multiProviderChatModels) ? window.__multiProviderChatModels : [])
+    .filter((m) => m?.id && !OLD_CHAT_RE.test(m.id) && m.provider !== activeProv);
+  const allItems = [];
+  const seenKey = new Set();
+  for (const item of [...primaryModels, ...extraItems]) {
+    const k = `${item.provider}:${item.id}`;
+    if (seenKey.has(k)) continue;
+    seenKey.add(k);
+    allItems.push(item);
+  }
+
+  if (allItems.length) {
+    const byProvider = new Map();
+    for (const item of allItems) {
+      const pName = item.providerName || PROVIDER_DISPLAY[item.provider] || item.provider;
+      if (!byProvider.has(item.provider)) byProvider.set(item.provider, { name: pName, items: [] });
+      byProvider.get(item.provider).items.push(item);
+    }
+    for (const [provKey, group] of byProvider.entries()) {
+      const modelsHead = document.createElement('div');
+      modelsHead.className = 'composer-model-head';
+      modelsHead.textContent = `${group.name} · Latest Working (${group.items.length})`;
+      menu.append(modelsHead);
+      for (const item of group.items) {
+        const id = item.id;
+        const active = settings.tier === 'custom' && settings.customModel === id && (settings.provider || 'nvidia') === provKey;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `composer-model-item${active ? ' on' : ''}`;
+        const meta = document.createElement('span');
+        meta.className = 'composer-model-meta';
+        const title = document.createElement('span');
+        title.className = 'composer-model-title';
+        title.textContent = shortModel(id);
+        const badge = document.createElement('span');
+        badge.className = 'composer-provider-badge';
+        badge.textContent = group.name;
+        title.append(badge);
+        const sub = document.createElement('span');
+        sub.className = 'composer-model-sub';
+        sub.textContent = id;
+        const tick = document.createElement('span');
+        tick.className = 'composer-model-tick';
+        tick.textContent = active ? '✓' : '';
+        meta.append(title, sub);
+        btn.append(meta, tick);
+        btn.addEventListener('click', () => {
+          if (provKey && provKey !== settings.provider && PROVIDERS[provKey]) {
+            settings.provider = provKey;
+            settings.baseUrl = PROVIDERS[provKey].base || settings.baseUrl;
+            settings.apiKey = settings.apiKeys?.[provKey] || settings.apiKey;
+          }
+          settings.customModel = id;
+          settings.tier = 'custom';
+          if (els.modelInput) els.modelInput.value = id;
+          syncActiveModel();
+          saveSettings();
+          renderTiers();
+          renderModelList();
+          syncComposer();
+          closeComposerMenus();
+          toast(`Chat model (${group.name}): ${shortModel(id)}`);
+        });
+        menu.append(btn);
+      }
     }
   }
 }
@@ -2942,7 +3029,12 @@ async function runAgent(chat) {
             schedulePaint(chat, assistant);
             break;
           case 'media_job':
-            applyJobUpdate(event.job);
+            if (event.job?.id) {
+              studioState.jobId = event.job.id;
+              applyJobUpdate(event.job);
+              syncStudioEffectsFromJob(event.job);
+              renderStudioDashboard();
+            }
             break;
           case 'open_url':
             assistant.content += `\n\n🌐 [Open ${event.url}](${event.url})\n`;
@@ -4472,6 +4564,47 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
         els.studioTextOverlayLayer.append(node);
       }
     }
+    // 3b. Live Pro Captions & B-Roll Preview Overlay synced at currentTime
+    const capTrackMuted = Boolean(job && studioTrackList(job).some((t) => t.type === 'caption' && t.muted));
+    const capCues = capTrackMuted ? [] : (studioState.captions?.length ? studioState.captions : (Array.isArray(job?.captions) ? job.captions : []));
+    const activeCue = capCues.find((c) => {
+      const st = Math.max(0, Number(c?.start) || 0);
+      const ed = Number(c?.end) > st ? Number(c.end) : st + (Number(c?.duration) || 2);
+      return currentTime >= st && currentTime <= ed;
+    });
+    const capStyleList = catalog.captionStyles || studioFallbackCatalog().captionStyles || [];
+    const capStyleObj = capStyleList.find((s) => s.id === (job?.captionStyle || studioState.captionStyle)) || capStyleList[0] || { color: '#FFE600', bgColor: 'rgba(0,0,0,0.68)' };
+    let capEl = els.studioTextOverlayLayer.querySelector('.studio-live-caption');
+    if (activeCue?.text) {
+      if (!capEl) {
+        capEl = document.createElement('div');
+        capEl.className = 'studio-live-caption';
+        els.studioTextOverlayLayer.append(capEl);
+      }
+      capEl.textContent = capStyleObj.uppercase ? String(activeCue.text).toUpperCase() : activeCue.text;
+      capEl.style.color = capStyleObj.color || '#FFE600';
+      capEl.style.background = capStyleObj.bgColor && capStyleObj.bgColor !== 'none'
+        ? (capStyleObj.bgColor.startsWith('black') ? 'rgba(0,0,0,0.72)' : capStyleObj.bgColor.startsWith('red') ? 'rgba(200,24,24,0.84)' : capStyleObj.bgColor)
+        : 'transparent';
+      capEl.style.textShadow = `0 2px 6px ${capStyleObj.borderColor || '#000'}`;
+    } else if (capEl) {
+      capEl.remove();
+    }
+    const activeBroll = (job ? studioTrackList(job) : [])
+      .filter((t) => t.type === 'broll' && !t.muted)
+      .flatMap((t) => t.clips || [])
+      .find((c) => currentTime >= (Number(c.start) || 0) && currentTime <= (Number(c.start) || 0) + (Number(c.duration) || 4));
+    let brBadge = els.studioTextOverlayLayer.querySelector('.studio-live-broll-badge');
+    if (activeBroll) {
+      if (!brBadge) {
+        brBadge = document.createElement('div');
+        brBadge.className = 'studio-live-broll-badge';
+        els.studioTextOverlayLayer.append(brBadge);
+      }
+      brBadge.textContent = `🎞️ B-Roll (${activeBroll.layout || job?.brollMode || 'cutaway'}): ${activeBroll.label || 'Clip'}`;
+    } else if (brBadge) {
+      brBadge.remove();
+    }
   }
 }
 
@@ -5837,14 +5970,248 @@ function renderStudioControls() {
   renderStudioMotionGrid();
   renderStudioVisualizerGrid();
   renderStudioTextStudio();
-  studioChips(els.studioVisualizers, catalog.visualizers, studioState.visualizers, 'visualizers');
+  renderStudioTemplatesPane();
+  renderStudioCaptionsBrollPane();
   studioChips(els.studioAudioFx, catalog.audioFx || ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
   if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${studioState.audioFx.size} active`;
   if (els.studioTransition.value && !studioState.transitions.has(els.studioTransition.value)) {
     els.studioTransition.value = [...studioState.transitions][0] || catalog.transitions[0];
   }
-  if (!studioState.syncedJobId) applyStudioPreset(studioState.preset);
+  if (!studioState.syncedJobId && !studioState.templateId) applyStudioPreset(studioState.preset);
   else syncStudioLiveEffectsPreview(studioPlayheadTime());
+}
+
+function renderStudioTemplatesPane() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const templates = Array.isArray(catalog.templates) ? catalog.templates : [];
+  const fillTplSelect = (sel) => {
+    if (!sel) return;
+    const prev = studioState.templateId || sel.value || '';
+    sel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = `Auto / Default (${templates.length || 120} Pro Styles available)`;
+    sel.append(defOpt);
+    const byCat = new Map();
+    for (const t of templates) {
+      if (!byCat.has(t.category)) byCat.set(t.category, []);
+      byCat.get(t.category).push(t);
+    }
+    for (const [cat, list] of byCat.entries()) {
+      const grp = document.createElement('optgroup');
+      grp.label = `${cat} (${list.length})`;
+      for (const t of list) {
+        const opt = document.createElement('option');
+        opt.value = t.id;
+        opt.textContent = `${t.name} — ${t.captionStyle}`;
+        grp.append(opt);
+      }
+      sel.append(grp);
+    }
+    if (prev && templates.some((t) => t.id === prev)) sel.value = prev;
+  };
+  fillTplSelect(els.studioImportTemplate);
+  fillTplSelect(els.studioScriptTemplate);
+
+  const cats = ['All', ...(catalog.templateCategories || [...new Set(templates.map((t) => t.category))])];
+  if (els.studioTemplateCats) {
+    els.studioTemplateCats.replaceChildren();
+    for (const cat of cats) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `studio-cat-pill${studioState.templateCategory === cat ? ' on' : ''}`;
+      btn.textContent = cat;
+      btn.addEventListener('click', () => {
+        studioState.templateCategory = cat;
+        renderStudioTemplatesPane();
+      });
+      els.studioTemplateCats.append(btn);
+    }
+  }
+  const q = String(studioState.templateSearch || '').trim().toLowerCase();
+  const filtered = templates.filter((t) => {
+    if (studioState.templateCategory && studioState.templateCategory !== 'All' && t.category !== studioState.templateCategory) return false;
+    if (q && !`${t.name} ${t.category} ${t.desc} ${(t.fx || []).join(' ')} ${t.captionStyle}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (els.studioTemplateActiveBadge) {
+    const cur = templates.find((t) => t.id === studioState.templateId);
+    els.studioTemplateActiveBadge.textContent = cur ? cur.name : `${templates.length} Styles`;
+  }
+  if (els.studioTemplateGrid) {
+    els.studioTemplateGrid.replaceChildren();
+    for (const t of filtered) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `studio-template-card${studioState.templateId === t.id ? ' on' : ''}`;
+      card.innerHTML = `<div class="studio-template-top"><strong>${escapeHtml(t.name)}</strong><span>${escapeHtml(t.category)}</span></div>`
+        + `<small>${escapeHtml(t.desc)}</small>`
+        + `<span class="studio-template-tags">FX: ${(t.fx || []).join(', ')} · Caption: ${escapeHtml(t.captionStyle)} · B-Roll: ${escapeHtml(t.brollMode)}</span>`;
+      card.addEventListener('click', () => applyStudioEditingTemplate(t.id));
+      els.studioTemplateGrid.append(card);
+    }
+  }
+}
+
+function renderStudioCaptionsBrollPane() {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const capStyles = Array.isArray(catalog.captionStyles) ? catalog.captionStyles : [];
+  if (els.studioCaptionStyle) {
+    els.studioCaptionStyle.replaceChildren();
+    for (const s of capStyles) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.label;
+      els.studioCaptionStyle.append(opt);
+    }
+    if (studioState.captionStyle) els.studioCaptionStyle.value = studioState.captionStyle;
+  }
+  const brollModes = Array.isArray(catalog.brollModes) ? catalog.brollModes : [];
+  if (els.studioBrollLayout) {
+    els.studioBrollLayout.replaceChildren();
+    for (const m of brollModes) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      els.studioBrollLayout.append(opt);
+    }
+    if (studioState.brollMode) els.studioBrollLayout.value = studioState.brollMode;
+  }
+  const job = currentStudioJob();
+  const cueCount = (job?.captions?.length || studioState.captions?.length || 0);
+  if (els.studioCaptionCount) els.studioCaptionCount.textContent = `${cueCount} cues`;
+}
+
+async function applyStudioEditingTemplate(templateId) {
+  const catalog = studioState.catalog || studioFallbackCatalog();
+  const tpl = (catalog.templates || []).find((t) => t.id === templateId);
+  if (!tpl) {
+    studioState.templateId = '';
+    studioState.templateName = '';
+    renderStudioTemplatesPane();
+    return;
+  }
+  studioState.templateId = tpl.id;
+  studioState.templateName = tpl.name;
+  studioState.fx = new Set(tpl.fx || []);
+  studioState.transitions = new Set(tpl.transitions || []);
+  studioState.motionFx = new Set(tpl.motionFx || ['kenburns']);
+  studioState.audioFx = new Set(tpl.audioFx || []);
+  if (tpl.captionStyle) studioState.captionStyle = tpl.captionStyle;
+  if (tpl.brollMode) studioState.brollMode = tpl.brollMode;
+  renderStudioFxGrid();
+  renderStudioTransitionsGrid();
+  renderStudioMotionGrid();
+  renderStudioTemplatesPane();
+  renderStudioCaptionsBrollPane();
+  syncStudioLiveEffectsPreview(studioPlayheadTime());
+  const job = currentStudioJob();
+  if (job?.id) {
+    try {
+      const resp = await fetch('/api/video-studio/template', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ jobId: job.id, templateId: tpl.id }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.job) {
+        applyJobUpdate(data.job);
+        renderStudioDashboard();
+      }
+    } catch { /* local state still applied */ }
+  }
+  toast(`Template applied: ${tpl.name}`);
+}
+
+async function generateStudioProCaptions() {
+  const job = currentStudioJob();
+  if (!job?.id) {
+    toast('Pehle Studio Timeline prepare karein (ya MP3/Story import karein).');
+    return;
+  }
+  const styleId = els.studioCaptionStyle?.value || studioState.captionStyle || 'hormozi_pop';
+  studioState.captionStyle = styleId;
+  const text = String(els.studioCaptionText?.value || '').trim();
+  try {
+    const resp = await fetch('/api/video-studio/captions', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ jobId: job.id, captionStyle: styleId, text }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || 'Captions generate nahi hue');
+    studioState.captions = data.captions || [];
+    if (data.job) applyJobUpdate(data.job);
+    renderStudioCaptionsBrollPane();
+    renderStudioDashboard();
+    syncStudioLiveEffectsPreview(studioPlayheadTime());
+    toast(`Pro Captions ready: ${studioState.captions.length} cues (${styleId})`);
+  } catch (err) {
+    toast(err.message || 'Captions failed');
+  }
+}
+
+async function insertStudioBrollClip(filePath = null) {
+  const job = currentStudioJob();
+  if (!job?.id) {
+    toast('Pehle Studio project/timeline start karein.');
+    return;
+  }
+  const prompt = String(els.studioBrollPrompt?.value || '').trim();
+  const start = Math.max(0, Number(els.studioBrollStart?.value) || studioPlayheadTime() || 0);
+  const duration = Math.max(0.5, Number(els.studioBrollDuration?.value) || 4);
+  const layout = els.studioBrollLayout?.value || studioState.brollMode || 'cutaway';
+  if (!filePath && !prompt) {
+    toast('B-Roll prompt likhein ya file upload karein.');
+    return;
+  }
+  const btn = els.studioAddBrollAiBtn;
+  if (btn && !filePath) {
+    btn.disabled = true;
+    btn.textContent = 'Generating B-Roll…';
+  }
+  try {
+    const resp = await fetch('/api/video-studio/broll', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ jobId: job.id, path: filePath, prompt, start, duration, layout }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || 'B-Roll add nahi hua');
+    if (data.job) applyJobUpdate(data.job);
+    renderStudioDashboard();
+    syncStudioLiveEffectsPreview(start);
+    toast(`B-Roll added @ ${start.toFixed(1)}s (${layout})`);
+  } catch (err) {
+    toast(err.message || 'B-Roll insert fail');
+  } finally {
+    if (btn && !filePath) {
+      btn.disabled = false;
+      btn.textContent = '+ Add AI B-Roll';
+    }
+  }
+}
+
+async function doneRenderStudioJob() {
+  const job = currentStudioJob();
+  if (!job?.id) {
+    toast('Pehle timeline prepare karein.');
+    return;
+  }
+  try {
+    const resp = await fetch(`/api/media-jobs/${encodeURIComponent(job.id)}/retry`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({}),
+    });
+    const updated = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(updated.error || 'Final render start nahi hua');
+    applyJobUpdate(updated);
+    renderStudioDashboard();
+    toast('✓ Done! Final MP4 FFmpeg se render ho raha hai…');
+  } catch (err) {
+    toast(err.message || 'Render start failed');
+  }
 }
 
 function applyStudioPreset(id) {
@@ -7352,6 +7719,11 @@ function studioPayload() {
     audioFx: [...studioState.audioFx],
     motionFx: [...studioState.motionFx],
     textOverlays: [...studioState.textOverlays],
+    templateId: studioState.templateId || els.studioScriptTemplate?.value || els.studioImportTemplate?.value || null,
+    captionStyle: els.studioCaptionStyle?.value || studioState.captionStyle || 'hormozi_pop',
+    brollMode: els.studioBrollLayout?.value || studioState.brollMode || 'cutaway',
+    editFirst: els.studioEditFirst ? Boolean(els.studioEditFirst.checked) : true,
+    renderNow: els.studioEditFirst ? !Boolean(els.studioEditFirst.checked) : false,
     bpm: Number(els.studioBpm.value) || 0,
     narration: uploadedVoice ? false : els.studioNarration.checked,
     voice: voiceText,
@@ -7393,6 +7765,9 @@ async function renderStudioVideo() {
       audioFx: [...studioState.audioFx],
       motionFx: [...studioState.motionFx],
       textOverlays: [...studioState.textOverlays],
+      templateId: studioState.templateId || els.studioScriptTemplate?.value || els.studioImportTemplate?.value || null,
+      captionStyle: els.studioCaptionStyle?.value || studioState.captionStyle || 'hormozi_pop',
+      brollMode: els.studioBrollLayout?.value || studioState.brollMode || 'cutaway',
       imageProvider: studioImageProvider(),
       imageModel: settings.mediaModels.image,
     }
@@ -7400,10 +7775,12 @@ async function renderStudioVideo() {
   if (!payload) return;
   const mp3Video = payload.type === 'song' && Boolean(payload.audioPath) && !payload.storyText;
   els.studioRender.disabled = true;
-  els.studioRender.textContent = 'Creating… autosave on';
-  els.studioRenderNote.textContent = mp3Video
-    ? 'MP3 ki real length ke hisaab se visuals, beats aur final video ban rahe hain — uploaded track hi audio hoga.'
-    : 'Story, beats, voice, images, FX, visualizers aur render — sab chal rahe hain.';
+  els.studioRender.textContent = payload.editFirst ? 'Preparing Timeline…' : 'Creating… autosave on';
+  els.studioRenderNote.textContent = payload.editFirst
+    ? 'Timeline, scenes, Template, B-Roll aur Pro Captions prepare ho rahe hain — Done bolne/dabane par final MP4 render hoga.'
+    : mp3Video
+      ? 'MP3 ki real length ke hisaab se visuals, beats aur final video ban rahe hain — uploaded track hi audio hoga.'
+      : 'Story, beats, voice, images, FX, visualizers aur render — sab chal rahe hain.';
   try {
     const response = await fetch('/api/video-studio/render', {
       method: 'POST',
@@ -7417,15 +7794,17 @@ async function renderStudioVideo() {
     renderStudioDashboard();
     toast(reuse
       ? 'Saved images + audio se final video render ho raha hai'
-      : mp3Video
-        ? 'MP3 se video ban raha hai — sidebar me progress dekhein'
-        : 'Pro video ban raha hai — sidebar me progress dekhein');
+      : payload.editFirst
+        ? 'Timeline prepare ho rahi hai — ready hone par Done dabayein!'
+        : mp3Video
+          ? 'MP3 se video ban raha hai — sidebar me progress dekhein'
+          : 'Pro video ban raha hai — sidebar me progress dekhein');
   } catch (err) {
     els.studioRenderNote.textContent = err.message || 'Render start failed';
     toast(err.message || 'Render start failed');
   } finally {
     els.studioRender.disabled = false;
-    els.studioRender.textContent = 'Create video →';
+    els.studioRender.textContent = els.studioEditFirst?.checked ? 'Prepare Timeline →' : 'Create video →';
   }
 }
 
@@ -7784,11 +8163,20 @@ function syncStudioEffectsFromJob(job) {
     if (els.studioVizSensVal) els.studioVizSensVal.textContent = `${Math.round((studioState.vizConfig.sensitivity || 0.42) * 100)}%`;
   }
   studioState.textOverlays = Array.isArray(job.textOverlays) ? [...job.textOverlays] : [];
+  if (job.templateId) {
+    studioState.templateId = job.templateId;
+    studioState.templateName = job.templateName || job.templateId;
+  }
+  if (job.captionStyle) studioState.captionStyle = job.captionStyle;
+  studioState.captions = Array.isArray(job.captions) ? [...job.captions] : [];
+  if (job.brollMode) studioState.brollMode = job.brollMode;
   renderStudioFxGrid();
   renderStudioTransitionsGrid();
   renderStudioMotionGrid();
   renderStudioVisualizerGrid();
   renderStudioTextStudio();
+  renderStudioTemplatesPane();
+  renderStudioCaptionsBrollPane();
   const catalog = studioState.catalog || studioFallbackCatalog();
   studioChips(els.studioAudioFx, catalog.audioFx || ['compress', 'echo', 'reverb', 'denoise', 'crusher', 'crystalizer'], studioState.audioFx, 'audioFx');
   if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${studioState.audioFx.size} active`;
@@ -7818,6 +8206,7 @@ function renderStudioDashboard() {
     els.studioRemaining.innerHTML = '<span class="studio-hint">—</span>';
     els.studioSave.textContent = 'Autosave on';
     els.studioResumeBtn.hidden = true;
+    if (els.studioDoneRenderBtn) els.studioDoneRenderBtn.hidden = true;
     if (els.studioStopBtn) els.studioStopBtn.hidden = true;
     if (els.studioDeleteJobBtn) els.studioDeleteJobBtn.hidden = true;
     applyStudioSelection();
@@ -7984,6 +8373,11 @@ function renderStudioDashboard() {
   const canResume = ['error', 'awaiting-render', 'cancelled'].includes(job.status)
     || (job.status !== 'done' && job.running === false);
   els.studioResumeBtn.hidden = !canResume;
+  const readyForDoneRender = job.status === 'awaiting-render'
+    || (job.status === 'assets' && scenes.some((s) => s.image || s.video) && !job.running);
+  if (els.studioDoneRenderBtn) {
+    els.studioDoneRenderBtn.hidden = !readyForDoneRender;
+  }
   // User ke control: chalu video roke (Stop) ya project poori tarah delete kare.
   const jobActive = ['queued', 'story', 'assets', 'voice', 'rendering'].includes(job.status) && job.running !== false;
   if (els.studioStopBtn) {
@@ -8106,9 +8500,9 @@ function renderStudioImageTimeline(job, scenes) {
 
 /* ---------------------- Multi-track timeline ------------------------------- */
 
-const STUDIO_TRACK_TYPES = ['video', 'image', 'audio', 'fx', 'transition'];
-const STUDIO_TRACK_PREFIX = { video: 'V', image: 'I', audio: 'A', fx: 'FX', transition: 'T' };
-const STUDIO_TRACK_LABEL = { video: 'Video', image: 'Image', audio: 'Audio', fx: 'FX', transition: 'Transition' };
+const STUDIO_TRACK_TYPES = ['video', 'image', 'broll', 'caption', 'audio', 'fx', 'transition'];
+const STUDIO_TRACK_PREFIX = { video: 'V', image: 'I', broll: 'BR', caption: 'CC', audio: 'A', fx: 'FX', transition: 'T' };
+const STUDIO_TRACK_LABEL = { video: 'Video', image: 'Image', broll: 'B-Roll', caption: 'Captions', audio: 'Audio', fx: 'FX', transition: 'Transition' };
 
 // Job se track list banao — default 5 tracks (video/image/audio/fx/transition) + user added.
 function studioTrackList(job) {
@@ -8244,6 +8638,8 @@ function studioTrackIcon(type) {
   const paths = {
     video: '<rect x="3" y="6" width="13" height="12" rx="2" /><path d="M16 10l5-3v10l-5-3z" />',
     image: '<rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M4 17l5-5 4 4 3-3 4 4" />',
+    broll: '<rect x="3" y="4" width="18" height="16" rx="2" /><rect x="11" y="7" width="8" height="6" rx="1" />',
+    caption: '<rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 14h10M7 17h6" />',
     audio: '<path d="M9 18V5l10-2v13" /><path d="M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" />',
     fx: '<path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4L12 3z" />',
     transition: '<path d="M3 8h12l-3-3M21 16H9l3 3" />',
@@ -8932,7 +9328,9 @@ function askStudioAgent() {
   saveSettings();
   renderModes();
   closeStudio();
-  send(`Video Studio: ${prompt}. Complete end-to-end with create_video_studio_project — story, FX, transitions, visualizers, autosave aur final MP4 sab handle karo.`);
+  const tplId = studioState.templateId || els.studioScriptTemplate?.value || '';
+  const tplPart = tplId ? ` Use editing template "${tplId}".` : '';
+  send(`Video Studio: ${prompt}.${tplPart} Antigravity Pro Editor flow me create_video_studio_project + add_broll_clip + generate_pro_captions chala kar pehle Timeline ready karo, aur render_video_job mat chalao jab tak main "done" na bolun.`);
 }
 
 function findJobMessage(jobId) {
@@ -10396,6 +10794,44 @@ async function loadModels() {
   }
   renderModelList();
   renderTiers();
+  // Daily refresh of latest working models across ALL saved API providers for Chat Box
+  void refreshMultiProviderChatModels();
+}
+
+async function refreshMultiProviderChatModels(force = false) {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const cacheKey = 'nova.dailyMultiChatModels.v1';
+  if (!force) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+      if (cached?.dayKey === dayKey && Array.isArray(cached.items) && cached.items.length) {
+        window.__multiProviderChatModels = cached.items;
+        renderComposerChatMenu();
+        return;
+      }
+    } catch {}
+  }
+  const providersReq = Object.entries(PROVIDERS).map(([id, meta]) => ({
+    id,
+    name: { nvidia: 'NVIDIA NIM', groq: 'Groq', openrouter: 'OpenRouter', minimax: 'MiniMax', custom: 'Custom API' }[id] || id,
+    base: (id === settings.provider ? settings.baseUrl : '') || meta.base,
+    key: String(settings.apiKeys?.[id] || (id === settings.provider ? settings.apiKey : '') || '').trim(),
+  })).filter((p) => p.base && (p.key || p.id === 'nvidia'));
+  if (!providersReq.length) return;
+  try {
+    const resp = await fetch('/api/models/multi', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ providers: providersReq, refresh: force }),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => ({}));
+    if (Array.isArray(data.items) && data.items.length) {
+      window.__multiProviderChatModels = data.items;
+      try { localStorage.setItem(cacheKey, JSON.stringify({ dayKey, items: data.items })); } catch {}
+      renderComposerChatMenu();
+    }
+  } catch { /* ignore transient offline */ }
 }
 
 const VAULT_CREDENTIAL_FIELD = {
@@ -11597,6 +12033,38 @@ els.studioSearchClearBtn?.addEventListener('click', () => {
   runStudioLocalSearch('');
 });
 els.studioRender.addEventListener('click', renderStudioVideo);
+els.studioDoneRenderBtn?.addEventListener('click', doneRenderStudioJob);
+els.studioEditFirst?.addEventListener('change', () => {
+  if (els.studioRender) els.studioRender.textContent = els.studioEditFirst.checked ? 'Prepare Timeline →' : 'Create video →';
+});
+els.studioImportTemplate?.addEventListener('change', () => applyStudioEditingTemplate(els.studioImportTemplate.value));
+els.studioScriptTemplate?.addEventListener('change', () => applyStudioEditingTemplate(els.studioScriptTemplate.value));
+els.studioTemplateSearch?.addEventListener('input', () => {
+  studioState.templateSearch = els.studioTemplateSearch.value;
+  renderStudioTemplatesPane();
+});
+els.studioCaptionStyle?.addEventListener('change', () => {
+  studioState.captionStyle = els.studioCaptionStyle.value;
+  syncStudioLiveEffectsPreview(studioPlayheadTime());
+});
+els.studioBrollLayout?.addEventListener('change', () => {
+  studioState.brollMode = els.studioBrollLayout.value;
+});
+els.studioGenCaptionsBtn?.addEventListener('click', generateStudioProCaptions);
+els.studioAddBrollAiBtn?.addEventListener('click', () => insertStudioBrollClip(null));
+els.studioUploadBrollBtn?.addEventListener('click', () => els.studioBrollFileInput?.click());
+els.studioBrollFileInput?.addEventListener('change', async () => {
+  const file = els.studioBrollFileInput?.files?.[0];
+  if (!file) return;
+  try {
+    const uploaded = await uploadStudioAsset(file, 'broll');
+    if (uploaded?.path) await insertStudioBrollClip(uploaded.path);
+  } catch (err) {
+    toast(err.message || 'B-Roll upload failed');
+  } finally {
+    els.studioBrollFileInput.value = '';
+  }
+});
 els.studioResumeBtn.addEventListener('click', resumeStudioJob);
 els.studioStopBtn?.addEventListener('click', stopStudioJob);
 els.studioDeleteJobBtn?.addEventListener('click', deleteStudioJob);
