@@ -2510,6 +2510,11 @@ function apiMessages(chat) {
           .map((file) => `Attached file: ${file.name}\n\`\`\`\n${file.text}\n\`\`\``)
           .join('\n\n')}`;
       }
+      if (message.mediaFiles?.length) {
+        text += `\n\n${message.mediaFiles
+          .map((m) => `[ATTACHED_MEDIA type="${m.kind}" path="${m.path}" name="${m.name}"]`)
+          .join('\n')}`;
+      }
       if (message.images?.length) {
         output.push({
           role: 'user',
@@ -2541,24 +2546,40 @@ async function send(rawText) {
     .filter((a) => a.kind === 'text')
     .map(({ name, text: body }) => ({ name, text: body }));
   const audio = attachments.find((a) => a.kind === 'audio');
+  const videoAttachments = attachments.filter((a) => a.kind === 'video');
+  const uploadedMediaFiles = [];
+  for (const mediaItem of [audio, ...videoAttachments].filter(Boolean)) {
+    if (mediaItem?.blob) {
+      toast(`${mediaItem.name} upload ho raha hai…`);
+      try {
+        const uploadedPath = await uploadAudioBlob(mediaItem.blob, mediaItem.name);
+        if (uploadedPath) {
+          uploadedMediaFiles.push({ kind: mediaItem.kind, name: mediaItem.name, path: uploadedPath });
+        }
+      } catch (err) {
+        toast(err?.message || `${mediaItem.name} upload fail`);
+      }
+    }
+  }
   const userMessage = {
     role: 'user',
-    content: text || (files.length ? 'Please review the attached file.' : ''),
+    content: text || (uploadedMediaFiles.length ? `Uploaded ${uploadedMediaFiles.map((m) => m.name).join(', ')} — make a pro edited video.` : (files.length ? 'Please review the attached file.' : '')),
     images,
     files,
+    mediaFiles: uploadedMediaFiles,
     ts: Date.now(),
   };
 
   // OpenCode-style: agent chal raha ho tab bhi naya message likh sakte hain — queue me chalega.
   if (busy()) {
     chat.messages.push({ ...userMessage, queued: true });
-    queuedTurns.push({ chatId: chat.id, text, audio, ts: userMessage.ts });
+    queuedTurns.push({ chatId: chat.id, text, audio, uploadedMediaFiles, ts: userMessage.ts });
   } else {
     chat.messages.push(userMessage);
   }
 
   if (!chat.title) {
-    chat.title = (text || audio?.name || files[0]?.name || 'New request').replace(/\s+/g, ' ').slice(0, 46);
+    chat.title = (text || audio?.name || videoAttachments[0]?.name || files[0]?.name || 'New request').replace(/\s+/g, ' ').slice(0, 46);
   }
   attachments = [];
   renderAttachments();
@@ -2575,7 +2596,7 @@ async function send(rawText) {
     toast('Message queue me hai — current task khatam hone par chalega');
     return;
   }
-  await handleUserTurn(chat, text, audio);
+  await handleUserTurn(chat, text || userMessage.content, audio, uploadedMediaFiles);
 }
 
 // Sirf namaste/hello wale messages — inhe kabhi agent/coding/video mode me mat bhejo.
@@ -2597,7 +2618,7 @@ async function sendSimpleGreeting(chat, text) {
   scrollToBottom(true);
 }
 
-async function handleUserTurn(chat, text, audio) {
+async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
   // Ek hi Antigravity-style chat box: text intent se automatically chat, image, AI video ya song/story video route hota hai.
   // Workspace coding/files sirf tab chalega jab "Coding" option select (ON) ho.
   const codingEnabled = Boolean(settings.modes.agent);
@@ -2607,16 +2628,20 @@ async function handleUserTurn(chat, text, audio) {
 
   // "hlo" jaise chhote messages ka jawab seedha, short aur bina tools ke.
   const lastUser = [...chat.messages].reverse().find((item) => item.role === 'user');
-  const hasMedia = Boolean(audio || lastUser?.images?.length || lastUser?.files?.length);
+  const hasMedia = Boolean(audio || uploadedMediaFiles?.length || lastUser?.images?.length || lastUser?.files?.length || lastUser?.mediaFiles?.length);
   if (isSimpleGreeting(text) && !hasMedia) {
     await sendSimpleGreeting(chat, text);
     return;
   }
 
-  const hasAudio = Boolean(audio);
+  const hasAudio = Boolean(audio || uploadedMediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video') || lastUser?.mediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video'));
   const wantsImage = wantsImageRequest(text);
   const wantsAiClip = wantsAiVideoClipRequest(text);
   const wantsVideoEdit = wantsVideoRequest(text, hasAudio);
+  const hasActiveStudioJob = Boolean(mediaJobs.find((j) => j.chatId === chat.id || j.id === studioState.jobId));
+  const wantsDoneRender = hasActiveStudioJob && /\b(done|render\s+karo|render\s+now|final\s+banao|final\s+video|export\s+mp4)\b/i.test(String(text || ''));
+  const wantsEditorAction = /\b(b-?roll|caption|captions|template|templates|timeline|video\s+studio)\b/i.test(String(text || ''))
+    && !/\b(kya\s+hai|explain)\b/i.test(String(text || ''));
   const wantsCoding = wantsCodingRequest(text) || wantsAgentOpsRequest(text);
 
   // Image prompt ("photo banao", "image banao") — directly generate image in the same chat.
@@ -2631,15 +2656,9 @@ async function handleUserTurn(chat, text, audio) {
     return;
   }
 
-  // Multi-scene Song / Story Video ya Video Editing — tabhi jab user clearly song/story video ya edit bole.
-  if (wantsVideoEdit) {
-    const mode = detectVideoMode(text) || String(settings.videoCreationMode || 'images');
-    const videoProvider = resolveVideoProviderForMode(text, mode);
-    if (mode === 'edit') {
-      toast('Video Editing mode — Studio khul gaya, wahan timeline se edit karein.');
-      openStudio();
-    }
-    await startVideoJob(chat, text || 'A cinematic video', audio, mode, videoProvider);
+  // Antigravity Real-Tool Video Editing: MP3 Song Video, Story Video, Templates, B-Roll, Captions & Done Render!
+  if (wantsVideoEdit || wantsDoneRender || wantsEditorAction) {
+    await runAgent(chat);
     return;
   }
 
@@ -2660,7 +2679,7 @@ async function drainQueuedTurns() {
   if (queued) delete queued.queued;
   touch(chat);
   renderMessages();
-  await handleUserTurn(chat, next.text, next.audio);
+  await handleUserTurn(chat, next.text, next.audio, next.uploadedMediaFiles);
 }
 
 // Chat text se mode: "ai video" = real clip per scene, "image mode" = images se video.
@@ -2742,7 +2761,7 @@ function wantsVideoRequest(text, hasAudio = false) {
   if (hasAudio) {
     return /\b(video|reel|reels|shorts|song|gaana|geet|visualizer|edit)\b/i.test(value) && createVerb.test(value);
   }
-  const storyOrSongVideo = /\b(?:(?:song|gaana|geet|music|mp3|story|kahani|katha|cartoon|documentary|comedy|meme|poem|shayari|visualizer)\s+(?:ki|ka|ke|par|wali|wala)?\s*(?:video|videos|reel|reels|shorts|movie)|music\s*video|story\s*video|visualizer\s*video|video\s*(?:edit|editing)|edit\s+(?:this\s+|my\s+)?video)\b/i;
+  const storyOrSongVideo = /\b(?:(?:song|gaana|geet|music|mp3|story|kahani|katha|bhakti|cartoon|documentary|comedy|meme|poem|shayari|visualizer)\b.*\b(?:video|videos|reel|reels|shorts|movie)|music\s*video|story\s*video|visualizer\s*video|video\s*(?:edit|editing)|edit\s+(?:this\s+|my\s+)?video)\b/i;
   return storyOrSongVideo.test(value) && createVerb.test(value);
 }
 
@@ -10495,7 +10514,13 @@ async function addFiles(fileList) {
       continue;
     }
 
-    toast(`${file.name}: unsupported (text, images or MP3 audio only)`);
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|mkv)$/i.test(file.name);
+    if (isVideo && file.size <= 250 * 1024 * 1024) {
+      attachments.push({ ...base, kind: 'video', blob: file, size: file.size });
+      continue;
+    }
+
+    toast(`${file.name}: unsupported (text, images, video or MP3 audio only)`);
   }
   renderAttachments();
   syncComposer();

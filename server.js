@@ -3318,13 +3318,19 @@ function syncCaptionsToJobTrack(job, cues = [], styleId = '') {
 
 function generateJobProCaptions(job, { styleId = '', lines = null } = {}) {
   if (!job) return [];
-  const rawLines = Array.isArray(lines) && lines.length
+  let rawLines = Array.isArray(lines) && lines.length
     ? lines
     : (Array.isArray(job.storyboardLines) && job.storyboardLines.length
       ? job.storyboardLines
       : (Array.isArray(job.scenes) && job.scenes.length
         ? job.scenes.map((s, idx) => s.caption || job.storyboardTitles?.[idx] || '').filter(Boolean)
-        : (job.lyrics ? String(job.lyrics).split(/\r?\n/).filter((l) => l.trim()) : [])));
+        : (job.lyrics ? String(job.lyrics).split(/\r?\n/).filter((l) => l.trim())
+          : (job.storyAudioText ? String(job.storyAudioText).split(/\r?\n/).filter((l) => l.trim()) : []))));
+  if (!rawLines.length) {
+    const cleanPrompt = String(job.prompt || 'Pro Video').replace(/\[ATTACHED_MEDIA[^\]]*\]/gi, '').trim();
+    const parts = cleanPrompt.split(/[.!?\n,|]+/).map((p) => p.trim()).filter((p) => p.length > 2);
+    rawLines = parts.length >= 2 ? parts : [cleanPrompt || 'Opening Scene', 'Main Highlight', 'B-Roll Feature', 'Finale'];
+  }
   const starts = Array.isArray(job.storyboardStarts) && job.storyboardStarts.length
     ? job.storyboardStarts
     : (Array.isArray(job.visualBeats) ? job.visualBeats.map((b) => b.start) : []);
@@ -3355,12 +3361,15 @@ async function addBrollClipToJob(job, opts = {}) {
   if (!relPath && opts.prompt) {
     const dir = path.join(WORKSPACE, 'media-jobs', job.id);
     await mkdir(dir, { recursive: true });
-    const generated = await generateSceneImage(job, `${opts.prompt}, clean cinematic B-Roll footage shot`, `broll_${Date.now().toString(36)}`);
-    const ext = generated.mime === 'image/png' ? 'png' : 'jpg';
-    const fileName = `broll-${Date.now().toString(36)}.${ext}`;
-    const abs = path.join(dir, fileName);
-    await writeFile(abs, generated.bytes);
-    relPath = path.relative(WORKSPACE, abs).replace(/\\/g, '/');
+    const fileStem = `broll-${Date.now().toString(36)}`;
+    const generated = await generateVerifiedSceneImage({
+      job,
+      prompt: `${opts.prompt}, clean cinematic B-Roll cutaway shot`,
+      directory: dir,
+      customFileName: fileStem,
+      totalScenes: 10,
+    });
+    relPath = generated.relative || (generated.file ? path.relative(WORKSPACE, generated.file).replace(/\\/g, '/') : null);
     kind = 'image';
   }
   if (relPath && kind === 'video') {
@@ -5080,7 +5089,7 @@ async function generateVerifiedSceneImage({
         ? [provider, ...aiFallbacks]
         : [provider, provider, provider, ...aiFallbacks.filter((p) => p !== provider)];
 
-  const maxAttempts = totalScenes >= 15 ? Math.min(SCENE_QA_MAX_ATTEMPTS, 6) : SCENE_QA_MAX_ATTEMPTS;
+  const maxAttempts = totalScenes >= 8 ? 2 : Math.min(SCENE_QA_MAX_ATTEMPTS, 3);
   let lastQa = null;
   let lastProviderError = null;
   let chosen = null;
@@ -6956,7 +6965,7 @@ function songVisualDirection({ language = '', songType = '', isDevotional = fals
   const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|kashi|kedarnath|somnath|शिव|भोलेनाथ|महादेव|शम्भू|शंभू/.test(combined) || deity === 'shiva';
   const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|\bkanha\b|कृष्ण|राधा|वृंदावन|गोविंद|कान्हा/.test(combined) || deity === 'krishna';
   const hanumanHit = /hanuman|bajrangbali|sankatmochan|maruti|हनुमान|बजरंगबली/.test(combined) || deity === 'hanuman';
-  const classicalHit = /classical|shastriya|raag|raga|sitar|tabla|sarod|flute|bansuri|shehnai|kathak|bharatanatyam|carnatic|hindustani|शास्त्रीय|राग|सितार|तबला/.test(combined)
+  const classicalHit = /classical|shastriya|raag|raga|sitar|sarangi|santoor|veena|harmonium|esraj|mridangam|tabla|sarod|flute|bansuri|shehnai|kathak|bharatanatyam|carnatic|hindustani|folk|sufi|qawwali|शास्त्रीय|राग|सितार|सारंगी|तबला/.test(combined)
     || /classical/i.test(songType);
   const bollywoodHit = /bollywood|filmi|hindi pop|cinema|desi pop|बंबई|बॉलीवुड/.test(combined) || /bollywood/i.test(songType);
   const romanticHit = /romantic|romance|love|couple|ishq|pyar|pyaar|mohabbat|dil|रोमांटिक|प्यार|इश्क|मोहब्बत/.test(combined);
@@ -7268,14 +7277,24 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
   const songTypeHint = visualStyle.songType || visualStyle.visualStyle || '';
   const pool = templates[visualStyle.visualStyle] || templates[visualStyle.songType] || templates.modern_music_video;
 
+  const SHOT_VARIATIONS = [
+    'wide establishing 35mm cinema frame',
+    'dramatic low-angle hero framing',
+    'intimate close-up shallow depth of field',
+    'dynamic tracking motion perspective',
+    'overhead aerial atmospheric composition',
+    'golden rim-lit silhouette perspective',
+    'crisp slow-motion detail shot',
+  ];
   return Array.from({ length: count }, (_, index) => {
     const item = pool[index % pool.length];
+    const shotAngle = SHOT_VARIATIONS[Math.floor(index / Math.max(1, pool.length)) % SHOT_VARIATIONS.length];
     const zoneIndex = Math.min(zones.length - 1, Math.floor((index / count) * zones.length));
     const zone = zones[zoneIndex] || { label: 'verse', energy: 0.5 };
     const perScene = duration / count;
     const start = Number((index * perScene).toFixed(2));
     const end = Number(((index + 1) * perScene).toFixed(2));
-    const detailed = enforceIndianSceneDetail(item.prompt, {
+    const detailed = enforceIndianSceneDetail(`${item.prompt} (${shotAngle}, scene ${index + 1})`, {
       ...job,
       songDirection: visualStyle.direction,
       songProfile: { visualStyle: visualStyle.visualStyle, visualStyleLabel: visualStyle.visualStyleLabel },
@@ -14054,6 +14073,14 @@ async function runTool(name, args, root = WORKSPACE) {
         if (args.__agentCreds.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
       }
       cancelledJobs.delete(job.id);
+      if (mediaRunning.has(job.id)) {
+        await updateMediaJob(job, {
+          awaitUserApproval: false,
+          approvedToRender: true,
+          step: '✓ Done confirmed — assets finish hote hi FFmpeg final MP4 render shuru hoga…',
+        });
+        return `FINAL RENDER AUTHORIZED — job ${job.id} abhi scenes tayar kar raha hai; ready hote hi auto-render ho jayega.`;
+      }
       if (job.scenes?.length && job.scenes.every((s) => s.image || s.video)) {
         await renderExistingStudioJob(job, { force: Boolean(args.force) });
       } else {
@@ -14623,11 +14650,13 @@ async function handleAgent(req, res, key) {
 
         const lastUserMessage = [...messages].reverse().find((item) => item.role === 'user');
         const lastUserText = plainText(lastUserMessage?.content || '');
+        const attachedAudioMatch = /\[ATTACHED_MEDIA[^\]]*type="audio"[^\]]*path="([^"]+)"/i.exec(lastUserText);
+        const attachedVideoMatch = /\[ATTACHED_MEDIA[^\]]*type="video"[^\]]*path="([^"]+)"/i.exec(lastUserText);
         const isDoneRenderConfirm = (
           /\b(done|render\s+karo|render\s+now|final\s+banao|final\s+video|export\s+mp4|ready\s+hai\s+banao|haan\s+done|ok\s+done|kar\s+do\s+render)\b/i.test(lastUserText)
           && !/\b(mat|nahi|don't|stop|cancel)\b/i.test(lastUserText)
         );
-        const explicitVideoIntent = isDoneRenderConfirm || (
+        const explicitVideoIntent = isDoneRenderConfirm || Boolean(attachedAudioMatch || attachedVideoMatch) || (
           /\b(video|reel|reels|shorts|clip|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video)\b/i.test(lastUserText)
           && /\b(ban|bana|bnao|banao|bna|bno|create|make|generate|render|edit|editing|lagao|laga|add|apply|dikha|bata)\b/i.test(lastUserText)
           && !/\b(mat\s+banao|nahi\s+banana|don't|kaise\s+banate|kya\s+hai)\b/i.test(lastUserText)
@@ -14640,9 +14669,17 @@ async function handleAgent(req, res, key) {
             'apply_editing_template', 'add_broll_clip', 'generate_pro_captions',
             'edit_timeline_clip', 'render_video_job',
           ].includes(call.name);
+          const autoMediaArgs = {};
+          if (call.name === 'create_video_studio_project' && !call.args?.audioPath && attachedAudioMatch?.[1]) {
+            autoMediaArgs.audioPath = attachedAudioMatch[1];
+          }
+          if (call.name === 'create_video_studio_project' && (!Array.isArray(call.args?.sourceAssets) || !call.args.sourceAssets.length) && attachedVideoMatch?.[1]) {
+            autoMediaArgs.sourceAssets = [{ path: attachedVideoMatch[1], kind: 'video', name: path.basename(attachedVideoMatch[1]) }];
+          }
           const toolArgs = needsChatContext
             ? {
                 ...call.args,
+                ...autoMediaArgs,
                 ...(!call.args.chatId && payload.chatId ? { chatId: payload.chatId } : {}),
                 __renderApproved: isDoneRenderConfirm,
                 __agentCreds: { key, baseUrl: base, providerKeys: providerKeysFrom(req) },
