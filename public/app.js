@@ -4401,15 +4401,15 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
     ? String(activeVizCfg?.kickMode || 'bounce_flicker')
     : !allowsBeatViz
       ? 'none'
-      : (visSet.has('bounce')
-        ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
-        : ((fxIds.has('shake') || /kick_shake|drill|jitter|drop/i.test(motionId))
-          ? (visSet.has('flicker') ? 'shake_flicker' : 'shake')
+      : ((fxIds.has('shake') || visSet.has('shake') || /kick_shake|drill|jitter|drop|tandav/i.test(motionId))
+        ? (visSet.has('flicker') || fxIds.has('flicker') ? 'shake_flicker' : 'shake')
+        : (visSet.has('bounce')
+          ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
           : (/^beat_/i.test(motionId) ? 'bounce_flicker' : (visSet.has('flicker') ? 'bounce_flicker' : 'none'))));
 
-  const wantsBounce = allowsBeatViz && (kickMode === 'bounce_flicker' || kickMode === 'bounce');
-  const wantsShake = allowsBeatViz && !wantsBounce && (kickMode === 'shake_flicker' || kickMode === 'shake');
-  const wantsFlicker = allowsBeatViz && (/flicker/i.test(kickMode) || visSet.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse'));
+  const wantsShake = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'shake' || fxIds.has('shake') || visSet.has('shake'));
+  const wantsBounce = allowsBeatViz && !wantsShake && (kickMode === 'bounce_flicker' || kickMode === 'bounce');
+  const wantsFlicker = allowsBeatViz && (/flicker/i.test(kickMode) || visSet.has('flicker') || fxIds.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse'));
   const chromaOn = allowsBeatViz && (visSet.has('chroma') || visSet.has('glitch'));
 
   let punch = 0;
@@ -4417,20 +4417,20 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   let beatGlow = '';
   if (studioState.playing && (wantsBounce || wantsShake || wantsFlicker || chromaOn || vizEnabled)) {
     punch = sampleStudioBeatPunch(currentTime, job);
-    if (wantsBounce && punch > 0.04) {
-      // Pure Kick Scale Bounce (no positional shake)
-      beatTransform = `scale(${(1.0 + punch * 0.14).toFixed(3)})`;
-    } else if (wantsShake && punch > 0.16) {
-      // Pure Kick-Only Shake (fires strictly on kick spike, 0 shake between kicks!)
-      const tick = performance.now() * 0.085;
-      const dx = (Math.sin(tick * 2.1) * (4 + punch * 11)).toFixed(1);
-      const dy = (Math.cos(tick * 2.7) * (3 + punch * 8)).toFixed(1);
-      const rot = (Math.sin(tick * 3.3) * (punch * 1.4)).toFixed(2);
-      beatTransform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+    if (wantsShake && punch > 0.08) {
+      // Pro Antigravity Beat Shake: 1.07x pre-scale prevents black border leak; damped directional kick impulse!
+      const tPhase = currentTime * 32;
+      const dx = (Math.cos(tPhase) * (6 + punch * 14)).toFixed(1);
+      const dy = (Math.sin(tPhase * 1.22) * (5 + punch * 11)).toFixed(1);
+      const rot = (Math.sin(tPhase * 0.9) * (punch * 1.6)).toFixed(2);
+      beatTransform = `scale(1.07) translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+    } else if (wantsBounce && punch > 0.05) {
+      beatTransform = `scale(${(1.0 + punch * 0.12).toFixed(3)})`;
     }
-    if (wantsFlicker && punch > 0.12) {
-      cssParts.push(`brightness(${(1 + punch * 0.36).toFixed(2)}) contrast(${(1 + punch * 0.2).toFixed(2)})`);
-      beatGlow = `inset 0 0 ${Math.round(16 + punch * 50)}px rgba(240, 198, 116, ${(punch * 0.48).toFixed(2)})`;
+    if (wantsFlicker && punch > 0.08) {
+      // Crisp cinema exposure flash on real kick peak (no harsh box border)
+      cssParts.push(`brightness(${(1 + punch * 0.42).toFixed(2)}) contrast(${(1 + punch * 0.22).toFixed(2)}) saturate(${(1 + punch * 0.28).toFixed(2)})`);
+      beatGlow = 'none';
     }
     if (chromaOn && punch > 0.25) {
       cssParts.push(`saturate(${(1 + punch * 0.65).toFixed(2)}) hue-rotate(${Math.round(punch * 18)}deg)`);
@@ -4508,9 +4508,10 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
     }
   }
 
-  // 2. Live animated PNG particle / weather / sunray / moon / glass sprite overlays (light 320p/480p GPU tile)
+  // 2. Live animated PNG sprite overlays: ONLY show when job allows explicit sprite overlays (keeps song/story videos razor-sharp!)
   if (els.studioFxOverlayLayer) {
-    const spriteItems = fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 5);
+    const showSprites = Boolean(job?.allowSpriteOverlays || (job?.id ? false : [...studioState.fx].some((id) => fxList.find((x) => x.id === id)?.sprite)));
+    const spriteItems = showSprites ? fxList.filter((item) => item.sprite && fxIds.has(item.id)).slice(0, 4) : [];
     const resTag = studioState.previewRes === '320p' ? '320p' : '480p';
     const key = `${resTag}:${spriteItems.map((i) => i.id).join(',')}`;
     if (els.studioFxOverlayLayer.dataset.key !== key) {

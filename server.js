@@ -5592,6 +5592,7 @@ async function createMediaJob(payload = {}) {
     captionStyle: String(payload.captionStyle || 'hormozi_pop').slice(0, 60),
     captions: Array.isArray(payload.captions) ? payload.captions.slice(0, 240) : [],
     brollMode: String(payload.brollMode || 'cutaway').slice(0, 40),
+    allowSpriteOverlays: Boolean(payload.allowSpriteOverlays),
     awaitUserApproval: Boolean(payload.awaitUserApproval || payload.editFirst),
     approvedToRender: Boolean(payload.renderNow),
     visualizerConfig: payload.visualizerConfig && typeof payload.visualizerConfig === 'object'
@@ -7319,7 +7320,10 @@ function generateFallbackSongScenes(job, songMeta, analysis, visualStyle) {
 }
 
 async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, creds, onProgress) {
-  const count = Math.max(4, Math.min(60, Number(job.sceneCount) || 12));
+  const rawCount = Number(job.sceneCount) || 12;
+  const count = job.type === 'song' && !job.manualSceneCount
+    ? Math.max(8, Math.min(12, rawCount))
+    : Math.max(4, Math.min(60, rawCount));
   const duration = Math.max(10, Number(job.durationSeconds) || 60);
   const zones = Array.isArray(analysis?.zones) ? analysis.zones : [];
   const base = String(creds?.baseUrl || UPSTREAM_BASE).replace(/\/+$/, '');
@@ -7577,7 +7581,7 @@ async function runMediaJob(job) {
           progress: 8,
         });
         if (!job.manualSceneCount) {
-          const beatScenes = sceneCountForDuration(job.durationSeconds, analysis.bpm, 0);
+          const beatScenes = sceneCountForDuration(job.durationSeconds, analysis.bpm, 0, job.type);
           if (beatScenes !== job.sceneCount) {
             await updateMediaJob(job, {
               sceneCount: beatScenes,
@@ -8196,8 +8200,9 @@ async function runMediaJob(job) {
         progress: 75,
       });
     }
-    // Pro Captions + B-Roll timeline sync (auto captions generate if narration/lyrics/storyboard present)
-    if (job.studio && (!Array.isArray(job.captions) || !job.captions.length)) {
+    // Pro Captions + B-Roll timeline sync: story narration ya real song lyrics par hi auto captions banayein (filler prompt par nahi).
+    const hasLyricsForSong = job.type !== 'song' || Boolean(String(job.lyrics || '').trim());
+    if (job.studio && hasLyricsForSong && (!Array.isArray(job.captions) || !job.captions.length)) {
       const capTrack = ensureStudioTrackList(job).find((t) => t.type === 'caption');
       if (!capTrack?.muted) {
         generateJobProCaptions(job, { styleId: job.captionStyle || 'hormozi_pop' });
@@ -14492,7 +14497,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'CODE RULE: For any request to create/fix an app, website, code file, script or project, ALWAYS call write_file (and create_folder when needed). Write real complete files into the allowed folder. If the folder is empty, scaffold the whole project. Never only describe or paste code in chat without saving it.',
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
     'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
-    'ANTIGRAVITY PRO VIDEO EDITOR RULE: Work inside chat just like Antigravity/Claude Code using real tools step-by-step on BOTH Story Videos and MP3 Song Videos! Always: (1) if uploaded files exist, call analyze_media first; (2) call list_editing_templates if the user wants to browse the 120 Pro templates or match the best template for the topic/mood; (3) call create_video_studio_project (with templateId, captionStyle, brollMode, audioPath if MP3 given, storyText if story written, and renderNow=false so it prepares scenes/voice/song visuals on Timeline first!); (4) call add_broll_clip and generate_pro_captions (or apply_editing_template / edit_timeline_clip) to add Pro B-Roll cutaways/PIPs and styled timed Pro Captions onto the live Timeline; (5) Summarize what is ready on each Timeline track (Template out of 120, Scenes, B-Roll, Pro Captions, Audio) and STOP before final MP4 render — invite user to inspect Studio Timeline or edit via chat, and ONLY call render_video_job AFTER user explicitly confirms "done" or "render karo"!',
+    'ANTIGRAVITY PRO VIDEO EDITOR RULE: Work inside chat just like Antigravity/Claude Code using real tools step-by-step on BOTH Story Videos and MP3 Song Videos! Always: (1) if uploaded files exist ([ATTACHED_MEDIA ...]), call analyze_media first; (2) call list_editing_templates if the user wants to browse the 120 Pro templates or match the best clean template for the mood; (3) call create_video_studio_project (with templateId, captionStyle, brollMode, audioPath if MP3 given, storyText if story written, and renderNow=false so it prepares scenes/voice/song visuals on Timeline first! Note: Song videos automatically generate 10-12 crisp high-quality images across the whole 1-5 min track for fast, rich output — NEVER add messy sprite/box overlays unless user explicitly asks for rain/snow/particles; use generate_pro_captions ONLY on stories or when song lyrics/captions are explicitly requested!); (4) optionally call add_broll_clip (on real B-Roll cues) or generate_pro_captions (only for stories or requested captions) or apply_editing_template; (5) Summarize what is ready on Timeline tracks and STOP before final MP4 render — invite user to preview Studio Timeline and ONLY call render_video_job AFTER user confirms "done" or "render karo"!',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
       : 'Permission mode: ask before running shell commands, starting apps or pushing to git.',
@@ -15407,6 +15412,12 @@ function normalizeStudioAssets(input = []) {
 function sceneCountForDuration(durationSeconds, bpm = 0, manual = 0, type = 'story') {
   if (manual > 0) return Math.min(60, Math.max(2, Math.round(manual)));
   const sec = Math.max(5, Number(durationSeconds) || 30);
+  // Songs (even 4-6 min MP3s) use 10 to 12 high-quality images cleanly paced across the whole track so generation is crisp & fast!
+  if (String(type || '') === 'song') {
+    if (sec >= 210) return 12;
+    if (sec >= 90) return 10;
+    return Math.max(4, Math.min(10, Math.round(sec / 10)));
+  }
   const isNarrative = !bpm && ['story', 'cartoon', 'meme'].includes(String(type || 'story'));
   // Long story (3-10 min) holds ~8.5-10s per scene (~20 spoken words) for smooth peaceful narration instead of 5s rapid flicker.
   const secondsPerScene = bpm > 130 ? 3.5 : (bpm > 90 ? 4.2 : (isNarrative && sec >= 180 ? (sec >= 480 ? 10.0 : 9.0) : (isNarrative && sec >= 120 ? 7.5 : 5.0)));
@@ -16608,9 +16619,7 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   if (fx.has('vignette')) apply('vignette=PI/4.5');
   if (fx.has('fade')) apply('colorlevels=romin=0.06:bomin=0.06');
   if (fx.has('glitch')) {
-    // drawbox me w/h box ke apne options hain — input size ke liye iw/ih lagana zaroori hai.
-    apply(`drawbox=x=0:y='ih*0.24':w=iw:h=7:color=cyan@0.35:t=fill:enable='gt(mod(t,2.4),2.1)'`);
-    apply(`drawbox=x=0:y='ih*0.62':w=iw:h=5:color=magenta@0.3:t=fill:enable='gt(mod(t,3.1),2.8)'`);
+    apply(`chromashift=cbh=8:crh=-8:enable='gt(mod(t\\,2.2)\\,2.04)'`);
   }
   if (fx.has('glow') || fx.has('dreamy')) {
     const left = `s${sceneIndex}glowA`;
@@ -16641,6 +16650,28 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   return { filters, current, count: sequence + (extended.seq || 0) };
 }
 
+function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60) {
+  const beat = studioBeatSeconds(bpm);
+  const raw = (Array.isArray(peaks) ? peaks : [])
+    .map((n) => Number(n))
+    .filter((n) => Number.isFinite(n) && n >= 0 && n <= Math.max(10, Number(duration) || 600))
+    .sort((a, b) => a - b);
+  // Pick strongest well-spaced kick spikes (up to 42 peaks) so filter_complex stays fast and synced to the real MP3 beats
+  const chosen = [];
+  for (const p of raw) {
+    if (!chosen.length || p - chosen[chosen.length - 1] >= 0.34) {
+      chosen.push(p);
+      if (chosen.length >= 42) break;
+    }
+  }
+  if (chosen.length >= 4) {
+    const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.16).toFixed(2)})*exp(-14*(t-${p.toFixed(2)}))`);
+    return `min(1\\,${terms.join('+')})`;
+  }
+  const bStr = beat.toFixed(3);
+  return `lt(mod(t\\,${bStr})\\,0.15)*exp(-14*mod(t\\,${bStr}))`;
+}
+
 function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720) {
   const filters = [];
   const beatEligible = isBeatEligibleMediaJob(job);
@@ -16648,71 +16679,50 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
   const ids = new Set(beatEligible ? rawIds : rawIds.filter((id) => !STUDIO_BEAT_VISUALIZERS.has(id)));
   const vcfg = beatEligible ? (job.visualizerConfig || {}) : {};
   const kickMode = beatEligible ? String(vcfg.kickMode || '').toLowerCase() : '';
-  if (!ids.size && !kickMode) return { filters, current: startLabel };
+  const hasShakeFx = beatEligible && (
+    kickMode === 'shake_flicker'
+    || kickMode === 'shake'
+    || ids.has('shake')
+    || (Array.isArray(job.fx) && job.fx.some((f) => /shake/i.test(String(f))))
+    || (Array.isArray(job.motionFx) && job.motionFx.some((m) => /kick_shake|drill|jitter|drop|tandav/i.test(String(m))))
+  );
+  const hasFlickerFx = beatEligible && (
+    /flicker/i.test(kickMode)
+    || ids.has('flicker')
+    || ids.has('glowpulse')
+    || (Array.isArray(job.fx) && job.fx.some((f) => /flicker/i.test(String(f))))
+  );
+  if (!ids.size && !kickMode && !hasShakeFx && !hasFlickerFx) return { filters, current: startLabel };
   let current = startLabel;
   let sequence = 0;
   const beat = studioBeatSeconds(bpm);
   const wave = `2*PI*t/${beat.toFixed(3)}`;
-  // Strict 140ms Kick Gate: 0 motion between kick hits, crisp spring decay only on kick
-  const kickGate = `lt(mod(t,${beat.toFixed(3)}),0.14)`;
-  const kickDecay = `exp(-14*mod(t,${beat.toFixed(3)}))*${kickGate}`;
+  const envExpr = buildBeatPeakEnvelopeExpr(job?.analysis?.peaks, bpm, job?.durationSeconds);
   const apply = (chain) => {
     const label = `s${sceneIndex}v${sequence += 1}`;
     filters.push(`[${current}]${chain}[${label}]`);
     current = label;
   };
-  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || (!kickMode && ids.has('shake') && !ids.has('bounce'));
-  const explicitBounce = kickMode === 'bounce_flicker' || kickMode === 'bounce' || (!kickMode && !explicitShake && ids.has('bounce'));
-  const explicitFlicker = /flicker/i.test(kickMode) || ids.has('flicker');
+  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || (!kickMode && hasShakeFx);
+  const explicitFlicker = hasFlickerFx;
 
-  // Mutually exclusive: EITHER Kick-Only Shake OR Kick-Only Bounce (never continuous jitter)
+  // Pro Antigravity Beat Shake: pre-scale 1.08x so zero black edge leaks, damped spring impulse synced directly to real audio kick peaks!
   if (explicitShake) {
+    const sw = Math.round(width * 1.08) & ~1;
+    const sh = Math.round(height * 1.08) & ~1;
     apply(
-      `crop=w='iw*0.92':h='ih*0.92'`
-      + `:x='(iw-ow)/2+16*sin(t*42)*${kickGate}'`
-      + `:y='(ih-oh)/2+12*cos(t*49)*${kickGate}',scale=${width}:${height}:flags=bilinear,setsar=1`,
+      `scale=${sw}:${sh}:flags=bilinear,`
+      + `crop=w=${width}:h=${height}`
+      + `:x='(iw-ow)/2+(iw-ow)*0.40*(${envExpr})*cos(t*32)'`
+      + `:y='(ih-oh)/2+(ih-oh)*0.36*(${envExpr})*sin(t*39)':exact=1,setsar=1`,
     );
-  } else if (explicitBounce) {
-    apply(`drawbox=x='iw/2-46':y='ih-24':w=92:h=4:color=cyan@0.55:t=fill:enable='${kickGate}'`);
   }
+  // Pro Antigravity Beat Flicker: cinema hue brightness + saturation flash on real audio beats (zero eq filter crash, zero milky drawbox!)
   if (explicitFlicker) {
-    apply(`eq=brightness='0.16*${kickDecay}':contrast='1+0.14*${kickDecay}':eval=frame`);
-    apply(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.12:t=fill:enable='${kickGate}'`);
-  }
-  if (ids.has('pulse')) {
-    apply(`drawbox=x='iw*0.025':y='ih*0.045':w='iw*0.95':h='ih*0.91':color='0x7cf7ff@0.38':t=7:enable='${kickGate}'`);
-  }
-  if (ids.has('eqbars')) {
-    for (let bar = 0; bar < 6; bar += 1) {
-      const phase = `sin(${wave}+${bar * 0.8})`;
-      apply(`drawbox=x='iw*${((bar + 1) / 7).toFixed(3)}-7':y='ih*0.7':w=14:h='ih*(0.04+0.24*abs(${phase}))':color='0xff4fd8@0.42':t=fill`);
-    }
-  }
-  if (ids.has('orbit')) {
-    apply(`drawbox=x='iw/2+(iw*0.31)*cos(${wave})':y='ih/2+(ih*0.27)*sin(${wave})':w=16:h=16:color='0xffd166@0.6':t=fill`);
-  }
-  if (ids.has('glitch')) {
-    apply(`drawbox=x=0:y='ih*0.2':w=iw:h=8:color=cyan@0.38:t=fill:enable='${kickGate}'`);
-    apply(`drawbox=x=0:y='ih*0.51':w=iw:h=5:color=magenta@0.34:t=fill:enable='${kickGate}'`);
-  }
-  if (ids.has('sparkle')) {
-    for (let dot = 0; dot < 4; dot += 1) {
-      const phase = `${wave}+${dot * 1.4}`;
-      apply(`drawbox=x='iw*(${((dot + 1) / 5).toFixed(2)}+0.08*sin(${phase}))':y='ih*(0.2+0.12*cos(${phase}))':w=9:h=9:color=white@0.7:t=fill:enable='gt(sin(${phase}),0.4)'`);
-    }
-  }
-  if (ids.has('glowpulse')) {
-    apply(`drawbox=x='iw*0.018':y='ih*0.03':w='iw*0.964':h='ih*0.94':color='0x9ef01a@0.28':t=10:enable='${kickGate}'`);
+    apply(`hue=b='2.1*(${envExpr})':s='1+0.26*(${envExpr})'`);
   }
   if (ids.has('chroma')) {
-    apply('chromashift=cbh=5:crh=-5');
-    apply(`drawbox=x=0:y=0:w=iw:h=ih:color='0x4361ee@0.09':t=fill:enable='${kickGate}'`);
-  }
-  if (ids.has('wavelength')) {
-    for (let line = 0; line < 3; line += 1) {
-      const phase = `${wave}+${line * 2.1}`;
-      apply(`drawbox=x='iw/2+(iw*0.34)*sin(${phase})':y='ih*0.16':w=5:h='ih*0.68':color='0x48cae4@0.4':t=fill`);
-    }
+    apply('chromashift=cbh=4:crh=-4');
   }
   return { filters, current, count: sequence };
 }
@@ -16916,9 +16926,10 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     } catch { /* skip broken visualizer sprite cleanly */ }
   }
 
-  // Particle / Weather / Sunray / Moon / Glass PNG sprite overlays (global job.fx + per-scene enable windows, max 8 unique inputs)
+  // Particle / Weather PNG sprite overlays: ONLY attach when user explicitly requested sprite overlays (never clutter clean Song/Story frames!)
   const spriteOverlays = [];
-  if (!fxTrackInactive && (job.studio || job.type === 'song' || scenes.some((s) => Array.isArray(s.fx) && s.fx.length)) && !simple && !plain) {
+  const wantsExplicitSprites = Boolean(job.allowSpriteOverlays || /\b(snowfall|monsoon\s+rain|confetti|petals|fireflies|aurora\s+overlay)\b/i.test(job.prompt || ''));
+  if (!fxTrackInactive && wantsExplicitSprites && !simple && !plain) {
     const globalFxSet = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
     const spriteSpecMap = new Map();
     const registerSprite = (item, always, win) => {
