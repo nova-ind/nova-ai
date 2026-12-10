@@ -7304,17 +7304,88 @@ function songVisualDirection({ language = '', songType = '', isDevotional = fals
   const rapHit = /rap|rapper|hip hop|hiphop|freestyle|drill|bars|flow|mc\b|रैप/.test(combined) || /rap/i.test(songType);
   const punjabiHit = /punjabi|gurmukhi|bhangra|dhol|pind|jatt|gidda|boliyan|ਪੰਜਾਬੀ|ਭੰਗੜਾ/.test(combined);
 
-  // 1. Drill Bhakti (Shiva / Devotional + Drill/Trap or fast tempo >= 105)
-  if ((shivaHit || isDevotional || hanumanHit) && (drillHit || (isDevotional && bpm >= 105))) {
+function isHighEnergyBeatSong(job = {}) {
+  const source = [
+    job?.songGenre,
+    job?.regionFeel,
+    job?.mood,
+    job?.category,
+    job?.songProfile?.visualStyle,
+    job?.songProfile?.songType,
+    job?.prompt,
+    job?.audioName,
+    job?.templateId,
+  ].filter(Boolean).join(' ').toLowerCase();
+  return /\b(drill|uk\s*drill|trap|808|rap|hip[- ]?hop|phonk|edm|cyberpunk|synthwave|club|party|rave|bhangra|tandav.*808|metal|gym|beat\s*sync|kick\s*shake|shake|flicker)\b/i.test(source);
+}
+
+function isCalmNonShakeSong(job = {}) {
+  const explicitKick = String(job?.visualizerConfig?.kickMode || '').trim().toLowerCase();
+  if (explicitKick === 'none') return true;
+  if (['shake_flicker', 'shake', 'bounce_flicker', 'bounce'].includes(explicitKick)) return false;
+  if (job?.visualizerConfig?.enabled) return false;
+  const vis = Array.isArray(job?.visualizers) ? job.visualizers.map((x) => String(x).toLowerCase()) : [];
+  if (vis.some((v) => ['shake', 'bounce', 'flicker'].includes(v))) return false;
+  if (isHighEnergyBeatSong(job)) return false;
+
+  const source = [
+    job?.songGenre,
+    job?.regionFeel,
+    job?.mood,
+    job?.songProfile?.visualStyle,
+    job?.songProfile?.songType,
+    job?.prompt,
+    job?.audioName,
+  ].filter(Boolean).join(' ').toLowerCase();
+  if (/\b(bhakti|bhajan|aarti|kirtan|chalisa|mantra|stuti|devotional|dharmik|sanatan|mandir|shiva|mahadev|bholenath|krishna|radha|ram|hanuman|durga|ganesh|sufi|qawwali|classical|shastriya|raag|raga|ghazal|lofi|lo-fi|sad|emotional|heartbreak|melancholy|romantic|ishq|pyar|mohabbat|love|meditation|ambient|nature|peaceful|calm|acoustic|instrumental|story|kahani)\b|[\u0900-\u097F]*(?:भक्ति|भजन|आरती|कीर्तन|चालीसा|मंत्र|धार्मिक|शांति)/i.test(source)) {
+    return true;
+  }
+  return false;
+}
+
+const FRESH_SONG_STYLE_PACKS = {
+  devotional: [
+    { name: 'Golden Mandir Glow', fx: ['luxury_gold', 'glow', 'sharpen'], transitions: ['dissolve', 'fade', 'circleopen', 'smoothleft', 'radial'], motionFx: ['zoom_in_slow', 'pan_right_slow', 'orbit_cw_gentle', 'zoom_out_slow'], kickMode: 'none' },
+    { name: 'Sacred Sunrise Cinema', fx: ['sunset', 'cinematic', 'vibrant'], transitions: ['fade', 'wiperight', 'horzopen', 'dissolve', 'smoothup'], motionFx: ['pan_left_slow', 'float_dreamy', 'zoom_in_slow', 'orbit_ccw_gentle'], kickMode: 'none' },
+    { name: 'Pure Crisp Darshan', fx: ['vibrant', 'sharpen', 'glow'], transitions: ['circleopen', 'vertopen', 'radial', 'dissolve', 'fade'], motionFx: ['zoom_in_medium', 'pan_diag_bl_tr_slow', 'zoom_out_slow', 'orbit_cw_gentle'], kickMode: 'none' },
+    { name: 'Moonlit Sanctum Peace', fx: ['cool', 'glow', 'cinematic'], transitions: ['dissolve', 'smoothright', 'circleclose', 'horzopen', 'fade'], motionFx: ['orbit_cw_gentle', 'zoom_in_slow', 'pan_right_slow', 'breath_soft'], kickMode: 'none' },
+  ],
+  calm: [
+    { name: 'Warm Velvet Cinema', fx: ['sunset', 'warm', 'cinematic'], transitions: ['dissolve', 'smoothleft', 'circleopen', 'fade', 'wiperight'], motionFx: ['zoom_in_slow', 'orbit_cw_gentle', 'pan_left_slow', 'float_dreamy'], kickMode: 'none' },
+    { name: 'Teal & Amber Story', fx: ['tealorange', 'vignette', 'sharpen'], transitions: ['fade', 'radial', 'smoothdown', 'dissolve', 'diagtl'], motionFx: ['zoom_out_slow', 'pan_right_slow', 'zoom_in_medium', 'orbit_ccw_gentle'], kickMode: 'none' },
+    { name: 'Vivid Golden Hour', fx: ['vibrant', 'glow', 'cinematic'], transitions: ['circleopen', 'wipeleft', 'smoothup', 'dissolve', 'fade'], motionFx: ['pan_diag_tl_br_slow', 'zoom_in_slow', 'float_dreamy', 'pan_left_slow'], kickMode: 'none' },
+    { name: 'Crisp Emerald Horizon', fx: ['cool', 'sharpen', 'cinematic'], transitions: ['dissolve', 'vertopen', 'wiperight', 'smoothleft', 'fade'], motionFx: ['zoom_in_slow', 'orbit_cw_gentle', 'zoom_out_slow', 'pan_right_slow'], kickMode: 'none' },
+  ],
+  energy: [
+    { name: 'Drill 808 Punch', fx: ['cinematic', 'vignette', 'sharpen'], transitions: ['fadefast', 'slideleft', 'wipeleft', 'zoomin', 'pixelize'], motionFx: ['beat_kick_shake', 'zoom_in_medium', 'beat_thump_hard'], kickMode: 'shake_flicker' },
+    { name: 'Neon Hyper Strobe', fx: ['neon', 'vibrant', 'glow'], transitions: ['fadewhite', 'radial', 'circleopen', 'wiperight', 'zoomin'], motionFx: ['beat_thump_hard', 'orbit_cw_gentle', 'beat_kick_shake'], kickMode: 'bounce_flicker' },
+    { name: 'Royal Swagger Bounce', fx: ['luxury_gold', 'vibrant', 'sharpen'], transitions: ['wiperight', 'smoothup', 'diagtl', 'zoomin', 'fadefast'], motionFx: ['beat_thump_soft', 'pan_right_medium', 'beat_thump_hard'], kickMode: 'bounce_flicker' },
+  ],
+};
+
+function pickFreshSongStyleConfig(job = {}, profile = null) {
+  const src = `${job?.songGenre || ''} ${job?.mood || ''} ${profile?.visualStyle || ''} ${job?.prompt || ''}`.toLowerCase();
+  const isDevotional = /\b(bhakti|bhajan|aarti|kirtan|chalisa|mantra|devotional|shiva|krishna|ram|hanuman|durga|ganesh|temple|mandir)\b|[\u0900-\u097F]*(?:भक्ति|भजन|आरती|मंदिर)/i.test(src);
+  const calm = isCalmNonShakeSong(job);
+  const energy = !calm && isHighEnergyBeatSong({ ...job, songProfile: profile || job?.songProfile });
+  const bucket = isDevotional && !energy
+    ? FRESH_SONG_STYLE_PACKS.devotional
+    : (energy ? FRESH_SONG_STYLE_PACKS.energy : FRESH_SONG_STYLE_PACKS.calm);
+  const seed = Math.abs(Math.floor(Date.now() / 1000) + String(job?.id || job?.prompt || '').split('').reduce((a, c) => a + c.charCodeAt(0), 0));
+  return bucket[seed % bucket.length];
+}
+
+// 1. Drill Bhakti ONLY when explicit drill/trap/808/tandav keywords exist — calm bhajans never get forced into shake mode!
+  if ((shivaHit || isDevotional || hanumanHit) && drillHit) {
     return {
       visualStyle: 'drill_bhakti',
       visualStyleLabel: 'Drill Bhakti (Mahadev / Devotional Drill)',
       mood: 'bhakti',
       songType: 'drill_bhakti',
-      fx: ['glow', 'filmgrain', 'shake', 'dramatic'],
+      fx: ['glow', 'sharpen', 'dramatic'],
       transitions: ['fadefast', 'slideleft', 'wipeleft', 'zoomin'],
       visualizers: ['bounce', 'flicker'],
-      direction: 'Devotional DRILL music video: Cinematic Lord Shiva (Bholenath) with fierce divine aura, tandav pose on stormy Kashi ghats, glowing trishul and damru with sparks, crescent moon illuminating thunderous monsoon clouds, saffron flags waving vigorously in the storm, devotees playing heavy dhols, golden embers in the night air, 808 bass camera punch, epic high contrast cinematography, 35mm film grain, consistent divine face across every scene.',
+      direction: 'Devotional DRILL music video: Cinematic Lord Shiva (Bholenath) with fierce divine aura, tandav pose on Kashi ghats, glowing trishul and damru with golden sparks, saffron flags waving, devotees playing dhols, epic crisp contrast cinematography.',
     };
   }
 
@@ -7920,18 +7991,35 @@ async function runMediaJob(job) {
           job.storyAudioText = job.audioTranscript;
           job.mood = profile.mood || job.mood;
           job.songDirection = profile.direction;
-          if (Array.isArray(profile.recommendedFx) && profile.recommendedFx.length && !job.templateId) {
-            const cleanRec = profile.recommendedFx.filter((f) => {
+          const freshPack = pickFreshSongStyleConfig(job, profile);
+          if (!job.templateId) {
+            const cleanRec = [...new Set([...(freshPack?.fx || []), ...(profile.recommendedFx || [])])].filter((f) => {
               const cfg = STUDIO_FX_CATALOG.find((x) => x.id === String(f).toLowerCase());
-              return job.allowSpriteOverlays || !cfg?.sprite;
+              return !['softblur', 'filmgrain'].includes(String(f).toLowerCase()) && (job.allowSpriteOverlays || !cfg?.sprite);
             });
-            if (cleanRec.length) job.fx = [...new Set([...cleanRec, ...(job.fx || [])])].slice(0, 12);
+            if (cleanRec.length) job.fx = cleanRec.slice(0, 8);
           }
-          if (Array.isArray(profile.recommendedTransitions) && profile.recommendedTransitions.length) {
+          if (Array.isArray(freshPack?.transitions) && freshPack.transitions.length) {
+            job.transitions = freshPack.transitions;
+          } else if (Array.isArray(profile.recommendedTransitions) && profile.recommendedTransitions.length) {
             job.transitions = profile.recommendedTransitions;
           }
-          // Visualizers opt-in only: song video par tabhi lagao jab user khud select/enable kare!
-          if ((job.visualizerConfig?.enabled || (Array.isArray(job.visualizers) && job.visualizers.length))
+          if (Array.isArray(freshPack?.motionFx) && freshPack.motionFx.length && (!Array.isArray(job.motionFx) || job.motionFx[0] === 'auto_cinematic')) {
+            job.motionFx = freshPack.motionFx;
+          }
+          if (!job.visualizerConfig || !job.visualizerConfig.kickMode) {
+            job.visualizerConfig = {
+              enabled: Boolean(job.visualizerConfig?.enabled || job.type === 'visualizer'),
+              kickMode: freshPack?.kickMode || (isCalmNonShakeSong(job) ? 'none' : 'bounce_flicker'),
+              flicker: (freshPack?.kickMode || '') !== 'none' && !isCalmNonShakeSong(job),
+              sensitivity: 0.42,
+            };
+          }
+          // For devotional/bhajan/calm songs, ensure shake/flicker visualizers stay off unless user explicitly turned them on!
+          if (isCalmNonShakeSong(job)) {
+            job.fx = (job.fx || []).filter((f) => f !== 'shake' && f !== 'flicker');
+            job.visualizers = [];
+          } else if ((job.visualizerConfig?.enabled || (Array.isArray(job.visualizers) && job.visualizers.length))
               && Array.isArray(profile.recommendedVisualizers) && profile.recommendedVisualizers.length) {
             job.visualizers = [...new Set([...(job.visualizers || []), ...profile.recommendedVisualizers])];
           } else if (!job.visualizerConfig?.enabled) {
@@ -14241,6 +14329,8 @@ async function runTool(name, args, root = WORKSPACE) {
       const mood = isComedy ? 'comedy' : 'auto';
       const renderNow = Boolean(args.renderNow && args.__renderApproved);
       const waitForPrep = args.wait !== false;
+      const calmSong = isCalmNonShakeSong({ category, prompt: promptText });
+      const freshStyle = ['song', 'visualizer'].includes(type) ? pickFreshSongStyleConfig({ category, prompt: promptText }) : null;
       const job = await createMediaJob({
         prompt: promptText,
         storyText: args.storyText ? String(args.storyText).slice(0, 20_000) : '',
@@ -14259,12 +14349,12 @@ async function runTool(name, args, root = WORKSPACE) {
         templateId: matchedTpl?.id || args.templateId || null,
         captionStyle: args.captionStyle || matchedTpl?.captionStyle || 'hormozi_pop',
         brollMode: args.brollMode || matchedTpl?.brollMode || 'cutaway',
-        fx: Array.isArray(args.fx) && args.fx.length ? args.fx : (matchedTpl?.fx || preset.fx),
-        transitions: Array.isArray(args.transitions) && args.transitions.length ? args.transitions : (matchedTpl?.transitions || preset.transitions),
-        motionFx: Array.isArray(args.motionFx) && args.motionFx.length ? args.motionFx : (matchedTpl?.motionFx || ['kenburns']),
+        fx: Array.isArray(args.fx) && args.fx.length ? args.fx : (matchedTpl?.fx || freshStyle?.fx || preset.fx),
+        transitions: Array.isArray(args.transitions) && args.transitions.length ? args.transitions : (matchedTpl?.transitions || freshStyle?.transitions || preset.transitions),
+        motionFx: Array.isArray(args.motionFx) && args.motionFx.length ? args.motionFx : (matchedTpl?.motionFx || freshStyle?.motionFx || ['kenburns']),
         visualizers: Array.isArray(args.visualizers) && args.visualizers.length ? args.visualizers : preset.visualizers,
         visualizerConfig: args.visualizerConfig || (['song', 'visualizer'].includes(type)
-          ? { enabled: type === 'visualizer', kickMode: 'shake_flicker', flicker: true, sensitivity: 0.42 }
+          ? { enabled: type === 'visualizer', kickMode: calmSong ? 'none' : (freshStyle?.kickMode || 'bounce_flicker'), flicker: !calmSong && (freshStyle?.kickMode || '') !== 'none', sensitivity: 0.42 }
           : null),
         audioFx: Array.isArray(args.audioFx) && args.audioFx.length ? args.audioFx : (matchedTpl?.audioFx || []),
         bpm: Number(args.bpm) || 0,
@@ -17094,8 +17184,8 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   if (fx.has('neon')) apply('huesaturation=saturation=0.34,chromashift=cbh=4:crh=-4');
   if (fx.has('chromatic')) apply('chromashift=cbh=6:crh=-6');
   if (fx.has('sharpen')) apply('unsharp=5:5:0.7');
-  if (fx.has('softblur') || fx.has('dreamy')) apply('gblur=sigma=2.2');
-  if (fx.has('filmgrain') || fx.has('vhs')) apply('noise=alls=5:allf=t+u');
+  if (fx.has('softblur')) apply('gblur=sigma=1.6');
+  if (fx.has('filmgrain') || fx.has('vhs')) apply('noise=alls=4:allf=t+u');
   if (fx.has('pixelate')) apply('pixelize=pix=32');
   if (fx.has('vignette')) apply('vignette=PI/4.5');
   if (fx.has('fade')) apply('colorlevels=romin=0.06:bomin=0.06');
@@ -17177,8 +17267,12 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
     || (Array.isArray(job.fx) && job.fx.some((f) => /shake/i.test(String(f))))
     || (Array.isArray(job.motionFx) && job.motionFx.some((m) => /kick_shake|drill|jitter|drop|tandav/i.test(String(m))))
   );
-  // Default for any Song/Music/Visualizer job: punchy Antigravity Beat Bounce + Kick Shake + Light Flicker!
-  const kickMode = explicitKick || (hasShakeCue || job.type === 'song' || job.type === 'visualizer' ? 'shake_flicker' : 'bounce_flicker');
+  // Calm/Devotional/Bhajan/Sufi/Romantic/Sad songs flow peacefully with ZERO shake/flicker unless explicitly requested!
+  const calmSong = isCalmNonShakeSong(job);
+  if (calmSong && !explicitKick && !ids.has('shake') && !ids.has('bounce') && !ids.has('flicker')) {
+    return { filters, current: startLabel, count: 0 };
+  }
+  const kickMode = explicitKick || (calmSong ? 'none' : (hasShakeCue ? 'shake_flicker' : (isHighEnergyBeatSong(job) ? 'bounce_flicker' : 'none')));
   const explicitBounce = kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || ids.has('bounce');
   const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || ids.has('shake') || hasShakeCue;
   const explicitFlicker = /flicker/i.test(kickMode) || ids.has('flicker') || ids.has('glowpulse') || (Array.isArray(job.fx) && job.fx.some((f) => /flicker/i.test(String(f))));

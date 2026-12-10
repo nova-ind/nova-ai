@@ -4478,14 +4478,20 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   const jobIsStoryLike = ['story', 'cartoon', 'meme'].includes(String(job?.type || ''));
   const allowsBeatViz = vizEnabled || (job ? (['song', 'visualizer'].includes(String(job.type || '')) || (Boolean(job.audioPath) && !jobIsStoryLike)) : hasMusicAudio);
 
+  const moodSrc = [job?.songGenre, job?.mood, job?.songProfile?.visualStyle, job?.prompt, job?.audioName].filter(Boolean).join(' ').toLowerCase();
+  const isCalmSong = /\b(bhakti|bhajan|aarti|kirtan|chalisa|mantra|devotional|shiva|mahadev|krishna|radha|ram|hanuman|sufi|qawwali|classical|raag|lofi|sad|emotional|romantic|meditation|peaceful|nature|story)\b/i.test(moodSrc)
+    && !/\b(drill|trap|rap|hip[- ]?hop|phonk|bhangra|edm|club|party|shake|808|flicker)\b/i.test(moodSrc);
+
   let kickMode = vizEnabled
-    ? String(activeVizCfg?.kickMode || 'shake_flicker')
+    ? String(activeVizCfg?.kickMode || (isCalmSong ? 'none' : 'bounce_flicker'))
     : !allowsBeatViz
       ? 'none'
-      : String(activeVizCfg?.kickMode || (
+      : String(job?.visualizerConfig?.kickMode || (
         (fxIds.has('shake') || visSet.has('shake') || /kick_shake|drill|jitter|drop|tandav/i.test(motionId))
           ? 'shake_flicker'
-          : (visSet.has('bounce') ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce') : 'shake_flicker')
+          : (visSet.has('bounce')
+            ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
+            : (isCalmSong ? 'none' : (/drill|trap|rap|phonk|edm|club|bhangra/i.test(moodSrc) ? 'shake_flicker' : 'none')))
       ));
 
   const wantsShake = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'shake' || fxIds.has('shake') || visSet.has('shake'));
