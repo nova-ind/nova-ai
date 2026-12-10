@@ -2730,7 +2730,7 @@ async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
 
   // "ai video banao" -> seedha AI video generate kare (story/song video editing start NA kare).
   if (wantsAiClip && !wantsVideoEdit) {
-    await generateVideo(chat, text);
+    await generateVideo(chat, text, lastUser?.images?.[0] || '');
     return;
   }
 
@@ -9810,7 +9810,7 @@ async function startVideoJob(chat, prompt, audioAttachment, forcedMode = '', for
   toast('Video job chal raha hai — progress chat me dikhega');
 }
 
-async function generateVideo(chat, prompt) {
+async function generateVideo(chat, prompt, imageDataUrl = '') {
   const model = settings.mediaModels?.video || DEFAULT_SETTINGS.mediaModels.video || 'ltx';
   const entry = mediaModelEntry('video', model);
   const provider = (entry?.provider && entry.provider !== 'auto')
@@ -9839,9 +9839,12 @@ async function generateVideo(chat, prompt) {
       body: JSON.stringify({
         prompt,
         model,
-        duration: Number(settings.videoDuration) || 5,
+        duration: Number(settings.videoDuration) || 4,
         ratio: settings.videoRatio || '16:9',
         provider,
+        imageDataUrl: imageDataUrl || '',
+        imageModel: settings.mediaModels?.image || DEFAULT_SETTINGS.mediaModels.image,
+        imageProvider: studioImageProvider() || settings.imageProvider || DEFAULT_SETTINGS.imageProvider,
       }),
     });
     const data = await response.json().catch(() => ({}));

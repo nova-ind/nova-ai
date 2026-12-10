@@ -5555,40 +5555,153 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
   return pool;
 }
 
+async function polishMiniVideoPrompt(rawPrompt, options = {}) {
+  const clean = String(rawPrompt || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const hasNonAscii = /[^\x20-\x7E]/.test(clean) || /\b(ek|banao|bnao|karke|dikhao|ladki|ladka|gaon|mandir|barish|sher|jungle|kahani|chalti|daud)\b/i.test(clean);
+  let enriched = clean;
+  const key = String(options.nvidiaKey || options.nvidiaKeys?.[0] || mediaKeyVault.nvidia?.[0] || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  const base = UPSTREAM_BASE;
+  if (key && (hasNonAscii || clean.split(/\s+/).length < 10)) {
+    try {
+      const resp = await fetchModelCompletionWithRetry(
+        `${base}/chat/completions`,
+        key,
+        {
+          model: DEFAULT_MODEL || 'minimaxai/minimax-m3.1-flash',
+          messages: [
+            {
+              role: 'system',
+              content: 'Rewrite the user video idea into ONE vivid, crisp English text-to-video / image-to-video motion prompt (22-45 words). Describe clear visual subject, authentic cultural/Indian details when implied, specific camera movement (dolly, tracking shot, slow pan), rich natural lighting, and visible continuous motion. Reply ONLY with the plain English prompt sentence, no quotes.',
+            },
+            { role: 'user', content: clean },
+          ],
+          temperature: 0.45,
+          max_tokens: 140,
+          chat_template_kwargs: { enable_thinking: false },
+        },
+        15_000,
+        1,
+      );
+      const out = String(resp?.choices?.[0]?.message?.content || '').trim().replace(/^["']|["']$/g, '');
+      if (out && out.length >= 16) enriched = out;
+    } catch { /* fallback cleanly below */ }
+  }
+  return enforceFamilySafePrompt(enforceIndianSceneDetail(enriched, { type: 'story', prompt: clean }));
+}
+
+async function isVideoClipFrozenOrCorrupt(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 140_000) return true;
+  try {
+    const bin = await ffmpegExecutable('ffmpeg');
+    if (!bin) return false;
+    const tmpDir = path.join(WORKSPACE, 'analysis');
+    await mkdir(tmpDir, { recursive: true });
+    const tmpFile = path.join(tmpDir, `chk-${Date.now()}-${randomBytes(2).toString('hex')}.mp4`);
+    await writeFile(tmpFile, bytes);
+    const { stderr } = await new Promise((resolve) => {
+      const proc = spawn(bin, ['-i', tmpFile, '-vf', 'scale=160:-2,signalstats,metadata=print:key=lavfi.signalstats.YDIF', '-t', '3', '-f', 'null', '-']);
+      let err = '';
+      proc.stderr.on('data', (c) => { err += c.toString(); });
+      proc.on('close', () => resolve({ stderr: err }));
+    });
+    await rm(tmpFile, { force: true }).catch(() => {});
+    const ds = [...String(stderr || '').matchAll(/YDIF=([\d.]+)/g)].map((m) => Number(m[1]));
+    if (!ds.length) return false;
+    const avgD = ds.reduce((a, b) => a + b, 0) / ds.length;
+    return avgD < 0.65;
+  } catch {
+    return false;
+  }
+}
+
 async function generateVideoSmart(prompt, options = {}) {
   const model = String(options.model || DEFAULT_VIDEO_MODEL).trim() || DEFAULT_VIDEO_MODEL;
   const inferredProvider = inferVideoProviderFromModel(model);
   const requested = (options.provider && options.provider !== 'auto')
     ? options.provider
     : (inferredProvider || DEFAULT_VIDEO_PROVIDER);
-  // Auto: pehle model ka matched provider / configured API keys, phir LTX (always-free fallback).
-  const order = requested === 'auto'
-    ? [...(agnesApiKey ? ['agnes'] : []), ...(nvidiaApiKey ? ['nvidia'] : []), 'ltx']
-    : [requested];
+
+  const visualPrompt = await polishMiniVideoPrompt(prompt, options);
+  const effectiveOpts = { ...options };
+
+  // Decode attached user image dataUrl if provided, or generate a crisp FLUX/Gemini base image when ltx-image is chosen!
+  if (!effectiveOpts.imageBytes && effectiveOpts.imageDataUrl && /^data:image\/[^;]+;base64,/.test(String(effectiveOpts.imageDataUrl))) {
+    try {
+      const b64 = String(effectiveOpts.imageDataUrl).split(',')[1] || '';
+      const rawBuf = Buffer.from(b64, 'base64');
+      if (rawBuf.length > 512) effectiveOpts.imageBytes = rawBuf;
+    } catch { /* ignore bad dataUrl */ }
+  }
+  const prepareImageForMotion = async () => {
+    if (effectiveOpts.imageBytes || effectiveOpts.imagePath) return;
+    try {
+      const fakeJob = {
+        id: `mvid_${Date.now()}`,
+        type: 'story',
+        prompt,
+        imageModel: effectiveOpts.imageModel || DEFAULT_IMAGE_MODEL,
+        imageProvider: effectiveOpts.imageProvider || DEFAULT_IMAGE_PROVIDER,
+      };
+      const img = await generateVerifiedSceneImage({
+        job: fakeJob,
+        prompt: visualPrompt,
+        baseName: 'mini-ref',
+      });
+      if (img?.bytes && img.bytes.length > 512) {
+        effectiveOpts.imageBytes = img.bytes;
+        effectiveOpts.imageName = 'mini-ref.jpg';
+      }
+    } catch { /* fall back to text->video cleanly */ }
+  };
+
+  if (model === 'ltx-image') {
+    await prepareImageForMotion();
+  }
+
+  // Fallback chain: requested provider first, then configured API video providers, then LTX (auto upgrading to image->video if text->video freezes!)
+  const candidates = [];
+  const pushProv = (p) => { if (p && p !== 'pollinations' && !candidates.includes(p)) candidates.push(p); };
+  if (requested !== 'auto') pushProv(requested);
+  if (geminiKeyCandidates(effectiveOpts).length) pushProv('gemini');
+  if (grokKeyCandidates(effectiveOpts).length) pushProv('grok');
+  if (agnesKeyCandidates(effectiveOpts).length) pushProv('agnes');
+  if (nvidiaKeyCandidates(effectiveOpts).length && model.includes('cosmos')) pushProv('nvidia');
+  pushProv('ltx');
+
   let lastError = null;
-  for (const provider of order) {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (const provider of candidates) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
+        // On retry #2 for LTX text->video (or if first try produced a frozen gray clip), generate a sharp AI frame first and run image->video!
+        if (provider === 'ltx' && attempt === 1 && !effectiveOpts.imageBytes && !effectiveOpts.imagePath) {
+          await prepareImageForMotion();
+        }
         const bytes = await fetchMediaBytes(
           'video',
-          prompt,
-          model,
-          options.duration || 5,
+          visualPrompt,
+          provider === requested ? model : (provider === 'ltx' ? (effectiveOpts.imageBytes ? 'ltx-image' : 'ltx') : model),
+          options.duration || 4,
           provider,
           options.ratio || '16:9',
           options.job || null,
-          options,
+          effectiveOpts,
         );
-        return { bytes, provider, model };
+        const frozen = await isVideoClipFrozenOrCorrupt(bytes);
+        if (frozen) {
+          lastError = new Error(`${provider} returned near-static/low-motion video (${Math.round((bytes?.length || 0) / 1024)}KB)`);
+          continue;
+        }
+        return { bytes, provider, model: provider === requested ? model : (effectiveOpts.imageBytes ? 'ltx-image' : provider) };
       } catch (err) {
         lastError = err;
         const ltxBusy = /LTX-Video (error: null|queue busy|queue|stream|download)|queue unavailable|Space down|timed out/i.test(err.message);
-        if (!ltxBusy || attempt === 2) break;
-        await sleep(6000);
+        if (provider === 'ltx' && !ltxBusy && !/static|low-motion/i.test(err.message)) break;
+        if (attempt === 0 && provider === 'ltx') await sleep(3500);
       }
     }
   }
-  throw lastError || new Error('Koi video provider available nahi hai.');
+  throw lastError || new Error('Koi working AI video provider available nahi hai — Gemini/Grok/Agnes key add karein ya LTX-Video Image Motion try karein.');
 }
 
 async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, provider, ratio = '16:9', options = {}) {
@@ -13112,7 +13225,8 @@ function ltxImageFile(bytes, filename = 'scene.jpg') {
 
 async function generateLtxVideo(prompt, options = {}) {
   const SPACE = LTX_SPACE;
-  const duration = Math.min(8.5, Math.max(0.3, Number(options.duration) || 3));
+  // Distilled LTX produces crisp motion at 2-4s; 5-8s+ with CFG=1 collapses into static gray smear.
+  const duration = Math.min(4.0, Math.max(2.0, Number(options.duration) || 3.5));
   const portrait = options.ratio === '9:16';
   const headers = { 'content-type': 'application/json' };
   if (hfToken) headers.authorization = `Bearer ${hfToken}`;
@@ -13136,7 +13250,7 @@ async function generateLtxVideo(prompt, options = {}) {
 
   const data = [
     String(prompt || '').slice(0, 800),
-    'worst quality, blurry, distorted, watermark',
+    'worst quality, blurry, distorted, frozen static frame, watermark, deformed hands',
     imageFile,
     '',
     portrait ? 704 : 512,
@@ -13144,9 +13258,9 @@ async function generateLtxVideo(prompt, options = {}) {
     imageFile ? 'image-to-video' : 'text-to-video',
     duration,
     9,
-    42,
+    Math.floor(Math.random() * 1_000_000) || 42,
     true,
-    1,
+    2.5,
     true,
   ];
 
@@ -18253,7 +18367,14 @@ const server = http.createServer(async (req, res) => {
       const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
       try {
         const { bytes, provider: usedProvider, model: usedModel } = await generateVideoSmart(prompt, {
-          provider, model, duration, ratio, ...keys,
+          provider,
+          model,
+          duration,
+          ratio,
+          imageDataUrl: typeof payload.imageDataUrl === 'string' ? payload.imageDataUrl : '',
+          imageModel: typeof payload.imageModel === 'string' ? payload.imageModel : (keys.imageModel || DEFAULT_IMAGE_MODEL),
+          imageProvider: typeof payload.imageProvider === 'string' ? payload.imageProvider : (keys.imageProvider || DEFAULT_IMAGE_PROVIDER),
+          ...keys,
         });
         const directory = path.join(WORKSPACE, 'chat-media');
         await mkdir(directory, { recursive: true });
