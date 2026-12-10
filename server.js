@@ -1573,45 +1573,108 @@ const STUDIO_MOOD_LIBRARY = [
   },
 ];
 
-// Visual Region / Character Heritage Lock — jab user "Indian Feel" chune to har character
-// authentic Indian/South Asian ho (kabhi East Asian/Chinese ya Caucasian lookalike na bane).
+// Visual Region & Character Heritage Policy:
+// - Song / Music / Visualizer videos: strictly restrict human characters/faces to the 7 allowed regions
+//   (Indian, US, UK, French, Mexican, Brazilian, African) and strip/reject disallowed nationalities
+//   (Chinese, Japanese, Korean, Russian, Pakistani, Arabic).
+// - Story / Cartoon / History videos: NO country restriction — keep authentic historical/cultural characters.
 const REGION_FEEL_LIBRARY = [
-  { id: 'auto', label: 'Auto · Song/Story se', directive: '' },
+  { id: 'auto', label: '🌐 Auto · Vibe se (Song: 7 Allowed, Story: Full History)', directive: '', isIndian: false },
   {
     id: 'indian',
     label: '🇮🇳 Indian Vibe (People, Vehicles & Locations)',
     directive: 'AUTHENTIC INDIAN SETTING & LOOK: Match the exact story location in India; whenever human characters appear, depict distinctly South Asian Indian faces with warm wheatish/olive/brown skin tones and authentic Indian clothing.',
     isIndian: true,
+    positiveCast: 'authentic Indian / South Asian appearance with warm brown or dusky skin tone, dark brown eyes, black hair, wearing traditional or contemporary Indian attire',
+    locationHint: 'Indian street, Jaipur courtyard, Mumbai skyline, or Varanasi ghats',
   },
   {
     id: 'punjabi',
     label: '🦁 Punjabi / North Indian Feel',
     directive: 'AUTHENTIC PUNJABI SETTING: Punjab highways, matte black Thar/SUVs drifting in wide grounds, farms, bazaars, pind havelis, mountains. When human performers/drivers appear, depict authentic Punjabi Indian faces, pagri/turbans or contemporary streetwear; keep vehicle/action shots centered on the motion.',
     isIndian: true,
+    positiveCast: 'authentic Punjabi Indian appearance with warm wheatish-brown skin tone, expressive dark eyes, neatly styled turban/pagri or contemporary Punjabi streetwear',
+    locationHint: 'Punjab highway, lush mustard fields, or lively pind haveli courtyard',
   },
   {
     id: 'devotional',
     label: '🕉️ Indian Spiritual / Vedic Feel',
-    directive: 'MANDATORY VEDIC INDIAN LOCK: Sacred Indian heritage, authentic Hindu/Indian temple architecture, brass diyas, Ganga ghats, Himalayan shrines, Indian sadhus/devotees in modest dhoti/saree/tilak. Strictly respectful Indian iconography, zero Western/East Asian faces.',
+    directive: 'MANDATORY VEDIC INDIAN LOCK: Sacred Indian heritage, authentic Hindu/Indian temple architecture, brass diyas, Ganga ghats, Himalayan shrines, Indian sadhus/devotees in modest dhoti/saree/tilak. Strictly respectful Indian iconography, zero off-region faces.',
     isIndian: true,
+    positiveCast: 'authentic Indian spiritual appearance with warm brown skin tone, sacred tilak, modest traditional dhoti or silk saree',
+    locationHint: 'ancient carved stone Indian Hindu temple courtyard, Ganga ghats, or Himalayan shrine',
   },
   {
     id: 'bollywood',
     label: '🎬 Bollywood / Mumbai Cinema Feel',
     directive: 'BOLLYWOOD CINEMA WORLD: Mumbai marine drive, palace courtyards, rainy streets, lush valleys, sports cars, retro cinema lighting. Expressive South Asian Indian cast whenever people appear in frame, rich 70mm grading.',
     isIndian: true,
+    positiveCast: 'expressive South Asian Indian cinema cast with warm brown/wheatish skin tone, dark eyes, glamorous Indian film styling',
+    locationHint: 'Mumbai Marine Drive, grand Udaipur palace courtyard, or rain-washed Indian avenue',
   },
   {
     id: 'desi_street',
     label: '🔥 Desi Indian Urban / Street Feel',
     directive: 'DESI URBAN STREET VIBE: Delhi/Mumbai flyovers, drifting street cars, night stores, local buses & auto-rickshaws, neon bazaars, rooftop drill choreography. Authentic South Asian Indian youth whenever characters appear.',
     isIndian: true,
+    positiveCast: 'authentic young South Asian Indian urban streetwear look with warm brown/dusky skin tone, dark brown eyes, black hair',
+    locationHint: 'Mumbai or Delhi neon flyover, rooftop overlooking city lights, or vibrant desi bazaar',
+  },
+  {
+    id: 'us',
+    label: '🇺🇸 US / American Feel',
+    directive: 'AMERICAN MUSIC VIDEO VIBE: Authentic American cast (US contemporary streetwear or classic styling — diverse African-American, Caucasian, or Hispanic-American characters) across New York, Los Angeles, Miami, or desert highways. Never East Asian/Chinese/Japanese/Korean, Arabic, Russian, or Pakistani faces.',
+    isIndian: false,
+    positiveCast: 'authentic American cast with distinct US facial features and contemporary American fashion',
+    locationHint: 'New York City skyline street, Los Angeles palm boulevard, or classic American highway',
+  },
+  {
+    id: 'uk',
+    label: '🇬🇧 UK / British Street & Cinema Feel',
+    directive: 'BRITISH / UK MUSIC VIDEO VIBE: Authentic British / UK cast (London multicultural Black British & White British street or tailored fashion) under moody rain-slicked London streets, red-brick alleys, or neon underpasses. Never East Asian/Chinese/Japanese/Korean, Arabic, Russian, or Pakistani faces.',
+    isIndian: false,
+    positiveCast: 'authentic British UK cast (Black British or White British facial features) wearing London streetwear or classic British coats',
+    locationHint: 'rain-slicked London street, Thames bridge night lights, or moody red-brick UK alley',
+  },
+  {
+    id: 'french',
+    label: '🇫🇷 French / Parisian Feel',
+    directive: 'FRENCH CINEMA VIBE: Authentic French cast with European Parisian styling, classic cafe-lined avenues, warm twilight cinema color grade. Never East Asian/Chinese/Japanese/Korean, Arabic, Russian, or Pakistani faces.',
+    isIndian: false,
+    positiveCast: 'authentic French Parisian cast with European French features and effortless chic Parisian wardrobe',
+    locationHint: 'classic cobblestone Paris boulevard, golden hour cafe terrace, or Seine riverfront',
+  },
+  {
+    id: 'mexican',
+    label: '🇲🇽 Mexican / Latino Feel',
+    directive: 'MEXICAN MUSIC & CINEMA VIBE: Authentic Mexican cast with warm tan/olive Latino features, vibrant mariachi embroidery or modern Mexico City / Jalisco street fashion, sunlit adobe courtyards. Never East Asian/Chinese/Japanese/Korean, Arabic, Russian, or Pakistani faces.',
+    isIndian: false,
+    positiveCast: 'authentic Mexican cast with warm tan/olive Latino facial features, dark eyes, Mexican embroidered or modern urban styling',
+    locationHint: 'sunlit Mexican adobe plaza, Mexico City avenue, or vibrant terracotta courtyard',
+  },
+  {
+    id: 'brazilian',
+    label: '🇧🇷 Brazilian / Rio Tropical Feel',
+    directive: 'BRAZILIAN MUSIC VIDEO VIBE: Authentic Brazilian cast (diverse Afro-Brazilian, Pardo, and Latino Brazilian features) in vibrant tropical Rio de Janeiro / Sao Paulo coastal and carnival street settings. Never East Asian/Chinese/Japanese/Korean, Arabic, Russian, or Pakistani faces.',
+    isIndian: false,
+    positiveCast: 'authentic Brazilian cast with sun-kissed Afro-Brazilian or Latino Brazilian features and colorful tropical Rio styling',
+    locationHint: 'vibrant Rio de Janeiro coastal promenade, tropical palm street, or Sao Paulo neon night',
+  },
+  {
+    id: 'african',
+    label: '🌍 African / Afrobeats Feel',
+    directive: 'AFRICAN / AFROBEATS MUSIC VIDEO VIBE: Authentic Black African cast with rich dark brown skin tones, natural African features, bold Ankara prints or sleek contemporary Lagos/Nairobi fashion in sunlit urban rooftops or coastal vistas. Never East Asian/Chinese/Japanese/Korean, Arabic, Russian, or Pakistani faces.',
+    isIndian: false,
+    positiveCast: 'authentic Black African cast with rich dark brown skin tone, natural African facial features, stylish contemporary African or Ankara attire',
+    locationHint: 'sunlit Lagos urban rooftop, vibrant African market avenue, or golden savanna sunset',
   },
   {
     id: 'western',
-    label: '🌍 Western / International Feel',
-    directive: 'International cinematic look with realistic diverse characters and cosmopolitan modern cityscapes.',
+    label: '🌐 Allowed Global Mix (US/UK/FR/MX/BR/AF)',
+    directive: 'ALLOWED GLOBAL SONG WORLD (STRICT 7-REGION RULE): Whenever humans appear, depict ONLY Indian, American (US), British (UK), French, Mexican, Brazilian, or African characters matching the musical vibe. Never depict Chinese, Japanese, Korean, Russian, Pakistani, or Arabic characters.',
     isIndian: false,
+    positiveCast: 'authentic American, British, French, Mexican, Brazilian, African, or Indian cast matching the song vibe',
+    locationHint: 'cosmopolitan avenue in New York, London, Paris, Rio, Mexico City, or Mumbai',
   },
   {
     id: 'anime_world',
@@ -1620,6 +1683,10 @@ const REGION_FEEL_LIBRARY = [
     isIndian: false,
   },
 ];
+
+const HUMAN_SUBJECT_RE = /\b(woman|women|man|men|girl|boy|child|couple|dancer|maestro|musician|singer|vocalist|rapper|dj|player|person|people|hero|heroine|artist|devotee|pandit|sadhu|father|mother|bride|groom|youth|crew|family|villager|performer|traveler|character|crowd|portrait|face|soldier|king|queen|warrior)\b/i;
+const DISALLOWED_SONG_DEMOGRAPHICS_RE = /\b(east\s+asian|chinese|china|mandarin|cantonese|beijing|shanghai|hong\s+kong|japanese|japan|tokyo|kyoto|osaka|shibuya|samurai|geisha|kimono|korean|korea|seoul|k-?pop|busan|russian|russia|moscow|st\.?\s*petersburg|siberia|slavic|pakistani|pakistan|karachi|lahore|islamabad|peshawar|arabic|arab|arabian|saudi|dubai|emirati|middle\s+eastern|qatar|doha|riyadh|baghdad|egyptian|persian|iranian|turkish)\b/gi;
+const GENERIC_ASIAN_RE = /(?<!south\s)\basian\b/gi;
 
 // 23 Song / Video Genre Categories — har genre ka apna mood, direction, FX, transitions aur visualizers
 const SONG_GENRE_CATEGORIES = [
@@ -1717,7 +1784,7 @@ const SONG_GENRE_CATEGORIES = [
     id: 'uk_drill',
     label: '🖤 UK Drill / Dark Street Trap',
     mood: 'energy',
-    regionFeel: 'auto',
+    regionFeel: 'uk',
     fx: ['glitch', 'neon', 'shake', 'noir'],
     transitions: ['fadefast', 'wipeleft', 'slideleft'],
     visualizers: ['bounce', 'flicker', 'glitch'],
@@ -1865,6 +1932,13 @@ const SONG_GENRE_CATEGORIES = [
   },
 ];
 
+function isSongLikeJob(job = {}) {
+  const t = String(job?.type || '').trim().toLowerCase();
+  if (t === 'song' || t === 'visualizer') return true;
+  if (['story', 'cartoon', 'meme'].includes(t)) return false;
+  return Boolean(job?.audioPath || job?.songGenre || job?.songDirection || job?.songProfile);
+}
+
 function findRegionFeel(regionId) {
   const clean = String(regionId || 'auto').trim().toLowerCase();
   return REGION_FEEL_LIBRARY.find((r) => r.id === clean) || REGION_FEEL_LIBRARY[0];
@@ -1875,7 +1949,20 @@ function findSongGenreConfig(genreId) {
   return SONG_GENRE_CATEGORIES.find((g) => g.id === clean) || SONG_GENRE_CATEGORIES[0];
 }
 
+function detectAllowedCountryFromText(text = '') {
+  const src = String(text || '').toLowerCase();
+  if (!src) return null;
+  if (/\b(uk\b|u\.k\.|british|london|manchester|birmingham|liverpool|uk drill|grime|england)\b/.test(src)) return 'uk';
+  if (/\b(usa|u\.s\.a\.|american|new york|nyc|los angeles|hollywood|miami|atlanta|chicago|texas|nashville|california|brooklyn|bronx)\b/.test(src)) return 'us';
+  if (/\b(french|france|paris|parisian|français|francais|marseille|lyon)\b/.test(src)) return 'french';
+  if (/\b(mexican|mexico|mariachi|norteño|corrido|guadalajara|cancun|monterrey|tijuana|latina|latino)\b/.test(src)) return 'mexican';
+  if (/\b(brazilian|brazil|brasil|rio|samba|bossa|baile|sao paulo|são paulo|carnival)\b/.test(src)) return 'brazilian';
+  if (/\b(african|africa|afro|afrobeat|afrobeats|amapiano|lagos|nigeria|nigerian|ghana|kenya|nairobi|zulu|congo)\b/.test(src)) return 'african';
+  return null;
+}
+
 function effectiveJobRegionFeel(job = {}) {
+  const songMode = isSongLikeJob(job);
   const explicit = String(job?.regionFeel || '').trim().toLowerCase();
   if (explicit && explicit !== 'auto') return findRegionFeel(explicit);
   const genreCfg = findSongGenreConfig(job?.songGenre);
@@ -1886,31 +1973,100 @@ function effectiveJobRegionFeel(job = {}) {
   if (/\b(dharmik|bhakti|mandir|temple|puja|aarti|bhagwan|shiva|mahadev|bholenath|krishna|radha|ram|hanuman|durga|ganesh|vishnu|pandit|rishi|ashram|gurukul|sant|vedic|sanatan)\b|[\u0900-\u097F]*(?:धार्मिक|भक्ति|मंदिर|पूजा|आरती|भगवान|शिव|महादेव|कृष्ण|राधा|राम|हनुमान|ऋषि|आश्रम|संत)/.test(source)) {
     return findRegionFeel('devotional');
   }
-  if (/indian|hindi|punjabi|deshbhakti|bollywood|sufi|raag|sitar|tabla|bansuri|ghat|varanasi|jaipur|mumbai|haveli|saree|kurta|desi|kahani|katha|हिन्दी|पंजाबी|कहानी|भारत/.test(source) || /[\u0900-\u097F]/.test(source)) {
+  const hasForeignHistoryCue = !songMode && DISALLOWED_SONG_DEMOGRAPHICS_RE.test(source);
+  DISALLOWED_SONG_DEMOGRAPHICS_RE.lastIndex = 0;
+  if (!hasForeignHistoryCue && (/indian|hindi|punjabi|deshbhakti|bollywood|sufi|raag|sitar|tabla|bansuri|ghat|varanasi|jaipur|mumbai|haveli|saree|kurta|desi|kahani|katha|हिन्दी|पंजाबी|कहानी|भारत/.test(source) || /[\u0900-\u097F]/.test(source))) {
     return findRegionFeel('indian');
   }
+  const allowedForeign = detectAllowedCountryFromText(source);
+  if (allowedForeign) return findRegionFeel(allowedForeign);
+  if (songMode) return findRegionFeel('western');
   return findRegionFeel('auto');
 }
 
-// 3-Part Explicit Indian Prompt Enricher: Skin tone + Attire/Culture + Setting & Lens.
+function sanitizeSongPromptNationalities(text, region) {
+  const targetRegion = region && region.id !== 'auto' ? region : findRegionFeel('us');
+  const countryAdj = targetRegion.isIndian
+    ? 'Indian'
+    : ({ us: 'American', uk: 'British', french: 'French', mexican: 'Mexican', brazilian: 'Brazilian', african: 'African', western: 'American' }[targetRegion.id] || 'Indian');
+  let out = String(text || '')
+    .replace(DISALLOWED_SONG_DEMOGRAPHICS_RE, countryAdj)
+    .replace(GENERIC_ASIAN_RE, targetRegion.isIndian ? 'Indian' : countryAdj);
+  out = out.replace(new RegExp(`\\b${countryAdj}\\s+${countryAdj}\\b`, 'gi'), countryAdj);
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+// Character & Location Prompt Enricher:
+// - Song videos: enforces ONLY the 7 allowed regions (Indian, US, UK, French, Mexican, Brazilian, African)
+//   and strips/sanitizes Chinese, Japanese, Korean, Russian, Pakistani, Arabic face triggers.
+// - Story/History videos: preserves authentic country/historical characters, adding 3-part Indian detail when Indian.
 function enforceIndianSceneDetail(prompt, job = {}) {
-  const clean = String(prompt || '').replace(/\s+/g, ' ').trim();
+  let clean = String(prompt || '').replace(/\s+/g, ' ').trim();
   if (!clean) return clean;
+  const songMode = isSongLikeJob(job);
   const region = effectiveJobRegionFeel(job);
-  if (!region?.isIndian) return clean;
-  const hasHuman = /\b(woman|man|girl|boy|child|couple|dancer|maestro|musician|singer|player|person|people|hero|artist|devotee|pandit|sadhu|father|mother|bride|groom|youth|crew|family|villager|performer|traveler)\b/i.test(clean);
-  const hasSkinDetail = /\b(brown skin|dusky skin|wheatish skin|south asian|dark brown eyes)\b/i.test(clean);
+  if (songMode) {
+    clean = sanitizeSongPromptNationalities(clean, region);
+  }
+  const hasHuman = HUMAN_SUBJECT_RE.test(clean);
   const hasLensDetail = /\b(85mm|50mm|35mm|sharp focus|crisp focus)\b/i.test(clean);
-  const additions = [];
-  if (hasHuman && !hasSkinDetail) {
-    additions.push('authentic Indian face with warm brown skin tone, dark brown eyes, black hair, wearing traditional Indian cultural attire (such as silk Kanjeevaram saree with gold zari border & jhumka earrings, salwar kameez, Punjabi kurta, or embroidered kurta)');
-  } else if (!hasHuman && !/\b(varanasi|jaipur|mumbai|haveli|kashi|vrindavan|himalaya|india|rajasthan|ghat|mandir)\b/i.test(clean)) {
-    additions.push('authentic Indian cultural setting (Varanasi ghats, Rajasthani haveli, Jaipur courtyard, or misty Indian hills)');
+  if (region?.isIndian) {
+    const hasSkinDetail = /\b(brown skin|dusky skin|wheatish skin|south asian|dark brown eyes)\b/i.test(clean);
+    const additions = [];
+    if (hasHuman && !hasSkinDetail) {
+      additions.push('authentic Indian face with warm brown skin tone, dark brown eyes, black hair, wearing traditional Indian cultural attire (such as silk Kanjeevaram saree with gold zari border & jhumka earrings, salwar kameez, Punjabi kurta, or embroidered kurta)');
+    } else if (!hasHuman && !/\b(varanasi|jaipur|mumbai|haveli|kashi|vrindavan|himalaya|india|rajasthan|ghat|mandir)\b/i.test(clean)) {
+      additions.push('authentic Indian cultural setting (Varanasi ghats, Rajasthani haveli, Jaipur courtyard, or misty Indian hills)');
+    }
+    if (!hasLensDetail) additions.push('soft natural lighting, shot on 85mm lens, crisp ultra-sharp focus');
+    return additions.length ? `${clean}, ${additions.join(', ')}` : clean;
   }
-  if (!hasLensDetail) {
-    additions.push('soft natural lighting, shot on 85mm lens, crisp ultra-sharp focus');
+  if (songMode) {
+    const hasAllowedCastMention = /\b(indian|american|british|uk\b|french|mexican|brazilian|african|afro-brazilian|hispanic-american)\b/i.test(clean);
+    const additions = [];
+    if (hasHuman && !hasAllowedCastMention) {
+      additions.push(region.positiveCast || 'authentic American, British, French, Mexican, Brazilian, African, or Indian characters matching the music vibe');
+    } else if (!hasHuman && region.locationHint && !/\b(new york|london|paris|mexico|rio|lagos|india|mumbai|jaipur|highway|street)\b/i.test(clean)) {
+      additions.push(region.locationHint);
+    }
+    if (!hasLensDetail) additions.push('clear natural lighting, shot on 85mm lens, crisp ultra-sharp focus');
+    return additions.length ? `${clean}, ${additions.join(', ')}` : clean;
   }
-  return additions.length ? `${clean}, ${additions.join(', ')}` : clean;
+  return clean;
+}
+
+function buildRegionVisionQaRule(job = null) {
+  const songMode = isSongLikeJob(job || {});
+  const region = effectiveJobRegionFeel(job || {});
+  if (songMode) {
+    if (region.isIndian) {
+      return '4. CULTURAL AUTHENTICITY (SONG — INDIAN FEEL LOCKED): If human characters appear in this music video image, they MUST look authentically South Asian / Indian (Indian features, warm brown or dusky Indian skin tone, Indian setting/attire). Set qualityOk=false and include "disallowed or non-Indian character ethnicity in song" in issues if ANY character looks East Asian (Chinese/Japanese/Korean), Arabic, Russian, Pakistani, or Caucasian/off-region.';
+    }
+    const targetNote = ['us', 'uk', 'french', 'mexican', 'brazilian', 'african'].includes(region.id)
+      ? `Characters MUST look authentically ${region.label.replace(/^[^\w]+/, '')} (or matching allowed vibe).`
+      : 'Characters MUST ONLY look Indian, American (US), British (UK), French, Mexican, Brazilian, or African.';
+    return `4. SONG CHARACTER NATIONALITY LOCK (STRICT 7-REGION RULE): This is a SONG video. ${targetNote} NEVER allow East Asian (Chinese, Japanese, Korean), Arabic/Middle Eastern, Russian/Slavic, or Pakistani faces or traditional attire. Set qualityOk=false and include "disallowed song character nationality (Chinese/Japanese/Korean/Arabic/Russian/Pakistani)" in issues if ANY human character clearly looks Chinese, Japanese, Korean, Arabic, Russian, or Pakistani!`;
+  }
+  if (region.isIndian) {
+    return '4. CULTURAL AUTHENTICITY (INDIAN FEEL LOCKED): If human characters appear in the image, they MUST look authentically South Asian / Indian (Indian features, warm brown or dusky Indian skin tone, Indian setting/attire). Set qualityOk=false and include "non-Indian/East Asian/Western character" in issues if any depicted character clearly looks East Asian/Chinese/Japanese or Caucasian when the Indian story requires Indian faces.';
+  }
+  return '';
+}
+
+function buildSongDirectorRegionRule(region) {
+  return region?.isIndian
+    ? [
+        '4. INDIAN VISUAL DETAIL FORMULA (CRITICAL — NEVER WRITE GENERIC PHRASES!):',
+        '   Whenever ANY human character appears, you MUST explicitly specify ALL 3 parts:',
+        '   (a) Skin & face: "warm brown skin tone" or "dusky skin tone", "dark brown eyes", "black hair"',
+        '   (b) Specific attire & culture: e.g. "red silk Kanjeevaram saree with gold zari border, gold jhumka earrings & bindi", "Punjabi kurta & pagri", "Nagra pavadai", "salwar kameez", or "cream silk kurta & dhoti"',
+        '   (c) Specific authentic Indian location & optics: e.g. "Varanasi ghats", "Jaipur pink stone street", "Rajasthani haveli courtyard", "Mumbai local train", "carved ancient temple courtyard", "soft natural lighting, shot on 85mm lens"',
+      ].join('\n')
+    : [
+        '4. ALLOWED SONG CHARACTER REGIONS (STRICT RULE — ONLY 7 COUNTRIES):',
+        '   Whenever ANY human character appears in a SONG video, depict ONLY: Indian (default for Hindi/Desi), American (US), British (UK), French, Mexican, Brazilian, or African characters.',
+        '   STRICTLY AVOID writing Chinese, Japanese, Korean, Russian, Pakistani, or Arabic characters, faces, clothing, or cities (Tokyo, Seoul, Beijing, Dubai, Moscow, Lahore) in song prompts.',
+      ].join('\n');
 }
 
 const FACE_REFERENCE_LOCK = 'MANDATORY FACE REFERENCE: Use the uploaded reference image as the EXACT identity of the main subject in every scene. Preserve the same face, hairstyle, facial hair, ornaments, skin tone, age and expression. Never change the face, never replace it with another person or deity, never use a generic face. Only the setting, camera angle, pose and lighting may change.';
@@ -4847,11 +5003,10 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
     ? 'image/png'
     : (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : 'image/jpeg');
   const b64 = bytes.toString('base64');
-  const region = effectiveJobRegionFeel(job || { regionFeel: options.regionFeel, songGenre: options.songGenre });
+  const effectiveJob = job || { regionFeel: options.regionFeel, songGenre: options.songGenre, type: options.type };
+  const region = effectiveJobRegionFeel(effectiveJob);
   const isHinduDharmik = region.id === 'devotional' || /\b(dharmik|bhakti|mandir|temple|puja|aarti|shiva|krishna|ram|hanuman|durga|ganesh|vedic|sanatan)\b/i.test(`${expectedPrompt} ${job?.prompt || ''}`);
-  const regionRule = region.isIndian
-    ? '4. CULTURAL AUTHENTICITY (INDIAN FEEL LOCKED): If human characters appear in the image, they MUST look authentically South Asian / Indian (Indian features, warm brown or dusky Indian skin tone, Indian setting/attire). Set qualityOk=false and include "non-Indian/East Asian/Western character" in issues if any depicted character clearly looks East Asian/Chinese/Japanese or Caucasian.'
-    : '';
+  const regionRule = buildRegionVisionQaRule(effectiveJob);
   const faithRule = isHinduDharmik
     ? '5. RELIGIOUS / TEMPLE ACCURACY (HINDU MANDIR LOCKED): When a temple, shrine, or sacred place appears for a Hindu/Dharmik story, it MUST look like an authentic traditional Hindu Indian temple (carved stone shikhara dome, saffron flags, brass temple bells, diyas, murti/shivling). Set qualityOk=false and include "wrong religious architecture (church/cross/mosque shown instead of Hindu temple)" in issues if ANY Christian church, cross, cathedral, mosque dome, crescent, or minaret appears!'
     : '';
@@ -7351,16 +7506,7 @@ async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, cr
     songDirection: visualStyle.direction,
     songProfile: { visualStyle: visualStyle.visualStyle, visualStyleLabel: visualStyle.visualStyleLabel },
   });
-  const indianFormulaRule = region.isIndian
-    ? [
-        '4. INDIAN VISUAL DETAIL FORMULA (CRITICAL — NEVER WRITE GENERIC PHRASES!):',
-        '   Whenever ANY human character appears, you MUST explicitly specify ALL 3 parts:',
-        '   (a) Skin & face: "warm brown skin tone" or "dusky skin tone", "dark brown eyes", "black hair"',
-        '   (b) Specific attire & culture: e.g. "red silk Kanjeevaram saree with gold zari border, gold jhumka earrings & bindi", "Punjabi kurta & pagri", "Nagra pavadai", "salwar kameez", or "cream silk kurta & dhoti"',
-        '   (c) Specific authentic Indian location & optics: e.g. "Varanasi ghats", "Jaipur pink stone street", "Rajasthani haveli courtyard", "Mumbai local train", "carved ancient temple courtyard", "soft natural lighting, shot on 85mm lens"',
-        '   Example good prompt: "photorealistic portrait of a young Indian woman with warm brown skin tone, dark brown eyes, black long hair, wearing a red silk Kanjeevaram saree with gold zari border, gold jhumka earrings and bindi, soft natural lighting, shot on 85mm lens, Indian street background in Jaipur".',
-      ].join('\n')
-    : '';
+  const indianFormulaRule = buildSongDirectorRegionRule(region);
 
   const zonesSummary = zones.map((z, i) => `Zone ${i + 1} (${z.start}s-${z.end}s): ${z.label} (energy ${z.energy})`).join(', ');
   const chunkSize = 12;
@@ -14606,6 +14752,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
     'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
     'ANTIGRAVITY PRO VIDEO EDITOR RULE: Execute the EXACT step-by-step Antigravity sequence in chat using real tools — NEVER fake-promise background work! For ANY MP3 Song Video or Story Video request: (1) If [ATTACHED_MEDIA ...] exists, ALWAYS call `analyze_media` FIRST to probe exact duration, BPM, kick beat timestamps (`peaks`), and energy zones; (2) Pick/apply the best clean look from the 120 templates via `list_editing_templates` (or match mood directly); (3) Call `create_video_studio_project` (with `templateId`, `audioPath` if MP3 given, `storyText` if story written, `renderNow: false`, `wait: true`) — this ACTUALLY generates all 10-12 crisp song scenes (or story voice + scenes) live on Timeline and returns real verified scene statuses (`awaiting-render`); (4) Review the generated scenes/timeline returned by `create_video_studio_project`: if user wants edits, B-Roll (`add_broll_clip`), Pro Captions (stories/lyrics only via `generate_pro_captions`), beat shake/flicker (`edit_timeline_clip` / `apply_editing_template`), or replacing a specific scene (`regenerate_scene`), execute those real tools directly; NEVER add messy sprite/box overlays unless user explicitly asks; (5) Summarize the REAL verified Timeline (completed scenes count, BPM/duration, template, B-Roll/captions) and STOP at `awaiting-render` — tell the user to inspect Timeline and reply `"done"` to render; ONLY call `render_video_job` AFTER user explicitly confirms `"done"` or `"render karo"` (which synchronously runs FFmpeg and returns the final playable `final.mp4`).',
+    'CHARACTER COUNTRY RULE (SONG vs STORY): For SONG / MUSIC / VISUALIZER videos, characters and faces MUST ONLY belong to these 7 allowed regions matching the song vibe: Indian (default for Hindi/Indian songs), American (US), British (UK), French, Mexican, Brazilian, or African — NEVER generate Chinese, Japanese, Korean, Arabic, Russian, or Pakistani characters/faces in song videos. For STORY / HISTORY / DOCUMENTARY videos, DO NOT restrict countries — always match the authentic nationality and ethnicity of the story or historical region (e.g. Chinese characters for Chinese history, Arabic characters for Arabian stories, Japanese for Japan, Russian for Russia, Indian for Indian stories).',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
       : 'Permission mode: ask before running shell commands, starting apps or pushing to git.',
