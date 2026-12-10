@@ -92,6 +92,9 @@ const els = {
   composerImageModel: $('composerImageModel'),
   composerImageBtn: $('composerImageBtn'),
   composerImageMenu: $('composerImageMenu'),
+  composerVideoModel: $('composerVideoModel'),
+  composerVideoBtn: $('composerVideoBtn'),
+  composerVideoMenu: $('composerVideoMenu'),
   composerChatBtn: $('composerChatBtn'),
   composerChatMenu: $('composerChatMenu'),
   attachBtn: $('attachBtn'),
@@ -1498,15 +1501,37 @@ function jobCard(message) {
   return card;
 }
 
+function formatVideoModelLabel(modelId, providerId = '') {
+  const cleanId = String(modelId || '').trim();
+  const entry = cleanId ? mediaModelEntry('video', cleanId) : null;
+  const title = entry?.title || (cleanId ? cleanId.split('/').pop() : 'LTX-Video');
+  const prov = String(providerId || entry?.provider || '').trim();
+  return prov && prov !== 'auto' ? `${title} · ${prov}` : title;
+}
+
 function videoCard(message) {
   const card = document.createElement('div');
   card.className = 'image-card video-card';
+  const modelText = formatVideoModelLabel(
+    message.model || settings.mediaModels?.video || 'ltx',
+    message.provider || '',
+  );
 
   if (message.status === 'error') {
     const fallback = document.createElement('div');
     fallback.className = 'image-fallback';
     fallback.textContent = message.error || 'Video generation failed. Check the Media key in Settings.';
     card.append(fallback);
+  } else if (message.status === 'loading' || !message.url) {
+    const loading = document.createElement('div');
+    loading.className = 'video-loading';
+    const spin = document.createElement('div');
+    spin.textContent = '⏳ Mini AI video clip ban rahi hai…';
+    const badge = document.createElement('span');
+    badge.className = 'video-model-pill';
+    badge.textContent = `🎬 ${modelText}`;
+    loading.append(spin, badge);
+    card.append(loading);
   } else {
     const video = document.createElement('video');
     video.controls = true;
@@ -1527,7 +1552,12 @@ function videoCard(message) {
   const text = document.createElement('span');
   text.textContent = message.prompt || 'Generated video';
   caption.append(text);
-  if (message.status !== 'error') {
+  const pill = document.createElement('span');
+  pill.className = 'video-model-pill';
+  pill.title = `Generated with ${modelText}`;
+  pill.textContent = `🎬 ${modelText}`;
+  caption.append(pill);
+  if (message.status !== 'error' && message.url) {
     const open = document.createElement('a');
     open.href = message.url;
     open.target = '_blank';
@@ -1904,8 +1934,10 @@ function renderTiers() {
 
 function closeComposerMenus() {
   if (els.composerImageMenu) els.composerImageMenu.hidden = true;
+  if (els.composerVideoMenu) els.composerVideoMenu.hidden = true;
   if (els.composerChatMenu) els.composerChatMenu.hidden = true;
   els.composerImageBtn?.classList.remove('on');
+  els.composerVideoBtn?.classList.remove('on');
   els.composerChatBtn?.classList.remove('on');
 }
 
@@ -2062,6 +2094,51 @@ function renderComposerImageMenu() {
         els.composerImageModel.dispatchEvent(new Event('change'));
       }
       renderComposerImageMenu();
+      closeComposerMenus();
+    });
+    menu.append(btn);
+  }
+}
+
+function renderComposerVideoMenu() {
+  const list = (Array.isArray(mediaCatalog?.video) && mediaCatalog.video.length ? mediaCatalog.video : MEDIA_FALLBACK.video)
+    .filter((item) => !/pollinations|pelistin/i.test(`${item?.id || ''} ${item?.title || ''} ${item?.provider || ''} ${item?.note || ''}`));
+  const current = settings.mediaModels?.video || 'ltx';
+  const curItem = list.find((i) => i.id === current);
+  if (els.composerVideoBtn) {
+    els.composerVideoBtn.title = `Mini AI Video: ${curItem?.title || current}`;
+  }
+  const menu = els.composerVideoMenu;
+  if (!menu) return;
+  menu.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'composer-model-head';
+  head.textContent = `Mini AI Video Models (${list.length})`;
+  menu.append(head);
+  for (const item of list) {
+    const active = item.id === current;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `composer-model-item${active ? ' on' : ''}`;
+    const meta = document.createElement('span');
+    meta.className = 'composer-model-meta';
+    const title = document.createElement('span');
+    title.className = 'composer-model-title';
+    title.textContent = item.title || item.id;
+    const sub = document.createElement('span');
+    sub.className = 'composer-model-sub';
+    sub.textContent = item.note || item.provider || item.id;
+    const tick = document.createElement('span');
+    tick.className = 'composer-model-tick';
+    tick.textContent = active ? '✓' : '';
+    meta.append(title, sub);
+    btn.append(meta, tick);
+    btn.addEventListener('click', () => {
+      if (els.composerVideoModel) {
+        els.composerVideoModel.value = item.id;
+        els.composerVideoModel.dispatchEvent(new Event('change'));
+      }
+      renderComposerVideoMenu();
       closeComposerMenus();
     });
     menu.append(btn);
@@ -9717,8 +9794,21 @@ async function startVideoJob(chat, prompt, audioAttachment, forcedMode = '', for
 }
 
 async function generateVideo(chat, prompt) {
-  const provider = settings.videoProvider || DEFAULT_SETTINGS.videoProvider;
-  const message = { role: 'assistant', kind: 'video', prompt, url: '', status: 'loading', ts: Date.now() };
+  const model = settings.mediaModels?.video || DEFAULT_SETTINGS.mediaModels.video || 'ltx';
+  const entry = mediaModelEntry('video', model);
+  const provider = (entry?.provider && entry.provider !== 'auto')
+    ? entry.provider
+    : (settings.videoProvider || DEFAULT_SETTINGS.videoProvider);
+  const message = {
+    role: 'assistant',
+    kind: 'video',
+    prompt,
+    url: '',
+    model,
+    provider,
+    status: 'loading',
+    ts: Date.now(),
+  };
   chat.messages.push(message);
   touch(chat);
   renderMessages();
@@ -9731,7 +9821,7 @@ async function generateVideo(chat, prompt) {
       headers: apiHeaders(),
       body: JSON.stringify({
         prompt,
-        model: settings.mediaModels.video,
+        model,
         duration: Number(settings.videoDuration) || 5,
         ratio: settings.videoRatio || '16:9',
         provider,
@@ -9742,6 +9832,7 @@ async function generateVideo(chat, prompt) {
       throw new Error(data.error || `Video generation failed (${response.status}).`);
     }
     message.url = data.url;
+    message.model = data.model || model;
     message.provider = data.provider || provider;
     message.status = 'done';
   } catch (err) {
@@ -9945,11 +10036,30 @@ function bindMediaModelListeners() {
   for (const sel of [els.studioImageModel, els.studioScriptImageModel, els.studioImportImageModel, els.studioVizImageModel]) {
     sel?.addEventListener('change', () => handleImageModelChange(sel.value, true));
   }
-  els.videoModelSelect?.addEventListener('change', () => {
-    settings.mediaModels.video = els.videoModelSelect.value;
-    applyModelProvider('video', els.videoModelSelect.value);
+  const handleVideoModelChange = (val, showToast = false) => {
+    settings.mediaModels.video = val || 'ltx';
+    for (const sel of [els.videoModelSelect, els.composerVideoModel].filter(Boolean)) {
+      if (sel.value !== settings.mediaModels.video) sel.value = settings.mediaModels.video;
+    }
+    applyModelProvider('video', settings.mediaModels.video);
     saveSettings();
-  });
+    renderComposerVideoMenu();
+    if (showToast) {
+      const entry = mediaModelEntry('video', settings.mediaModels.video);
+      toast(`Mini AI Video model: ${entry?.title || settings.mediaModels.video}`);
+    }
+  };
+  for (const sel of [els.videoModelSelect, els.composerVideoModel]) {
+    sel?.addEventListener('change', () => handleVideoModelChange(sel.value, sel === els.composerVideoModel));
+  }
+}
+
+function syncAllVideoModelSelects(selected) {
+  const val = selected || settings.mediaModels.video || 'ltx';
+  for (const sel of [els.videoModelSelect, els.composerVideoModel].filter(Boolean)) {
+    fillMediaSelect(sel, mediaCatalog.video, val, MEDIA_FALLBACK.video);
+  }
+  renderComposerVideoMenu();
 }
 
 async function loadMediaModels() {
@@ -9972,12 +10082,17 @@ async function loadMediaModels() {
   const savedImage = settings.mediaModels.image;
   const savedVideo = settings.mediaModels.video;
   syncAllImageModelSelects(savedImage);
-  fillMediaSelect(els.videoModelSelect, mediaCatalog.video, savedVideo, MEDIA_FALLBACK.video);
+  syncAllVideoModelSelects(savedVideo);
   settings.mediaModels.image = els.imageModelSelect?.value || savedImage || 'black-forest-labs/flux.2-klein-4b';
-  settings.mediaModels.video = els.videoModelSelect?.value || DEFAULT_SETTINGS.mediaModels.video;
+  settings.mediaModels.video = els.videoModelSelect?.value || savedVideo || DEFAULT_SETTINGS.mediaModels.video;
   const activeEntry = mediaModelEntry('image', settings.mediaModels.image);
   if (activeEntry?.provider && activeEntry.provider !== 'auto') {
     syncAllStudioProviderSelects(activeEntry.provider);
+  }
+  const activeVidEntry = mediaModelEntry('video', settings.mediaModels.video);
+  if (activeVidEntry?.provider && activeVidEntry.provider !== 'auto') {
+    settings.videoProvider = activeVidEntry.provider;
+    if (els.videoProviderSelect) els.videoProviderSelect.value = activeVidEntry.provider;
   }
   saveSettings();
 }
@@ -10677,7 +10792,7 @@ function openSettings() {
   ensureVaultFromCredentials();
   mediaCatalog = mergeVaultModelsIntoCatalog(mediaCatalog);
   syncAllImageModelSelects(settings.mediaModels.image);
-  fillMediaSelect(els.videoModelSelect, mediaCatalog.video, settings.mediaModels.video, MEDIA_FALLBACK.video);
+  syncAllVideoModelSelects(settings.mediaModels.video);
   renderMediaVault();
   if (els.mediaVaultBaseUrl && !editingVaultItem && els.mediaVaultProvider) {
     els.mediaVaultBaseUrl.value = VAULT_PROVIDER_META[els.mediaVaultProvider.value]?.baseUrl || '';
@@ -11931,6 +12046,17 @@ els.composerImageBtn?.addEventListener('click', (event) => {
   }
 });
 
+els.composerVideoBtn?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const willOpen = Boolean(els.composerVideoMenu?.hidden);
+  closeComposerMenus();
+  if (willOpen && els.composerVideoMenu) {
+    renderComposerVideoMenu();
+    els.composerVideoMenu.hidden = false;
+    els.composerVideoBtn.classList.add('on');
+  }
+});
+
 els.composerChatBtn?.addEventListener('click', (event) => {
   event.stopPropagation();
   const willOpen = Boolean(els.composerChatMenu?.hidden);
@@ -12465,8 +12591,13 @@ els.imageModelSelect.addEventListener('change', () => {
 
 els.videoModelSelect.addEventListener('change', () => {
   settings.mediaModels.video = els.videoModelSelect.value;
+  if (els.composerVideoModel && els.composerVideoModel.value !== els.videoModelSelect.value) {
+    els.composerVideoModel.value = els.videoModelSelect.value;
+  }
+  applyModelProvider('video', els.videoModelSelect.value);
+  renderComposerVideoMenu();
   saveSettings();
-  toast(`Video model: ${els.videoModelSelect.value.split('/').pop()}`);
+  toast(`Mini AI Video: ${els.videoModelSelect.value.split('/').pop()}`);
 });
 
 els.videoRatioSelect.addEventListener('change', () => {

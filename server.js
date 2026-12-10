@@ -1309,11 +1309,13 @@ async function handleVideo(req, res, url) {
   const prompt = (url.searchParams.get('prompt') || '').trim().slice(0, 500);
   if (!prompt) return sendJson(res, 400, { error: 'Prompt is required.' });
 
-  const model = (url.searchParams.get('model') || DEFAULT_VIDEO_MODEL).trim().slice(0, 120);
-  const duration = Math.min(15, Math.max(2, Number(url.searchParams.get('duration')) || 5));
-  const provider = (url.searchParams.get('provider') || DEFAULT_VIDEO_PROVIDER).trim().slice(0, 40);
-  const ratio = url.searchParams.get('ratio') === '9:16' ? '9:16' : '16:9';
   const keys = providerKeysFrom(req);
+  const model = (url.searchParams.get('model') || keys.videoModel || DEFAULT_VIDEO_MODEL).trim().slice(0, 120);
+  const duration = Math.min(15, Math.max(2, Number(url.searchParams.get('duration')) || 5));
+  const inferredVidProv = inferVideoProviderFromModel(model);
+  const rawProv = String(url.searchParams.get('provider') || '').trim().toLowerCase();
+  const provider = ((rawProv && rawProv !== 'auto') ? rawProv : (inferredVidProv || keys.videoProvider || DEFAULT_VIDEO_PROVIDER)).trim().slice(0, 40);
+  const ratio = url.searchParams.get('ratio') === '9:16' ? '9:16' : '16:9';
 
   try {
     const { bytes } = await generateVideoSmart(prompt, { provider, model, duration, ratio, ...keys });
@@ -4688,6 +4690,27 @@ function inferImageProviderFromModel(model) {
   return '';
 }
 
+function inferVideoProviderFromModel(model) {
+  const id = String(model || '').trim();
+  if (!id || id === 'auto') return '';
+  if (id === 'ltx' || id === 'ltx-image') return 'ltx';
+  if (/^veo/i.test(id)) return 'gemini';
+  if (/^grok-imagine-video/i.test(id)) return 'grok';
+  if (/^agnes-video/i.test(id)) return 'agnes';
+  if (id === 'arena') return 'arena';
+  const match = FREE_MEDIA_MODELS.video.find((item) => String(item.id || '') === id)
+    || mediaDiscoveredModels.video.find((item) => String(item.id || '') === id);
+  if (match?.provider && match.provider !== 'auto') return String(match.provider).trim().toLowerCase();
+  for (const [prov, entries] of mediaVaultEntries.entries()) {
+    for (const e of entries) {
+      if ((e.models || []).some((m) => String(typeof m === 'string' ? m : m?.id) === id)) {
+        return prov;
+      }
+    }
+  }
+  return '';
+}
+
 async function fetchImageResult(prompt, model, provider, ratio, count = 1, options = {}) {
   if (provider === 'gemini') {
     return { images: await generateGeminiImages(prompt, count, { ...options, ratio, model }), provider: 'gemini' };
@@ -5533,8 +5556,12 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
 }
 
 async function generateVideoSmart(prompt, options = {}) {
-  const requested = options.provider || DEFAULT_VIDEO_PROVIDER;
-  // Auto: pehle direct API providers (free credits), phir LTX (always-free fallback).
+  const model = String(options.model || DEFAULT_VIDEO_MODEL).trim() || DEFAULT_VIDEO_MODEL;
+  const inferredProvider = inferVideoProviderFromModel(model);
+  const requested = (options.provider && options.provider !== 'auto')
+    ? options.provider
+    : (inferredProvider || DEFAULT_VIDEO_PROVIDER);
+  // Auto: pehle model ka matched provider / configured API keys, phir LTX (always-free fallback).
   const order = requested === 'auto'
     ? [...(agnesApiKey ? ['agnes'] : []), ...(nvidiaApiKey ? ['nvidia'] : []), 'ltx']
     : [requested];
@@ -5545,14 +5572,14 @@ async function generateVideoSmart(prompt, options = {}) {
         const bytes = await fetchMediaBytes(
           'video',
           prompt,
-          options.model || DEFAULT_VIDEO_MODEL,
+          model,
           options.duration || 5,
           provider,
           options.ratio || '16:9',
           options.job || null,
           options,
         );
-        return { bytes, provider };
+        return { bytes, provider, model };
       } catch (err) {
         lastError = err;
         const ltxBusy = /LTX-Video (error: null|queue busy|queue|stream|download)|queue unavailable|Space down|timed out/i.test(err.message);
@@ -13745,22 +13772,24 @@ async function runTool(name, args, root = WORKSPACE) {
 
     if (name === 'generate_image') {
       const prompt = String(args.prompt || '').slice(0, 700);
-      const model = String(args.model || DEFAULT_IMAGE_MODEL).slice(0, 120);
-      const provider = String(args.provider || DEFAULT_IMAGE_PROVIDER).slice(0, 40);
+      const model = String(args.model || args.__agentCreds?.providerKeys?.imageModel || DEFAULT_IMAGE_MODEL).slice(0, 120);
+      const inferredImgProv = inferImageProviderFromModel(model);
+      const provider = String((args.provider && args.provider !== 'auto' ? args.provider : '') || inferredImgProv || args.__agentCreds?.providerKeys?.imageProvider || DEFAULT_IMAGE_PROVIDER).slice(0, 40);
       const seed = Math.floor(Math.random() * 1_000_000);
-      return `Image ready: /api/imagine?prompt=${encodeURIComponent(prompt)}&seed=${seed}&width=1024&height=1024&model=${encodeURIComponent(model)}&provider=${encodeURIComponent(provider)}`;
+      return `Image ready (${model} · ${provider}): /api/imagine?prompt=${encodeURIComponent(prompt)}&seed=${seed}&width=1024&height=1024&model=${encodeURIComponent(model)}&provider=${encodeURIComponent(provider)}`;
     }
 
     if (name === 'generate_video') {
       const prompt = String(args.prompt || '').slice(0, 500);
-      const provider = String(args.provider || DEFAULT_VIDEO_PROVIDER).slice(0, 40);
+      const model = String(args.model || args.__agentCreds?.providerKeys?.videoModel || DEFAULT_VIDEO_MODEL).slice(0, 120);
+      const inferredVidProv = inferVideoProviderFromModel(model);
+      const provider = String((args.provider && args.provider !== 'auto' ? args.provider : '') || inferredVidProv || args.__agentCreds?.providerKeys?.videoProvider || DEFAULT_VIDEO_PROVIDER).slice(0, 40);
       if (provider === 'pollinations') {
         return 'Error: Pollinations video is disabled. Use provider ltx (free, no key) instead.';
       }
-      const model = String(args.model || DEFAULT_VIDEO_MODEL).slice(0, 120);
       const duration = Math.min(15, Math.max(2, Number(args.duration) || 5));
       const ratio = args.ratio === '9:16' ? '9:16' : '16:9';
-      return `Video ready: /api/video?prompt=${encodeURIComponent(prompt)}&model=${encodeURIComponent(model)}&duration=${duration}&ratio=${ratio}&provider=${encodeURIComponent(provider)}`;
+      return `Mini video clip ready (Model: ${model}, Provider: ${provider}): /api/video?prompt=${encodeURIComponent(prompt)}&model=${encodeURIComponent(model)}&duration=${duration}&ratio=${ratio}&provider=${encodeURIComponent(provider)}`;
     }
 
     if (name === 'create_media_job') {
@@ -18104,13 +18133,15 @@ const server = http.createServer(async (req, res) => {
       }
       const prompt = String(payload.prompt || '').trim().slice(0, 500);
       if (!prompt) return sendJson(res, 400, { error: 'Prompt is required.' });
-      const model = String(payload.model || DEFAULT_VIDEO_MODEL).trim().slice(0, 120);
-      const duration = Math.min(15, Math.max(2, Number(payload.duration) || 5));
-      const provider = String(payload.provider || DEFAULT_VIDEO_PROVIDER).trim().slice(0, 40);
-      const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
       const keys = providerKeysFrom(req);
+      const model = String(payload.model || keys.videoModel || DEFAULT_VIDEO_MODEL).trim().slice(0, 120);
+      const duration = Math.min(15, Math.max(2, Number(payload.duration) || 5));
+      const inferredVidProv = inferVideoProviderFromModel(model);
+      const rawProv = String(payload.provider || '').trim().toLowerCase();
+      const provider = ((rawProv && rawProv !== 'auto') ? rawProv : (inferredVidProv || keys.videoProvider || DEFAULT_VIDEO_PROVIDER)).slice(0, 40);
+      const ratio = payload.ratio === '9:16' ? '9:16' : '16:9';
       try {
-        const { bytes, provider: usedProvider } = await generateVideoSmart(prompt, {
+        const { bytes, provider: usedProvider, model: usedModel } = await generateVideoSmart(prompt, {
           provider, model, duration, ratio, ...keys,
         });
         const directory = path.join(WORKSPACE, 'chat-media');
@@ -18120,6 +18151,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           ok: true,
           url: `/workspace/chat-media/${name}`,
+          model: usedModel || model,
           provider: usedProvider || provider,
           duration,
           bytes: bytes.length,
