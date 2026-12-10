@@ -3167,10 +3167,20 @@ async function saveMediaJobs() {
   return mediaJobsSaveChain;
 }
 
+const mediaJobStreamListeners = new Map(); // jobId -> Set<fn(serializedJob)>
+const analyzedAudioCache = new Map(); // absPath -> analysis
+
 async function updateMediaJob(job, patch) {
   // Har progress tick + har scene par autosave — app band ho jaye to wahin se resume.
   Object.assign(job, patch, { autosaveAt: Date.now(), updatedAt: Date.now() });
   await saveMediaJobs().catch(() => {});
+  const listeners = mediaJobStreamListeners.get(job.id);
+  if (listeners?.size) {
+    const snap = serializeMediaJob(job);
+    for (const fn of listeners) {
+      try { fn(snap); } catch {}
+    }
+  }
 }
 
 function serializeMediaJob(job) {
@@ -5710,8 +5720,8 @@ async function createMediaJob(payload = {}) {
 
   mediaJobs.unshift(job);
   await saveMediaJobs();
-  // Draft project (sirf timeline/import ke liye) — render pipeline mat chalao.
-  if (!payload.draft) runMediaJob(job).catch(() => {});
+  // Draft project (sirf timeline/import ke liye) ya deferRun (Agent live stream) — yahan pipeline auto-start mat karo.
+  if (!payload.draft && !payload.deferRun) runMediaJob(job).catch(() => {});
   return job;
 }
 
@@ -7573,8 +7583,9 @@ async function runMediaJob(job) {
         step: 'Song analyse ho raha hai — BPM, zones aur energy…',
         progress: 6,
       });
-      const analysis = await analyzeSongAudio(audioPath).catch(() => null);
+      const analysis = analyzedAudioCache.get(audioPath) || await analyzeSongAudio(audioPath).catch(() => null);
       if (analysis?.available) {
+        analyzedAudioCache.set(audioPath, analysis);
         job.analysis = analysis;
         await updateMediaJob(job, {
           step: `Song ${analysis.bpm} BPM · ${analysis.zones.length} zones mil gaye`,
@@ -7600,8 +7611,12 @@ async function runMediaJob(job) {
           job.storyAudioText = job.audioTranscript;
           job.mood = profile.mood || job.mood;
           job.songDirection = profile.direction;
-          if (Array.isArray(profile.recommendedFx) && profile.recommendedFx.length) {
-            job.fx = [...new Set([...profile.recommendedFx, ...(job.fx || [])])].slice(0, 16);
+          if (Array.isArray(profile.recommendedFx) && profile.recommendedFx.length && !job.templateId) {
+            const cleanRec = profile.recommendedFx.filter((f) => {
+              const cfg = STUDIO_FX_CATALOG.find((x) => x.id === String(f).toLowerCase());
+              return job.allowSpriteOverlays || !cfg?.sprite;
+            });
+            if (cleanRec.length) job.fx = [...new Set([...cleanRec, ...(job.fx || [])])].slice(0, 12);
           }
           if (Array.isArray(profile.recommendedTransitions) && profile.recommendedTransitions.length) {
             job.transitions = profile.recommendedTransitions;
@@ -9551,8 +9566,25 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'regenerate_scene',
+      description: 'Regenerate or replace one specific scene image/clip on the active timeline using an updated prompt (e.g. if user asks to change scene 3 or fix visual quality before final render).',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string' },
+          sceneIndex: { type: 'number', description: '0-based scene index (Scene 1 = 0, Scene 2 = 1, etc.)' },
+          prompt: { type: 'string' },
+          mode: { type: 'string', description: 'image | video' },
+        },
+        required: ['sceneIndex', 'prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'render_video_job',
-      description: 'Start final FFmpeg MP4 rendering of the edited timeline project. ONLY call this AFTER the user explicitly says "done", "render", or confirms they want final MP4 export.',
+      description: 'Run final FFmpeg MP4 rendering of the edited timeline project and wait until final MP4 is ready. ONLY call this AFTER the user explicitly says "done", "render", or confirms they want final MP4 export.',
       parameters: {
         type: 'object',
         properties: {
@@ -9573,8 +9605,9 @@ const TOOL_LABELS = {
   generate_image: 'Creating an image…',
   generate_video: 'Creating a short video…',
   create_media_job: 'Starting resumable video project…',
-  create_video_studio_project: 'Preparing Antigravity Studio Timeline…',
-  analyze_media: 'Probing uploaded media with FFprobe…',
+  create_video_studio_project: 'Preparing scenes, audio & live Timeline…',
+  analyze_media: 'Scanning media, BPM & beat peaks…',
+  regenerate_scene: 'Regenerating timeline scene image…',
   list_editing_templates: 'Browsing 120 Pro Editing Templates…',
   get_video_timeline: 'Inspecting live timeline tracks…',
   apply_editing_template: 'Applying Pro Editing Style Template…',
@@ -13849,6 +13882,20 @@ async function runTool(name, args, root = WORKSPACE) {
 
     if (name === 'analyze_media') {
       const info = await analyzeStudioMedia(args.path || '');
+      let beatReport = '';
+      if (info.kind === 'audio' || info.audioCodec) {
+        const abs = resolveJobAudioPath(info.path);
+        const analysis = abs ? (analyzedAudioCache.get(abs) || await analyzeSongAudio(abs).catch(() => null)) : null;
+        if (analysis?.available && abs) {
+          analyzedAudioCache.set(abs, analysis);
+          const samplePeaks = (analysis.peaks || []).slice(0, 14).map((p) => `${p.toFixed(2)}s`).join(', ');
+          const zoneSummary = (analysis.zones || []).slice(0, 8).map((z) => `${z.label}(${z.start}s-${z.end}s)`).join(', ');
+          beatReport = [
+            `BPM: ${analysis.bpm} · Real Kick Peaks: ${(analysis.peaks || []).length} (first hits: ${samplePeaks || 'n/a'})`,
+            `Energy Zones: ${zoneSummary || 'uniform'}`,
+          ].join('\n');
+        }
+      }
       return [
         `MEDIA ANALYSIS — ${info.name}`,
         `Kind: ${info.kind || 'unknown'} · ${info.size} bytes`,
@@ -13856,6 +13903,7 @@ async function runTool(name, args, root = WORKSPACE) {
         info.width ? `Video: ${info.width}x${info.height} @ ${info.fps}` : '',
         info.videoCodec ? `Video codec: ${info.videoCodec}` : '',
         info.audioCodec ? `Audio codec: ${info.audioCodec} · ${info.sampleRate || 'n/a'} Hz` : '',
+        beatReport,
         `PATH:${info.path}`,
       ].filter(Boolean).join('\n');
     }
@@ -13879,6 +13927,7 @@ async function runTool(name, args, root = WORKSPACE) {
         : isComedy ? 'meme' : 'cinematic';
       const mood = isComedy ? 'comedy' : 'auto';
       const renderNow = Boolean(args.renderNow && args.__renderApproved);
+      const waitForPrep = args.wait !== false;
       const job = await createMediaJob({
         prompt: promptText,
         storyText: args.storyText ? String(args.storyText).slice(0, 20_000) : '',
@@ -13888,6 +13937,7 @@ async function runTool(name, args, root = WORKSPACE) {
         mood,
         style,
         studio: true,
+        deferRun: waitForPrep,
         durationSeconds: duration,
         ratio: args.ratio === '9:16' ? '9:16' : '16:9',
         sourceAssets: args.sourceAssets || [],
@@ -13920,7 +13970,28 @@ async function runTool(name, args, root = WORKSPACE) {
         });
         if (args.__agentCreds.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
       }
-      return `TIMELINE PROJECT READY — job ${job.id}. Template: ${job.templateName || 'Custom'} · ${job.durationSeconds}s · ${job.sceneCount} scenes · Caption: ${job.captionStyle}. Timeline assets/B-Roll/Captions prepare ho rahe hain; jab complete ho jayein to user "done" bolkar final MP4 render karwayega.`;
+      if (waitForPrep) {
+        const listener = typeof args.__onMediaJob === 'function' ? args.__onMediaJob : null;
+        if (listener) {
+          if (!mediaJobStreamListeners.has(job.id)) mediaJobStreamListeners.set(job.id, new Set());
+          mediaJobStreamListeners.get(job.id).add(listener);
+          listener(serializeMediaJob(job));
+        }
+        try {
+          await runMediaJob(job);
+        } finally {
+          if (listener) mediaJobStreamListeners.get(job.id)?.delete(listener);
+        }
+      }
+      const readyCount = (job.scenes || []).filter((s) => s.image || s.video).length;
+      const sceneSummary = (job.scenes || []).slice(0, 15).map((s, i) => `Scene ${i + 1}: ${String(s.caption || s.imagePrompt || '').slice(0, 65)} [${s.status}]`).join('\n');
+      return [
+        `TIMELINE READY (${job.status}) — job ${job.id}`,
+        `Template: ${job.templateName || 'Custom'} · Duration: ${job.durationSeconds}s · BPM: ${job.analysis?.bpm || job.bpm || 'auto'} (${(job.analysis?.peaks || []).length} beat peaks)`,
+        `Generated Scenes: ${readyCount}/${job.sceneCount} crisp scenes ready on Timeline · B-Roll: ${(ensureStudioTrackList(job).find((t) => t.type === 'broll')?.clips || []).length} clips · Captions: ${(job.captions || []).length} cues`,
+        sceneSummary,
+        `Status: ${job.status}. Ask user to review Timeline/Scenes or request edits (regenerate_scene / add_broll_clip / apply_editing_template), and ONLY call render_video_job once user says "done".`,
+      ].filter(Boolean).join('\n');
     }
 
     if (name === 'list_editing_templates') {
@@ -14064,6 +14135,18 @@ async function runTool(name, args, root = WORKSPACE) {
       return `TIMELINE UPDATED — job ${job.id} saved.`;
     }
 
+    if (name === 'regenerate_scene') {
+      const job = resolveTargetJob(args.jobId);
+      if (!job) return 'Error: koi active timeline job nahi mila.';
+      if (args.__agentCreds?.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
+      const updated = await regenerateStudioSceneMedia(job, {
+        sceneIndex: Number(args.sceneIndex) || 0,
+        prompt: String(args.prompt || '').trim(),
+        mode: args.mode === 'video' ? 'video' : 'image',
+      });
+      return `SCENE REGENERATED — job ${job.id} Scene #${Number(args.sceneIndex) + 1} updated (${updated?.scene?.image || updated?.scene?.video || 'ready'}).`;
+    }
+
     if (name === 'render_video_job') {
       const job = resolveTargetJob(args.jobId);
       if (!job) return 'Error: koi timeline job nahi mila jise render kiya jaye.';
@@ -14078,15 +14161,32 @@ async function runTool(name, args, root = WORKSPACE) {
         if (args.__agentCreds.providerKeys) rememberProviderKeys(job.id, args.__agentCreds.providerKeys);
       }
       cancelledJobs.delete(job.id);
+      const listener = typeof args.__onMediaJob === 'function' ? args.__onMediaJob : null;
+      const waitForCompletion = () => new Promise((resolve) => {
+        if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') return resolve(job);
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          mediaJobStreamListeners.get(job.id)?.delete(watcher);
+          resolve(job);
+        };
+        const watcher = (snap) => {
+          if (listener) listener(snap);
+          if (snap.status === 'done' || snap.status === 'error' || snap.status === 'cancelled') finish();
+        };
+        const timer = setTimeout(finish, 240_000);
+        if (!mediaJobStreamListeners.has(job.id)) mediaJobStreamListeners.set(job.id, new Set());
+        mediaJobStreamListeners.get(job.id).add(watcher);
+      });
       if (mediaRunning.has(job.id)) {
         await updateMediaJob(job, {
           awaitUserApproval: false,
           approvedToRender: true,
           step: '✓ Done confirmed — assets finish hote hi FFmpeg final MP4 render shuru hoga…',
         });
-        return `FINAL RENDER AUTHORIZED — job ${job.id} abhi scenes tayar kar raha hai; ready hote hi auto-render ho jayega.`;
-      }
-      if (job.scenes?.length && job.scenes.every((s) => s.image || s.video)) {
+      } else if (job.scenes?.length && job.scenes.every((s) => s.image || s.video)) {
         await renderExistingStudioJob(job, { force: Boolean(args.force) });
       } else {
         await updateMediaJob(job, {
@@ -14097,7 +14197,15 @@ async function runTool(name, args, root = WORKSPACE) {
         });
         runMediaJob(job).catch(() => {});
       }
-      return `FINAL RENDER STARTED — job ${job.id} (${job.durationSeconds}s). FFmpeg B-Roll, Pro Captions aur Template FX ke saath final MP4 bana raha hai.`;
+      await waitForCompletion();
+      if (job.status === 'done' && job.output) {
+        const absOut = path.resolve(WORKSPACE, job.output);
+        return `FINAL VIDEO RENDERED — job ${job.id} complete! ${job.durationSeconds}s MP4 ready.\nOutput URL: ${job.outputUrl}\nFILE:${absOut}`;
+      }
+      if (job.status === 'error') {
+        return `RENDER FAILED — job ${job.id}: ${job.error || 'FFmpeg render error'}`;
+      }
+      return `FINAL RENDER IN PROGRESS — job ${job.id} (${job.status}: ${job.step}).`;
     }
 
     if (name === 'create_folder') {
@@ -14497,7 +14605,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'CODE RULE: For any request to create/fix an app, website, code file, script or project, ALWAYS call write_file (and create_folder when needed). Write real complete files into the allowed folder. If the folder is empty, scaffold the whole project. Never only describe or paste code in chat without saving it.',
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
     'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
-    'ANTIGRAVITY PRO VIDEO EDITOR RULE: Work inside chat just like Antigravity/Claude Code using real tools step-by-step on BOTH Story Videos and MP3 Song Videos! Always: (1) if uploaded files exist ([ATTACHED_MEDIA ...]), call analyze_media first; (2) call list_editing_templates if the user wants to browse the 120 Pro templates or match the best clean template for the mood; (3) call create_video_studio_project (with templateId, captionStyle, brollMode, audioPath if MP3 given, storyText if story written, and renderNow=false so it prepares scenes/voice/song visuals on Timeline first! Note: Song videos automatically generate 10-12 crisp high-quality images across the whole 1-5 min track for fast, rich output — NEVER add messy sprite/box overlays unless user explicitly asks for rain/snow/particles; use generate_pro_captions ONLY on stories or when song lyrics/captions are explicitly requested!); (4) optionally call add_broll_clip (on real B-Roll cues) or generate_pro_captions (only for stories or requested captions) or apply_editing_template; (5) Summarize what is ready on Timeline tracks and STOP before final MP4 render — invite user to preview Studio Timeline and ONLY call render_video_job AFTER user confirms "done" or "render karo"!',
+    'ANTIGRAVITY PRO VIDEO EDITOR RULE: Execute the EXACT step-by-step Antigravity sequence in chat using real tools — NEVER fake-promise background work! For ANY MP3 Song Video or Story Video request: (1) If [ATTACHED_MEDIA ...] exists, ALWAYS call `analyze_media` FIRST to probe exact duration, BPM, kick beat timestamps (`peaks`), and energy zones; (2) Pick/apply the best clean look from the 120 templates via `list_editing_templates` (or match mood directly); (3) Call `create_video_studio_project` (with `templateId`, `audioPath` if MP3 given, `storyText` if story written, `renderNow: false`, `wait: true`) — this ACTUALLY generates all 10-12 crisp song scenes (or story voice + scenes) live on Timeline and returns real verified scene statuses (`awaiting-render`); (4) Review the generated scenes/timeline returned by `create_video_studio_project`: if user wants edits, B-Roll (`add_broll_clip`), Pro Captions (stories/lyrics only via `generate_pro_captions`), beat shake/flicker (`edit_timeline_clip` / `apply_editing_template`), or replacing a specific scene (`regenerate_scene`), execute those real tools directly; NEVER add messy sprite/box overlays unless user explicitly asks; (5) Summarize the REAL verified Timeline (completed scenes count, BPM/duration, template, B-Roll/captions) and STOP at `awaiting-render` — tell the user to inspect Timeline and reply `"done"` to render; ONLY call `render_video_job` AFTER user explicitly confirms `"done"` or `"render karo"` (which synchronously runs FFmpeg and returns the final playable `final.mp4`).',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
       : 'Permission mode: ask before running shell commands, starting apps or pushing to git.',
@@ -14672,7 +14780,7 @@ async function handleAgent(req, res, key) {
           const needsChatContext = [
             'create_media_job', 'create_video_studio_project', 'get_video_timeline',
             'apply_editing_template', 'add_broll_clip', 'generate_pro_captions',
-            'edit_timeline_clip', 'render_video_job',
+            'edit_timeline_clip', 'regenerate_scene', 'render_video_job',
           ].includes(call.name);
           const autoMediaArgs = {};
           if (call.name === 'create_video_studio_project' && !call.args?.audioPath && attachedAudioMatch?.[1]) {
@@ -14681,12 +14789,23 @@ async function handleAgent(req, res, key) {
           if (call.name === 'create_video_studio_project' && (!Array.isArray(call.args?.sourceAssets) || !call.args.sourceAssets.length) && attachedVideoMatch?.[1]) {
             autoMediaArgs.sourceAssets = [{ path: attachedVideoMatch[1], kind: 'video', name: path.basename(attachedVideoMatch[1]) }];
           }
+          let lastStreamAt = 0;
+          const onMediaJobProgress = (snap) => {
+            if (!snap?.id) return;
+            const now = Date.now();
+            if (now - lastStreamAt > 900 || ['awaiting-render', 'done', 'error'].includes(snap.status)) {
+              lastStreamAt = now;
+              if (snap.step) sse(res, { type: 'step', step, label: snap.step });
+              sse(res, { type: 'media_job', job: snap });
+            }
+          };
           const toolArgs = needsChatContext
             ? {
                 ...call.args,
                 ...autoMediaArgs,
                 ...(!call.args.chatId && payload.chatId ? { chatId: payload.chatId } : {}),
                 __renderApproved: isDoneRenderConfirm,
+                __onMediaJob: onMediaJobProgress,
                 __agentCreds: { key, baseUrl: base, providerKeys: providerKeysFrom(req) },
               }
             : call.args;
@@ -14718,7 +14837,7 @@ async function handleAgent(req, res, key) {
           }
           if ([
             'create_media_job', 'create_video_studio_project', 'apply_editing_template',
-            'add_broll_clip', 'generate_pro_captions', 'edit_timeline_clip', 'render_video_job',
+            'add_broll_clip', 'generate_pro_captions', 'edit_timeline_clip', 'regenerate_scene', 'render_video_job',
           ].includes(call.name)) {
             const match = /\b(mj_[a-z0-9_]+)\b/i.exec(result);
             const job = match ? mediaJobs.find((item) => item.id === match[1]) : null;

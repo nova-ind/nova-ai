@@ -3050,6 +3050,7 @@ async function runAgent(chat) {
           case 'media_job':
             if (event.job?.id) {
               studioState.jobId = event.job.id;
+              upsertJobMessage(chat, event.job);
               applyJobUpdate(event.job);
               syncStudioEffectsFromJob(event.job);
               renderStudioDashboard();
