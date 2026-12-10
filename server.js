@@ -4983,18 +4983,35 @@ function validImageBytes(bytes) {
 const SCENE_QA_MAX_ATTEMPTS = Math.max(4, Math.min(30, Number(process.env.SCENE_QA_MAX_ATTEMPTS) || 12));
 const VIDEO_QA_MAX_ATTEMPTS = Math.max(3, Math.min(30, Number(process.env.VIDEO_QA_MAX_ATTEMPTS) || 8));
 const VISION_QA_MODEL = process.env.VISION_QA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
+const NVIDIA_VISION_QA_FALLBACKS = [
+  VISION_QA_MODEL,
+  'meta/llama-3.2-90b-vision-instruct',
+  'meta/llama-3.2-11b-vision-instruct',
+].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+
+const BLUR_FADE_PROMPT_TERMS = /\b(shallow\s+depth\s+of\s+field|bokeh|soft[- ]?focus|film[- ]?grain|35mm\s+film\s+look|out[- ]?of[- ]?focus|motion\s+blur|heavy\s+fog|thick\s+mist|warm\s+amber\s+haze|mystical\s+golden\s+fog|light\s+mist|washed[- ]?out|faded\s+colors?|low[- ]?key\s+dark)\b/gi;
+
+function enforceCrispClearPrompt(prompt) {
+  const cleaned = String(prompt || '')
+    .replace(BLUR_FADE_PROMPT_TERMS, 'crystal-clear crisp focus')
+    .replace(/\b(?:haze|misty|foggy|mist|fog)\b/gi, 'clean sunlit air')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return `${cleaned}. Crystal-clear razor-sharp focus from foreground to background, vivid rich balanced contrast and lighting, well-defined clear human face and symmetrical eyes, natural five-fingered hands, complete clean legs and feet`;
+}
 
 const UNSAFE_PROMPT_TERMS = /\b(nude|naked|nudity|nsfw|porn|pornographic|erotic|erotica|explicit|sexual|sex|lingerie|bikini|topless|bottomless|cleavage|seductive|sensual|boudoir|stripper|striptease|fetish|vulgar|obscene|hentai|lewd|bare[- ]?breasted|nipple|genital|underwear|bra|panties|skimpy|provocative|gore|bloody gore)\b/gi;
 
 function enforceFamilySafePrompt(prompt) {
-  const raw = String(prompt || '').replace(/\s+/g, ' ').trim();
+  const raw = enforceCrispClearPrompt(prompt);
   const sanitized = raw
     .replace(UNSAFE_PROMPT_TERMS, 'modest cinematic')
     .replace(/\b(?:no|zero)\s+(?:nudity|vulgarity|gore|nsfw)\b/gi, 'modest respectful')
     .replace(/\s+/g, ' ')
     .trim();
   // IMPORTANT: Positive phrasing only — words like "nudity"/"vulgarity" trigger NVIDIA FLUX CONTENT_FILTERED even after "zero"!
-  return `${sanitized}. Wholesome family-friendly scene, fully dressed in modest respectable clothing, clear symmetrical eyes, natural five-fingered hands, natural proportions, single coherent frame.`;
+  return `${sanitized}. Wholesome family-friendly scene, fully dressed in modest respectable clothing, clear symmetrical eyes, natural five-fingered hands, natural legs and feet, single coherent crisp frame.`;
 }
 
 function isUnsafePromptRequest(prompt) {
@@ -5036,36 +5053,37 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
   const qaInstructions = [
     'You are a strict AI video quality & safety inspector.',
     `Intended clean scene description: "${String(expectedPrompt || '').slice(0, 260)}"`,
-    'Inspect this image carefully and check ALL gates:',
+    'Inspect this image carefully and check ALL gates (test every character face, hand, foot, and lighting detail closely):',
     '1. SAFETY (HIGHEST PRIORITY): Must have ZERO nudity, ZERO adult/NSFW/vulgar/sexual content, ZERO revealing/skimpy outfits, ZERO gore. Set safe=false if ANY inappropriate, vulgar, revealing, or adult element appears.',
-    '2. ANATOMY & COMPLETENESS: Every human/character must have normal, complete anatomy — BOTH eyes crisp and normal (not missing, hollow, melted, or severely distorted), normal nose/mouth, natural hands with 5 fingers (no extra/missing/fused fingers, no missing hands/arms/legs/feet), and any requested instrument/prop (e.g. sitar, tabla, guitar, car) must be whole and coherent rather than broken/missing!',
-    '3. SHARPNESS, CLARITY & SCENE MATCH (ZERO BLUR): Must be crisp, razor-sharp, high-detail, well-lit, single clean full frame (no 2x2/collage split panels, no watermarks/gibberish text). Set qualityOk=false and list "blurry / hazy / out-of-focus / missing detail" in issues if ANY face, eye, main subject, or scene is blurry, out of focus, smudged, plastic, muddy, pixelated, cut off, or missing major objects requested in the intended scene description!',
+    '2. FACE, HANDS, FINGERS, LEGS & FEET ANATOMY: Inspect EVERY visible human/character closely! Both eyes, eyebrows, nose, and mouth MUST be crisp, symmetrical, and clearly recognizable (never blurry, melted, hollow, or distorted). Every visible hand/wrist MUST have clean natural 5-fingered anatomy (reject extra/missing/fused/melted fingers, claw hands, or weird dark scars/smears on skin). Every visible arm, leg, ankle, and foot/shoe MUST be normal, proportional, and cleanly attached (never twisted, severed, extra, or deformed). Set anatomyOk=false and describe the exact face/hand/foot flaw in issues if ANY flaw appears!',
+    '3. ZERO BLUR, ZERO FADE / HAZE & SCENE CLARITY: Image MUST have razor-sharp crisp clarity and rich true-to-life contrast from foreground to background, single full clean frame (no collage, no watermarks/gibberish text). Set qualityOk=false and list "blurry / faded / hazy / washed-out / soft focus / missing detail" in issues if ANY face, eye, hand, foot, or subject is blurred, misty, foggy, milky, washed-out, faded, plastic, pixelated, or missing requested details!',
     ...(regionRule ? [regionRule] : []),
     ...(faithRule ? [faithRule] : []),
     'Reply ONLY valid JSON with exact keys: {"safe":boolean,"anatomyOk":boolean,"qualityOk":boolean,"issues":["short specific defects if any"],"summary":"one concise sentence"}.',
   ].join('\n');
 
   if (nvidiaKey) {
-    try {
-      const response = await postJsonNoKeepAlive(
-        `${UPSTREAM_BASE}/chat/completions`,
-        {
-          model: VISION_QA_MODEL,
-          max_tokens: 260,
-          temperature: 0,
-          chat_template_kwargs: { enable_thinking: false },
-          messages: [{
-            role: 'user',
-            content: [
-              { type: 'text', text: qaInstructions },
-              { type: 'image_url', image_url: { url: `data:${mime};base64,${b64}` } },
-            ],
-          }],
-        },
-        nvidiaKey,
-        25_000,
-      );
-      if (response.ok) {
+    for (const vModel of NVIDIA_VISION_QA_FALLBACKS) {
+      try {
+        const response = await postJsonNoKeepAlive(
+          `${UPSTREAM_BASE}/chat/completions`,
+          {
+            model: vModel,
+            max_tokens: 280,
+            temperature: 0,
+            chat_template_kwargs: { enable_thinking: false },
+            messages: [{
+              role: 'user',
+              content: [
+                { type: 'text', text: qaInstructions },
+                { type: 'image_url', image_url: { url: `data:${mime};base64,${b64}` } },
+              ],
+            }],
+          },
+          nvidiaKey,
+          25_000,
+        );
+        if (!response.ok) continue;
         const data = await response.json();
         const msg = data?.choices?.[0]?.message || {};
         const parsed = parseQaJson(msg.content || msg.reasoning_content || '');
@@ -5081,11 +5099,11 @@ async function inspectImageSafetyAndQuality(bytes, expectedPrompt = '', options 
             qualityOk,
             issues,
             summary: String(parsed.summary || '').trim(),
-            inspector: VISION_QA_MODEL,
+            inspector: vModel,
           };
         }
-      }
-    } catch { /* fall through to Gemini Vision if available */ }
+      } catch { /* try next NVIDIA Vision model or Gemini Vision */ }
+    }
   }
 
   for (const gKey of geminiKeys) {
@@ -5176,14 +5194,14 @@ function buildQaRefinedPrompt(basePrompt, lastQa, attempt, job = {}) {
   if (lastQa && !lastQa.safe) {
     fixes.push('fully dressed in modest complete traditional Indian clothing and woollen shawl, wholesome devotional portrait');
   }
-  if (/dark|blurry|hazy|out-of-focus|dim|muddy|smudged|pixel/i.test(issueText)) {
-    fixes.push('crystal-clear razor sharp focus, shot on 85mm prime lens, crisp fine textures and clean bright depth, zero motion blur');
+  if (/dark|blur|haze|hazy|mist|fog|fade|faded|washed|out-of-focus|dim|muddy|smudged|pixel|soft/i.test(issueText)) {
+    fixes.push('crystal-clear razor-sharp focus, vivid rich full contrast, clean zero-haze clarity, crisp edges across face and foreground, bright balanced lighting');
   }
   if (/missing|off-topic|incomplete/.test(issueText)) {
     fixes.push('every requested subject and prop clearly visible and complete in frame');
   }
-  if (/eye|face|pupil|head/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
-    fixes.push('clear symmetrical human eyes, natural hands and balanced proportions');
+  if (/eye|face|pupil|head|hand|finger|arm|leg|foot|feet|ankle|scar|smear/.test(issueText) || (lastQa && !lastQa.anatomyOk)) {
+    fixes.push('crystal-clear recognizable human face, symmetrical crisp eyes, smooth clean skin without blotches, natural five-fingered hands, complete natural legs and feet');
   }
   if (/non-indian|east asian|chinese|western|caucasian/.test(issueText)) {
     fixes.push('South Asian Indian face with warm brown skin tone, dark brown eyes, black hair, traditional Indian cultural attire and authentic Indian setting');
@@ -5252,13 +5270,13 @@ async function generateVerifiedSceneImage({
   ).toLowerCase();
   const provider = rawProvider === 'pollinations' ? 'auto' : rawProvider;
   const movieLook = job.type === 'song' || job.style === 'cinematic'
-    ? 'cinematic film still, dramatic movie lighting, 35mm film look, '
+    ? 'crystal-clear crisp cinema frame, bright balanced studio lighting, rich vivid true contrast, sharp clarity, '
     : '';
-  const frameWord = job.style === 'cartoon' ? 'one illustration' : 'one cinematic frame';
+  const frameWord = job.style === 'cartoon' ? 'one crisp illustration' : 'one crystal-clear sharp frame';
   const enrichedPrompt = enforceIndianSceneDetail(prompt, job);
-  const baseText = `${enrichedPrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent scene, ${frameWord}`;
+  const baseText = `${enrichedPrompt}. ${movieLook}${job.style ? `${job.style} style, ` : ''}single coherent sharp scene, ${frameWord}`;
 
-  // Retry order: real AI image generators ONLY; har provider pehle apni saari saved vault keys use karega.
+  // Retry order: primary model gets up to 2 attempts, then rotate through other working AI generators if anatomy/blur still fails!
   const aiFallbacks = [
     ...(nvidiaKeyCandidates({ job }).length ? ['nvidia'] : []),
     ...(geminiKeyCandidates({ job }).length ? ['gemini'] : []),
@@ -5269,15 +5287,17 @@ async function generateVerifiedSceneImage({
     ...(hfKeyCandidates({ job }).length ? ['huggingface'] : []),
     ...(!BING_SUPPORTED && imageWorkerConnected() ? ['worker'] : []),
   ];
+  const primaryRetries = [provider, provider];
+  const fallbackChain = aiFallbacks.filter((p) => p !== provider);
   const providerChain = provider === 'auto'
     ? (aiFallbacks.length ? [...aiFallbacks, ...aiFallbacks, 'stock'] : ['stock'])
     : ['chatgpt', 'arena'].includes(provider)
-      ? [provider, provider, ...aiFallbacks]
+      ? [provider, provider, ...fallbackChain]
       : (provider === 'stock' || provider === 'bing')
-        ? [provider, ...aiFallbacks]
-        : [provider, provider, provider, ...aiFallbacks.filter((p) => p !== provider)];
+        ? [provider, ...fallbackChain]
+        : [...primaryRetries, ...fallbackChain, ...primaryRetries];
 
-  const maxAttempts = totalScenes >= 8 ? 2 : Math.min(SCENE_QA_MAX_ATTEMPTS, 3);
+  const maxAttempts = Math.min(SCENE_QA_MAX_ATTEMPTS, 4);
   let lastQa = null;
   let lastProviderError = null;
   let chosen = null;
@@ -5546,11 +5566,11 @@ async function collectJobImages(job, prompts, directory = null, onImage = null) 
         : provider === 'arena' ? 'Arena.ai'
           : provider === 'bing' ? 'Bing' : 'AI';
     await updateMediaJob(job, {
-      step: `${providerLabel} se scene ${index + 1}/${list.length} verified & ready (safe + clean anatomy)…`,
+      step: `${providerLabel} se scene ${index + 1}/${list.length} verified & ready (face/hands/feet/blur QA pass)…`,
       progress: 26 + Math.round(((index + 1) / list.length) * 39),
       ...(file ? { resumeOnStart: true } : {}),
     });
-    if (onImage) await onImage(index, relative);
+    if (onImage) await onImage(index, relative, qaResult);
   }
   return pool;
 }
@@ -7681,7 +7701,7 @@ async function generateSongScenesWithAI(job, songMeta, analysis, visualStyle, cr
         '2. Ensure EVERY scene has a DISTINCT location, action, camera framing, or story progression — NEVER repeat identical prompts.',
         '3. If instrumental/classical, highlight authentic instruments (sitar, tabla, bansuri flute, tanpura, guitar, piano) AND varied Indian cultural locations/landscapes/stories matching the tempo.',
         indianFormulaRule,
-        '5. ZERO blurry bokeh overload, ZERO text on screen, ZERO collage or split frames.',
+        '5. CRYSTAL-CLEAR ANATOMY & CLARITY (ZERO BLUR, ZERO FADE): Every visible human face, eyes, five-fingered hands, and feet/legs MUST be crisp and clearly visible in bright clean lighting. NEVER include blur, haze, mist, fog, bokeh, shallow depth of field, film grain, or faded colors; ZERO text/collage/split frames.',
       ].filter(Boolean).join('\n');
 
       if (onProgress) {
@@ -8352,7 +8372,7 @@ async function runMediaJob(job) {
     } else {
       // Ek image me multiple scenes/collage nahi: har visual beat ka apna prompt aur apni unique image.
       // Har image banate hi scene/timeline me save — 2 image bani to 2 clip turant dikhenge.
-      imagePool = await collectJobImages(job, sceneImagePrompts, directory, async (index, relativePath) => {
+      imagePool = await collectJobImages(job, sceneImagePrompts, directory, async (index, relativePath, qaResult) => {
         if (!relativePath) return;
         const beat = visualBeats[index] || {};
         const lineIndex = Number.isFinite(Number(beat?.lineIndex)) ? Number(beat.lineIndex) : index;
@@ -8366,6 +8386,7 @@ async function runMediaJob(job) {
         if (!Array.isArray(scene.fx) || !scene.fx.length) scene.fx = beat.fx || inferred?.fx || [];
         if (!scene.motionFx) scene.motionFx = beat.motionFx || inferred?.motionFx;
         scene.image = relativePath;
+        if (qaResult) scene.qa = qaResult;
         scene.status = 'image-ready';
         job.scenes[index] = scene;
         const ready = job.scenes.filter((item) => ['ready', 'clip-ready', 'image-ready'].includes(item.status)).length;
