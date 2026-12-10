@@ -58,7 +58,7 @@ const studioState = {
   vizConfig: {
     enabled: false,
     styleId: 'ncs_circle_cyan',
-    kickMode: 'bounce_flicker',
+    kickMode: 'shake_flicker',
     flicker: true,
     sensitivity: 0.42,
     colorTheme: 'auto',
@@ -4385,34 +4385,35 @@ function sampleStudioBeatPunch(currentTime, job) {
       studioBeatEnvelope.lastSampleAt = now;
       if (bass > 0.01) {
         studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.94 + bass * 0.06;
-        const gateFloor = 0.18 + sensitivity * 0.48;
+        const gateFloor = 0.18 + sensitivity * 0.44;
         const transient = bass - studioBeatEnvelope.prevBass;
-        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.25 + sensitivity * 0.45))
-          && transient > 0.025
+        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.22 + sensitivity * 0.42))
+          && transient > 0.022
           && (now - studioBeatEnvelope.lastKickAt) > 150;
         studioBeatEnvelope.prevBass = bass;
         if (isKickOnset) {
           studioBeatEnvelope.lastKickAt = now;
           studioBeatEnvelope.punch = 1.0;
         } else {
-          studioBeatEnvelope.punch *= Math.exp(-dtSec * 12.5);
+          studioBeatEnvelope.punch *= Math.exp(-dtSec * 12.0);
           if (studioBeatEnvelope.punch < 0.06) studioBeatEnvelope.punch = 0;
         }
         livePunch = studioBeatEnvelope.punch;
       }
     }
   }
-  if (livePunch >= 0) return livePunch;
 
-  // 2. Precomputed song kick onset peaks (strict 160ms impulse window, 0 between kicks)
+  // 2. Precomputed sample-accurate sub-bass kick onset peaks (+18ms display lookahead so frame hits right on kick!)
+  let peakPunch = -1;
   const peaks = Array.isArray(job?.analysis?.peaks) ? job.analysis.peaks : null;
   if (peaks && peaks.length) {
+    const syncTime = currentTime + 0.018;
     let lo = 0;
     let hi = peaks.length - 1;
     let nearestPast = -99;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (peaks[mid] <= currentTime) {
+      if (peaks[mid] <= syncTime) {
         nearestPast = peaks[mid];
         lo = mid + 1;
       } else {
@@ -4420,16 +4421,19 @@ function sampleStudioBeatPunch(currentTime, job) {
       }
     }
     if (nearestPast >= 0) {
-      const dt = Math.max(0, currentTime - nearestPast);
-      return dt < 0.16 ? Math.exp(-dt * 14.0) : 0;
+      const dt = Math.max(0, syncTime - nearestPast);
+      peakPunch = dt < 0.18 ? Math.exp(-dt * 12.0) : 0;
     }
   }
+  if (livePunch >= 0 && peakPunch >= 0) return Math.max(livePunch, peakPunch);
+  if (peakPunch >= 0) return peakPunch;
+  if (livePunch >= 0) return livePunch;
 
-  // 3. BPM strict kick-gate fallback (fires only in first 150ms of each kick beat, 0 rest of beat!)
+  // 3. BPM strict kick-gate fallback (fires only in first 170ms of each kick beat, 0 rest of beat!)
   const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
   const beatSec = 60 / bpm;
   const elapsed = Math.max(0, currentTime) % beatSec;
-  return elapsed < 0.16 ? Math.exp(-elapsed * 14.0) : 0;
+  return elapsed < 0.17 ? Math.exp(-elapsed * 12.0) : 0;
 }
 
 function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, options = {}) {
@@ -4476,17 +4480,17 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   const allowsBeatViz = vizEnabled || (job ? (['song', 'visualizer'].includes(String(job.type || '')) || (Boolean(job.audioPath) && !jobIsStoryLike)) : hasMusicAudio);
 
   let kickMode = vizEnabled
-    ? String(activeVizCfg?.kickMode || 'bounce_flicker')
+    ? String(activeVizCfg?.kickMode || 'shake_flicker')
     : !allowsBeatViz
       ? 'none'
-      : ((fxIds.has('shake') || visSet.has('shake') || /kick_shake|drill|jitter|drop|tandav/i.test(motionId))
-        ? (visSet.has('flicker') || fxIds.has('flicker') ? 'shake_flicker' : 'shake')
-        : (visSet.has('bounce')
-          ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
-          : (/^beat_/i.test(motionId) ? 'bounce_flicker' : (visSet.has('flicker') ? 'bounce_flicker' : 'none'))));
+      : String(activeVizCfg?.kickMode || (
+        (fxIds.has('shake') || visSet.has('shake') || /kick_shake|drill|jitter|drop|tandav/i.test(motionId))
+          ? 'shake_flicker'
+          : (visSet.has('bounce') ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce') : 'shake_flicker')
+      ));
 
   const wantsShake = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'shake' || fxIds.has('shake') || visSet.has('shake'));
-  const wantsBounce = allowsBeatViz && !wantsShake && (kickMode === 'bounce_flicker' || kickMode === 'bounce');
+  const wantsBounce = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || visSet.has('bounce'));
   const wantsFlicker = allowsBeatViz && (/flicker/i.test(kickMode) || visSet.has('flicker') || fxIds.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse'));
   const chromaOn = allowsBeatViz && (visSet.has('chroma') || visSet.has('glitch'));
 
@@ -4495,19 +4499,20 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   let beatGlow = '';
   if (studioState.playing && (wantsBounce || wantsShake || wantsFlicker || chromaOn || vizEnabled)) {
     punch = sampleStudioBeatPunch(currentTime, job);
-    if (wantsShake && punch > 0.08) {
-      // Pro Antigravity Beat Shake: 1.07x pre-scale prevents black border leak; damped directional kick impulse!
-      const tPhase = currentTime * 32;
+    if (wantsShake && punch > 0.06) {
+      // Pro Antigravity Beat Zoom-Bounce + Kick Shake: 1.08x->1.20x zoom punch + crisp X/Y impulse!
+      const tPhase = currentTime * 44;
+      const scaleVal = (wantsBounce ? (1.08 + punch * 0.12) : 1.08).toFixed(3);
       const dx = (Math.cos(tPhase) * (6 + punch * 14)).toFixed(1);
-      const dy = (Math.sin(tPhase * 1.22) * (5 + punch * 11)).toFixed(1);
-      const rot = (Math.sin(tPhase * 0.9) * (punch * 1.6)).toFixed(2);
-      beatTransform = `scale(1.07) translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+      const dy = (Math.sin(tPhase * 1.2) * (5 + punch * 11)).toFixed(1);
+      const rot = (Math.sin(tPhase * 0.85) * (punch * 1.5)).toFixed(2);
+      beatTransform = `scale(${scaleVal}) translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
     } else if (wantsBounce && punch > 0.05) {
-      beatTransform = `scale(${(1.0 + punch * 0.12).toFixed(3)})`;
+      beatTransform = `scale(${(1.02 + punch * 0.14).toFixed(3)})`;
     }
-    if (wantsFlicker && punch > 0.08) {
-      // Crisp cinema exposure flash on real kick peak (no harsh box border)
-      cssParts.push(`brightness(${(1 + punch * 0.42).toFixed(2)}) contrast(${(1 + punch * 0.22).toFixed(2)}) saturate(${(1 + punch * 0.28).toFixed(2)})`);
+    if (wantsFlicker && punch > 0.06) {
+      // Crisp cinema exposure + color flash on real kick peak (zero harsh box border)
+      cssParts.push(`brightness(${(1 + punch * 0.52).toFixed(2)}) contrast(${(1 + punch * 0.24).toFixed(2)}) saturate(${(1 + punch * 0.34).toFixed(2)})`);
       beatGlow = 'none';
     }
     if (chromaOn && punch > 0.25) {

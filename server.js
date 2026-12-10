@@ -5611,7 +5611,10 @@ async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, prov
 const STUDIO_BEAT_VISUALIZERS = new Set(['bounce', 'shake', 'flicker', 'eqbars', 'wavelength']);
 
 function isBeatEligibleMediaJob(job = {}) {
-  return ['song', 'visualizer'].includes(String(job?.type || '')) || Boolean(job?.visualizerConfig?.enabled);
+  const t = String(job?.type || '').toLowerCase();
+  return ['song', 'visualizer'].includes(t)
+    || Boolean(job?.visualizerConfig?.enabled)
+    || (Boolean(job?.audioPath) && !['story', 'cartoon', 'meme'].includes(t));
 }
 
 function normalizeVisualizersForJob(visualizers, type = 'story', visualizerConfig = null) {
@@ -14125,6 +14128,9 @@ async function runTool(name, args, root = WORKSPACE) {
         transitions: Array.isArray(args.transitions) && args.transitions.length ? args.transitions : (matchedTpl?.transitions || preset.transitions),
         motionFx: Array.isArray(args.motionFx) && args.motionFx.length ? args.motionFx : (matchedTpl?.motionFx || ['kenburns']),
         visualizers: Array.isArray(args.visualizers) && args.visualizers.length ? args.visualizers : preset.visualizers,
+        visualizerConfig: args.visualizerConfig || (['song', 'visualizer'].includes(type)
+          ? { enabled: type === 'visualizer', kickMode: 'shake_flicker', flicker: true, sensitivity: 0.42 }
+          : null),
         audioFx: Array.isArray(args.audioFx) && args.audioFx.length ? args.audioFx : (matchedTpl?.audioFx || []),
         bpm: Number(args.bpm) || 0,
         narration: args.narration !== false,
@@ -15750,29 +15756,70 @@ async function analyzeSongAudio(inputPath) {
     }
     if (dataOffset < 0 || dataLength < 4096) throw new Error('Audio decode fail.');
 
-    const frame = 1024;
-    const hop = 512;
+    const sampleCount = Math.floor((dataLength - (dataLength % 2)) / 2);
+    const frame = 512;
+    const hop = 256;
+    // 2-stage low-pass filter (~145Hz) isolates real kick drum & 808 sub-bass hits cleanly away from vocals/hi-hats.
+    const alpha = (2 * Math.PI * 145 / sampleRate) / (1 + (2 * Math.PI * 145 / sampleRate));
+    const fullSamples = new Float32Array(sampleCount);
+    const lowSamples = new Float32Array(sampleCount);
+    let lp1 = 0;
+    let lp2 = 0;
+    for (let i = 0; i < sampleCount; i += 1) {
+      const s = buffer.readInt16LE(dataOffset + i * 2) / 32768;
+      fullSamples[i] = s;
+      lp1 += alpha * (s - lp1);
+      lp2 += alpha * (lp1 - lp2);
+      lowSamples[i] = lp2;
+    }
+
     const energies = [];
-    for (let i = 0; i + frame <= dataLength - (dataLength % 2); i += hop) {
-      let sum = 0;
+    const bassEnergies = [];
+    for (let i = 0; i + frame <= sampleCount; i += hop) {
+      let sumFull = 0;
+      let sumBass = 0;
       for (let j = 0; j < frame; j += 1) {
-        const sample = buffer.readInt16LE(dataOffset + i + j * 2) / 32768;
-        sum += sample * sample;
+        const sf = fullSamples[i + j];
+        const sb = lowSamples[i + j];
+        sumFull += sf * sf;
+        sumBass += sb * sb;
       }
-      energies.push(Math.sqrt(sum / frame));
+      energies.push(Math.sqrt(sumFull / frame));
+      bassEnergies.push(Math.sqrt(sumBass / frame));
     }
     if (!energies.length) throw new Error('Audio analysis fail.');
 
-    const duration = dataLength / 2 / sampleRate;
-    const flux = energies.map((value, index) => Math.max(0, value - (energies[index - 1] || 0)));
+    const duration = sampleCount / sampleRate;
+    const maxFull = Math.max(...energies, 0.00001);
+    const maxBass = Math.max(...bassEnergies, 0);
+    const useBass = maxBass >= maxFull * 0.08;
+    const primary = useBass ? bassEnergies : energies;
+
+    // Combine 1-step & 2-step positive onset flux so sharp kick attacks peak at exact drum transient time.
+    const flux = primary.map((val, idx) => {
+      const f1 = Math.max(0, val - (primary[idx - 1] || 0));
+      const f2 = Math.max(0, val - (primary[idx - 2] || 0));
+      return f1 + f2 * 0.55;
+    });
     const mean = flux.reduce((a, b) => a + b, 0) / flux.length;
     const variance = flux.reduce((a, b) => a + (b - mean) ** 2, 0) / flux.length;
-    const threshold = mean + Math.sqrt(variance) * 0.8;
+    const globalFloor = mean + Math.sqrt(variance) * 0.65;
+    const localHalfWin = 34; // ~0.40s each side for adaptive local threshold
     const peaks = [];
-    for (let i = 2; i < flux.length - 2 && peaks.length < 400; i += 1) {
-      if (flux[i] > threshold && flux[i] >= flux[i - 1] && flux[i] > flux[i + 1]) {
-        const time = ((i * hop) + frame / 2) / sampleRate;
-        if (!peaks.length || time - peaks[peaks.length - 1] > 0.22) peaks.push(time);
+    for (let i = 2; i < flux.length - 2 && peaks.length < 1500; i += 1) {
+      if (flux[i] <= globalFloor || flux[i] < flux[i - 1] || flux[i] <= flux[i + 1]) continue;
+      const winStart = Math.max(0, i - localHalfWin);
+      const winEnd = Math.min(flux.length - 1, i + localHalfWin);
+      let winSum = 0;
+      for (let w = winStart; w <= winEnd; w += 1) winSum += flux[w];
+      const localMean = winSum / (winEnd - winStart + 1);
+      if (flux[i] < localMean * 1.45) continue;
+      // Align peak timestamp cleanly to the kick attack onset (zero +frame/2 late bias)
+      const time = (i * hop) / sampleRate;
+      if (!peaks.length || time - peaks[peaks.length - 1] >= 0.24) {
+        peaks.push(time);
+      } else if (flux[i] > flux[Math.round((peaks[peaks.length - 1] * sampleRate) / hop)] * 1.15) {
+        peaks[peaks.length - 1] = time;
       }
     }
     const histogram = new Map();
@@ -15830,7 +15877,7 @@ async function analyzeSongAudio(inputPath) {
       duration: finalDuration,
       bpm,
       onsetCount: peaks.length,
-      peaks: peaks.slice(0, 400).map((p) => Number(p.toFixed(3))),
+      peaks: peaks.slice(0, 1500).map((p) => Number(p.toFixed(3))),
       zones,
       suggestedSceneCount: Math.min(60, Math.max(8, Math.round((finalDuration || 60) / 10))),
       title: meta?.title || '',
@@ -16945,76 +16992,96 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   return { filters, current, count: sequence + (extended.seq || 0) };
 }
 
-function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60) {
+function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60, windowStart = 0, windowDuration = 0) {
   const beat = studioBeatSeconds(bpm);
+  const winStart = Math.max(0, Number(windowStart) || 0);
+  const winDur = Number(windowDuration) > 0 ? Number(windowDuration) : Math.max(10, Number(duration) || 600);
+  const winEnd = winStart + winDur;
   const raw = (Array.isArray(peaks) ? peaks : [])
     .map((n) => Number(n))
-    .filter((n) => Number.isFinite(n) && n >= 0 && n <= Math.max(10, Number(duration) || 600))
+    .filter((n) => Number.isFinite(n) && n >= winStart - 0.08 && n <= winEnd + 0.08)
+    .map((n) => Math.max(0, n - winStart))
     .sort((a, b) => a - b);
-  // Pick strongest well-spaced kick spikes (up to 42 peaks) so filter_complex stays fast and synced to the real MP3 beats
+  // Pick well-spaced kick spikes inside THIS scene/window (up to 48 peaks/scene => 100% synced across full 5-15 min songs!)
   const chosen = [];
   for (const p of raw) {
-    if (!chosen.length || p - chosen[chosen.length - 1] >= 0.34) {
+    if (!chosen.length || p - chosen[chosen.length - 1] >= 0.28) {
       chosen.push(p);
-      if (chosen.length >= 42) break;
+      if (chosen.length >= 48) break;
     }
   }
-  if (chosen.length >= 4) {
-    const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.16).toFixed(2)})*exp(-14*(t-${p.toFixed(2)}))`);
+  if (chosen.length >= 2) {
+    const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.18).toFixed(2)})*exp(-12*(t-${p.toFixed(2)}))`);
     return `min(1\\,${terms.join('+')})`;
   }
   const bStr = beat.toFixed(3);
-  return `lt(mod(t\\,${bStr})\\,0.15)*exp(-14*mod(t\\,${bStr}))`;
+  const phase = (winStart % beat).toFixed(3);
+  return `lt(mod(t+${phase}\\,${bStr})\\,0.17)*exp(-12*mod(t+${phase}\\,${bStr}))`;
 }
 
-function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720) {
+function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720, sceneOffset = 0, sceneDuration = 0) {
   const filters = [];
   const beatEligible = isBeatEligibleMediaJob(job);
+  if (!beatEligible) return { filters, current: startLabel, count: 0 };
   const rawIds = Array.isArray(job.visualizers) ? job.visualizers : [];
-  const ids = new Set(beatEligible ? rawIds : rawIds.filter((id) => !STUDIO_BEAT_VISUALIZERS.has(id)));
-  const vcfg = beatEligible ? (job.visualizerConfig || {}) : {};
-  const kickMode = beatEligible ? String(vcfg.kickMode || '').toLowerCase() : '';
-  const hasShakeFx = beatEligible && (
-    kickMode === 'shake_flicker'
-    || kickMode === 'shake'
+  const ids = new Set(rawIds);
+  const vcfg = job.visualizerConfig || {};
+  const explicitKick = String(vcfg.kickMode || '').toLowerCase();
+  if (explicitKick === 'none') return { filters, current: startLabel, count: 0 };
+
+  const hasShakeCue = Boolean(
+    explicitKick === 'shake_flicker'
+    || explicitKick === 'shake'
     || ids.has('shake')
     || (Array.isArray(job.fx) && job.fx.some((f) => /shake/i.test(String(f))))
     || (Array.isArray(job.motionFx) && job.motionFx.some((m) => /kick_shake|drill|jitter|drop|tandav/i.test(String(m))))
   );
-  const hasFlickerFx = beatEligible && (
-    /flicker/i.test(kickMode)
-    || ids.has('flicker')
-    || ids.has('glowpulse')
-    || (Array.isArray(job.fx) && job.fx.some((f) => /flicker/i.test(String(f))))
-  );
-  if (!ids.size && !kickMode && !hasShakeFx && !hasFlickerFx) return { filters, current: startLabel };
+  // Default for any Song/Music/Visualizer job: punchy Antigravity Beat Bounce + Kick Shake + Light Flicker!
+  const kickMode = explicitKick || (hasShakeCue || job.type === 'song' || job.type === 'visualizer' ? 'shake_flicker' : 'bounce_flicker');
+  const explicitBounce = kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || ids.has('bounce');
+  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || ids.has('shake') || hasShakeCue;
+  const explicitFlicker = /flicker/i.test(kickMode) || ids.has('flicker') || ids.has('glowpulse') || (Array.isArray(job.fx) && job.fx.some((f) => /flicker/i.test(String(f))));
+
+  if (!explicitBounce && !explicitShake && !explicitFlicker && !ids.has('chroma')) {
+    return { filters, current: startLabel, count: 0 };
+  }
+
   let current = startLabel;
   let sequence = 0;
-  const beat = studioBeatSeconds(bpm);
-  const wave = `2*PI*t/${beat.toFixed(3)}`;
-  const envExpr = buildBeatPeakEnvelopeExpr(job?.analysis?.peaks, bpm, job?.durationSeconds);
+  const envExpr = buildBeatPeakEnvelopeExpr(job?.analysis?.peaks, bpm, job?.durationSeconds, sceneOffset, sceneDuration);
   const apply = (chain) => {
     const label = `s${sceneIndex}v${sequence += 1}`;
     filters.push(`[${current}]${chain}[${label}]`);
     current = label;
   };
-  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || (!kickMode && hasShakeFx);
-  const explicitFlicker = hasFlickerFx;
 
-  // Pro Antigravity Beat Shake: pre-scale 1.08x so zero black edge leaks, damped spring impulse synced directly to real audio kick peaks!
-  if (explicitShake) {
-    const sw = Math.round(width * 1.08) & ~1;
-    const sh = Math.round(height * 1.08) & ~1;
+  // Pro Antigravity Beat Bounce + Kick Shake in a SINGLE crisp eval=frame scale+crop pass (zero black borders, exact kick sync!):
+  if (explicitBounce && explicitShake) {
+    apply(
+      `scale=w='trunc(iw*(1.08+0.12*(${envExpr}))/2)*2':h='trunc(ih*(1.08+0.12*(${envExpr}))/2)*2':eval=frame:flags=bilinear,`
+      + `crop=w=${width}:h=${height}`
+      + `:x='(iw-ow)/2+(iw-ow)*0.40*(${envExpr})*cos(t*44)'`
+      + `:y='(ih-oh)/2+(ih-oh)*0.34*(${envExpr})*sin(t*53)':exact=1,setsar=1`,
+    );
+  } else if (explicitBounce) {
+    apply(
+      `scale=w='trunc(iw*(1.02+0.14*(${envExpr}))/2)*2':h='trunc(ih*(1.02+0.14*(${envExpr}))/2)*2':eval=frame:flags=bilinear,`
+      + `crop=w=${width}:h=${height}:x='(iw-ow)/2':y='(ih-oh)/2':exact=1,setsar=1`,
+    );
+  } else if (explicitShake) {
+    const sw = Math.round(width * 1.10) & ~1;
+    const sh = Math.round(height * 1.10) & ~1;
     apply(
       `scale=${sw}:${sh}:flags=bilinear,`
       + `crop=w=${width}:h=${height}`
-      + `:x='(iw-ow)/2+(iw-ow)*0.40*(${envExpr})*cos(t*32)'`
-      + `:y='(ih-oh)/2+(ih-oh)*0.36*(${envExpr})*sin(t*39)':exact=1,setsar=1`,
+      + `:x='(iw-ow)/2+(iw-ow)*0.42*(${envExpr})*cos(t*44)'`
+      + `:y='(ih-oh)/2+(ih-oh)*0.36*(${envExpr})*sin(t*53)':exact=1,setsar=1`,
     );
   }
-  // Pro Antigravity Beat Flicker: cinema hue brightness + saturation flash on real audio beats (zero eq filter crash, zero milky drawbox!)
+
+  // Pro Antigravity Beat Light Flicker: bright cinema exposure + color punch on real audio kicks!
   if (explicitFlicker) {
-    apply(`hue=b='2.1*(${envExpr})':s='1+0.26*(${envExpr})'`);
+    apply(`hue=b='2.8*(${envExpr})':s='1+0.35*(${envExpr})'`);
   }
   if (ids.has('chroma')) {
     apply('chromashift=cbh=4:crh=-4');
@@ -17264,9 +17331,28 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const motionList = Array.isArray(job.motionFx) && job.motionFx.length ? job.motionFx : ['auto_cinematic'];
   const hasCustomMotion = !(motionList.length === 1 && motionList[0] === 'auto_cinematic');
   const allowsBeatEffects = isBeatEligibleMediaJob(job);
-  // Check mutually exclusive bounce vs shake ONLY for music/song/visualizer videos (never story videos)
+  const hasRealPeaks = allowsBeatEffects && (job?.analysis?.peaks?.length || 0) >= 2;
+  // Precompute exact timeline start timestamps for each scene (matching xfade offsets) so per-scene beat peaks align 1:1 with the MP3 audio!
+  const sceneTimelineStarts = new Array(count).fill(0);
+  if (plain) {
+    let acc = 0;
+    for (let i = 0; i < count; i += 1) {
+      sceneTimelineStarts[i] = acc;
+      acc += inputDurations[i];
+    }
+  } else {
+    let acc = inputDurations[0];
+    for (let i = 1; i < count; i += 1) {
+      const xDur = resolvedTransitions[i - 1].xDur;
+      const offset = Math.max(0, acc - xDur);
+      sceneTimelineStarts[i] = offset;
+      acc = offset + inputDurations[i];
+    }
+  }
+
+  // Real audio-peak beat bounce/shake/flicker runs in studioVisualizerFilters; disable synthetic blind zoompan beat timer when beat filter is active.
   const vKickMode = allowsBeatEffects ? String(job.visualizerConfig?.kickMode || '').toLowerCase() : '';
-  const bounceOn = allowsBeatEffects && (
+  const bounceOn = !hasRealPeaks && allowsBeatEffects && (
     vKickMode
       ? /^bounce/.test(vKickMode)
       : Boolean((job.visualizers || []).includes('bounce') && !(job.visualizers || []).includes('shake'))
@@ -17279,8 +17365,8 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
       : (hasCustomMotion
         ? motionList[index % motionList.length]
         : (scenes[index].motionFx || motionList[index % motionList.length]));
-    if (!allowsBeatEffects && /^beat_/i.test(String(motionId || ''))) {
-      motionId = 'zoom_in_slow';
+    if ((!allowsBeatEffects || hasRealPeaks) && /^beat_/i.test(String(motionId || ''))) {
+      motionId = 'auto_cinematic';
     }
     const { z, x, y } = buildMotionZoompanExpr(motionId, index, frames, bounceFrames, bounceOn);
     const label = `s${index}base`;
@@ -17303,7 +17389,16 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
         + `trim=duration=${inputDuration.toFixed(3)},setpts=PTS-STARTPTS[${label}]`,
       );
     }
-    scenes[index].renderLabel = label;
+    // Apply per-scene sample-accurate Beat Bounce + Kick Shake + Light Flicker synced to exact MP3 kicks at sceneTimelineStarts[index]!
+    let finalSceneLabel = label;
+    if (allowsBeatEffects && !simple && !plain && vKickMode !== 'none') {
+      const beatRes = studioVisualizerFilters(job, index, label, bpm, width, height, sceneTimelineStarts[index], inputDuration);
+      if (beatRes.filters.length) {
+        filters.push(...beatRes.filters);
+        finalSceneLabel = beatRes.current;
+      }
+    }
+    scenes[index].renderLabel = finalSceneLabel;
   }
 
   let current = scenes[0].renderLabel;
@@ -17328,16 +17423,13 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
       accumulated = offset + inputDurations[index];
     }
   }
-  // Apply FX & Beat Visualizers ONCE on the joined stream (saves ~90% RAM and 5x render time vs per-scene)!
-  if (job.studio && !simple && !plain) {
+  // Apply color grade / studio FX ONCE on the joined stream (beat shake/bounce/flicker already synced per-scene above!).
+  if ((job.studio || allowsBeatEffects) && !simple && !plain) {
     if (!fxTrackInactive) {
       const fx = studioFxFilters(job, 999, current, width, height, fps);
       filters.push(...fx.filters);
       current = fx.current;
     }
-    const visual = studioVisualizerFilters(job, 999, current, bpm, width, height);
-    filters.push(...visual.filters);
-    current = visual.current;
   }
   // Extra video/image/B-Roll track clips — cutaway, PIP, split-screen & blend overlays.
   extraVisualInputs.forEach((clip, position) => {
