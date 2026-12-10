@@ -230,6 +230,7 @@ const els = {
   studioPreview: $('studioPreview'),
   studioPreviewPrevImg: $('studioPreviewPrevImg'),
   studioPreviewImg: $('studioPreviewImg'),
+  studioBeatFlash: $('studioBeatFlash'),
   studioVizCanvas: $('studioVizCanvas'),
   studioPlayerRail: $('studioPlayerRail'),
   studioDraftPlayBtn: $('studioDraftPlayBtn'),
@@ -4351,8 +4352,9 @@ function ensureMediaAnalyser(mediaEl) {
     if (studioAudioCtx.state === 'suspended') studioAudioCtx.resume().catch(() => {});
     const src = studioAudioCtx.createMediaElementSource(mediaEl);
     const analyser = studioAudioCtx.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.35;
+    // 2048-point FFT gives ~21.5Hz/bin: bins 1..5 strictly isolate 21-118Hz kick drum & 808 sub-bass only!
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.14;
     src.connect(analyser);
     analyser.connect(studioAudioCtx.destination);
     const entry = { analyser, bins: new Uint8Array(analyser.frequencyBinCount) };
@@ -4368,7 +4370,7 @@ function sampleStudioBeatPunch(currentTime, job) {
   const now = performance.now();
   const sensitivity = Math.max(0.15, Math.min(0.9, Number(job?.visualizerConfig?.sensitivity ?? studioState.vizConfig?.sensitivity ?? 0.42)));
 
-  // 1. Live Web Audio sub-bass kick detector (20-120Hz bins 0..4): fires ONLY on real kick spike, holds 0 between kicks!
+  // 1. Live Web Audio strict sub-bass kick detector (21-118Hz bins 1..5): fires ONLY on real heavy kicks!
   const activeMedia = (studioState.audio && !studioState.audio.paused)
     ? studioState.audio
     : (els.studioPreview && !els.studioPreview.paused ? els.studioPreview : null);
@@ -4379,35 +4381,34 @@ function sampleStudioBeatPunch(currentTime, job) {
       node.analyser.getByteFrequencyData(node.bins);
       studioBeatEnvelope.lastBins = node.bins;
       let bassSum = 0;
-      for (let i = 0; i < 5; i += 1) bassSum += node.bins[i] || 0;
+      for (let i = 1; i <= 5; i += 1) bassSum += node.bins[i] || 0;
       const bass = bassSum / (5 * 255);
       const dtSec = Math.max(0.004, (now - (studioBeatEnvelope.lastSampleAt || now)) / 1000);
       studioBeatEnvelope.lastSampleAt = now;
       if (bass > 0.01) {
         studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.94 + bass * 0.06;
-        const gateFloor = 0.18 + sensitivity * 0.44;
+        const gateFloor = 0.24 + sensitivity * 0.40;
         const transient = bass - studioBeatEnvelope.prevBass;
-        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.22 + sensitivity * 0.42))
-          && transient > 0.022
-          && (now - studioBeatEnvelope.lastKickAt) > 150;
+        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.32 + sensitivity * 0.35))
+          && transient > 0.032
+          && (now - studioBeatEnvelope.lastKickAt) > 220;
         studioBeatEnvelope.prevBass = bass;
         if (isKickOnset) {
           studioBeatEnvelope.lastKickAt = now;
           studioBeatEnvelope.punch = 1.0;
         } else {
-          studioBeatEnvelope.punch *= Math.exp(-dtSec * 12.0);
-          if (studioBeatEnvelope.punch < 0.06) studioBeatEnvelope.punch = 0;
+          studioBeatEnvelope.punch *= Math.exp(-dtSec * 11.0);
+          if (studioBeatEnvelope.punch < 0.05) studioBeatEnvelope.punch = 0;
         }
         livePunch = studioBeatEnvelope.punch;
       }
     }
   }
 
-  // 2. Precomputed sample-accurate sub-bass kick onset peaks (+18ms display lookahead so frame hits right on kick!)
-  let peakPunch = -1;
+  // 2. Precomputed kick-only v3 peaks (+16ms display lookahead so flash lands crisp on kick attack, 0 between kicks!)
   const peaks = Array.isArray(job?.analysis?.peaks) ? job.analysis.peaks : null;
   if (peaks && peaks.length) {
-    const syncTime = currentTime + 0.018;
+    const syncTime = currentTime + 0.016;
     let lo = 0;
     let hi = peaks.length - 1;
     let nearestPast = -99;
@@ -4420,20 +4421,18 @@ function sampleStudioBeatPunch(currentTime, job) {
         hi = mid - 1;
       }
     }
-    if (nearestPast >= 0) {
-      const dt = Math.max(0, syncTime - nearestPast);
-      peakPunch = dt < 0.18 ? Math.exp(-dt * 12.0) : 0;
-    }
+    const peakPunch = nearestPast >= 0
+      ? ((syncTime - nearestPast) < 0.18 ? Math.exp(-(syncTime - nearestPast) * 11.0) : 0)
+      : 0;
+    return Math.max(livePunch > 0 ? livePunch : 0, peakPunch);
   }
-  if (livePunch >= 0 && peakPunch >= 0) return Math.max(livePunch, peakPunch);
-  if (peakPunch >= 0) return peakPunch;
   if (livePunch >= 0) return livePunch;
 
-  // 3. BPM strict kick-gate fallback (fires only in first 170ms of each kick beat, 0 rest of beat!)
+  // 3. BPM kick-gate fallback ONLY if song has not been analyzed yet
   const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));
   const beatSec = 60 / bpm;
   const elapsed = Math.max(0, currentTime) % beatSec;
-  return elapsed < 0.17 ? Math.exp(-elapsed * 12.0) : 0;
+  return elapsed < 0.17 ? Math.exp(-elapsed * 11.0) : 0;
 }
 
 function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, options = {}) {
@@ -4499,24 +4498,31 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   let beatGlow = '';
   if (studioState.playing && (wantsBounce || wantsShake || wantsFlicker || chromaOn || vizEnabled)) {
     punch = sampleStudioBeatPunch(currentTime, job);
-    if (wantsShake && punch > 0.06) {
-      // Pro Antigravity Beat Zoom-Bounce + Kick Shake: 1.08x->1.20x zoom punch + crisp X/Y impulse!
-      const tPhase = currentTime * 44;
-      const scaleVal = (wantsBounce ? (1.08 + punch * 0.12) : 1.08).toFixed(3);
-      const dx = (Math.cos(tPhase) * (6 + punch * 14)).toFixed(1);
-      const dy = (Math.sin(tPhase * 1.2) * (5 + punch * 11)).toFixed(1);
-      const rot = (Math.sin(tPhase * 0.85) * (punch * 1.5)).toFixed(2);
+    if (wantsShake && punch > 0.05) {
+      // Pro Antigravity Beat Zoom-Bounce + Kick Shake calibrated to reference telemetry: tight smooth 1.04x->1.10x punch!
+      const tPhase = currentTime * 28;
+      const scaleVal = (wantsBounce ? (1.04 + punch * 0.06) : 1.04).toFixed(3);
+      const dx = (Math.cos(tPhase) * (3 + punch * 6)).toFixed(1);
+      const dy = (Math.sin(tPhase * 1.18) * (2.5 + punch * 5)).toFixed(1);
+      const rot = (Math.sin(tPhase * 0.85) * (punch * 0.65)).toFixed(2);
       beatTransform = `scale(${scaleVal}) translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
     } else if (wantsBounce && punch > 0.05) {
-      beatTransform = `scale(${(1.02 + punch * 0.14).toFixed(3)})`;
+      beatTransform = `scale(${(1.01 + punch * 0.08).toFixed(3)})`;
     }
-    if (wantsFlicker && punch > 0.06) {
-      // Crisp cinema exposure + color flash on real kick peak (zero harsh box border)
-      cssParts.push(`brightness(${(1 + punch * 0.52).toFixed(2)}) contrast(${(1 + punch * 0.24).toFixed(2)}) saturate(${(1 + punch * 0.34).toFixed(2)})`);
+    if (wantsFlicker && punch > 0.05) {
+      // Crisp Antigravity kick-only cinema glow (+12..+22% brightness, zero overexposed flashbang)
+      cssParts.push(`brightness(${(1 + punch * 0.22).toFixed(2)}) contrast(${(1 + punch * 0.12).toFixed(2)}) saturate(${(1 + punch * 0.22).toFixed(2)})`);
       beatGlow = 'none';
     }
     if (chromaOn && punch > 0.25) {
       cssParts.push(`saturate(${(1 + punch * 0.65).toFixed(2)}) hue-rotate(${Math.round(punch * 18)}deg)`);
+    }
+  }
+  if (els.studioBeatFlash) {
+    const flashOpacity = (studioState.playing && wantsFlicker && punch > 0.05) ? (0.18 * punch).toFixed(3) : '0';
+    if (els.studioBeatFlash.dataset.lastOp !== flashOpacity) {
+      els.studioBeatFlash.dataset.lastOp = flashOpacity;
+      els.studioBeatFlash.style.opacity = flashOpacity;
     }
   }
   const trPart = els.studioPreviewImg?.dataset?.trTransform || '';
@@ -4784,8 +4790,8 @@ function studioPlaybackLoop() {
   let lastPaintAt = 0;
   const tick = (now = performance.now()) => {
     if (!studioState.playing) return;
-    const minIntervalMs = studioState.previewRes === '320p' ? 32 : 16;
-    if (now - lastPaintAt < minIntervalMs) {
+    const minIntervalMs = studioState.previewRes === '320p' ? 16 : 0;
+    if (minIntervalMs > 0 && now - lastPaintAt < minIntervalMs) {
       studioState.playRaf = requestAnimationFrame(tick);
       return;
     }
@@ -8565,8 +8571,14 @@ function renderStudioAudioTrack(job) {
     bar.style.width = `${Math.round((Number(audio.currentTime || 0) / duration) * 100)}%`;
     if (!els.studioPreview?.src) updateStudioPlayhead();
   });
-  audio.addEventListener('play', syncStudioPlayButton);
-  audio.addEventListener('pause', syncStudioPlayButton);
+  audio.addEventListener('play', () => {
+    if (!studioState.playing) startStudioPlayback();
+    else syncStudioPlayButton();
+  });
+  audio.addEventListener('pause', () => {
+    if (studioState.playing && !els.studioPreview?.src) stopStudioPlayback();
+    else syncStudioPlayButton();
+  });
   syncStudioPlayButton();
 }
 

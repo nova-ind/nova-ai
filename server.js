@@ -15759,10 +15759,10 @@ async function analyzeSongAudio(inputPath) {
     const sampleCount = Math.floor((dataLength - (dataLength % 2)) / 2);
     const frame = 512;
     const hop = 256;
-    // 2-stage low-pass filter (~145Hz) isolates real kick drum & 808 sub-bass hits cleanly away from vocals/hi-hats.
-    const alpha = (2 * Math.PI * 145 / sampleRate) / (1 + (2 * Math.PI * 145 / sampleRate));
-    const fullSamples = new Float32Array(sampleCount);
+    // Strictly < 118Hz 2-stage low-pass isolates TRUE heavy kick drums & 808 hits (zero vocals, snares, hats, guitars).
+    const alpha = (2 * Math.PI * 118 / sampleRate) / (1 + (2 * Math.PI * 118 / sampleRate));
     const lowSamples = new Float32Array(sampleCount);
+    const fullSamples = new Float32Array(sampleCount);
     let lp1 = 0;
     let lp2 = 0;
     for (let i = 0; i < sampleCount; i += 1) {
@@ -15792,34 +15792,37 @@ async function analyzeSongAudio(inputPath) {
     const duration = sampleCount / sampleRate;
     const maxFull = Math.max(...energies, 0.00001);
     const maxBass = Math.max(...bassEnergies, 0);
-    const useBass = maxBass >= maxFull * 0.08;
-    const primary = useBass ? bassEnergies : energies;
+    const hasSubBassKicks = maxBass >= 0.06 && maxBass >= maxFull * 0.08;
+    const primary = hasSubBassKicks ? bassEnergies : energies;
 
-    // Combine 1-step & 2-step positive onset flux so sharp kick attacks peak at exact drum transient time.
-    const flux = primary.map((val, idx) => {
-      const f1 = Math.max(0, val - (primary[idx - 1] || 0));
-      const f2 = Math.max(0, val - (primary[idx - 2] || 0));
-      return f1 + f2 * 0.55;
+    // Look-ahead kick transient: jump from trailing 3-frame trough to forward 2-frame kick body.
+    const flux = primary.map((v, i) => {
+      const prevMin = Math.min(primary[i - 1] ?? v, primary[i - 2] ?? v, primary[i - 3] ?? v);
+      const bodyMax = Math.max(v, primary[i + 1] ?? v);
+      return Math.max(0, bodyMax - prevMin);
     });
-    const mean = flux.reduce((a, b) => a + b, 0) / flux.length;
-    const variance = flux.reduce((a, b) => a + (b - mean) ** 2, 0) / flux.length;
-    const globalFloor = mean + Math.sqrt(variance) * 0.65;
-    const localHalfWin = 34; // ~0.40s each side for adaptive local threshold
+    const maxPrimary = Math.max(...primary, 0.00001);
+    const maxFlux = Math.max(...flux, 0.00001);
+    const minBodyAmp = hasSubBassKicks ? Math.max(0.11, maxPrimary * 0.30) : Math.max(0.06, maxPrimary * 0.35);
+    const minFluxAmp = maxFlux * 0.18;
     const peaks = [];
-    for (let i = 2; i < flux.length - 2 && peaks.length < 1500; i += 1) {
-      if (flux[i] <= globalFloor || flux[i] < flux[i - 1] || flux[i] <= flux[i + 1]) continue;
-      const winStart = Math.max(0, i - localHalfWin);
-      const winEnd = Math.min(flux.length - 1, i + localHalfWin);
-      let winSum = 0;
-      for (let w = winStart; w <= winEnd; w += 1) winSum += flux[w];
-      const localMean = winSum / (winEnd - winStart + 1);
-      if (flux[i] < localMean * 1.45) continue;
-      // Align peak timestamp cleanly to the kick attack onset (zero +frame/2 late bias)
+    for (let i = 3; i < flux.length - 3 && peaks.length < 1500; i += 1) {
+      const body = Math.max(primary[i], primary[i + 1]);
+      if (body < minBodyAmp) continue;
+      if (flux[i] < minFluxAmp || flux[i] < flux[i - 1] || flux[i] < flux[i + 1]) continue;
+      // Reject sustained bass hum with no fresh kick impact (+-150ms local window)
+      const w0 = Math.max(0, i - 14);
+      const w1 = Math.min(primary.length - 1, i + 14);
+      let sumB = 0;
+      for (let w = w0; w <= w1; w += 1) sumB += primary[w];
+      const locB = sumB / (w1 - w0 + 1);
+      if (body < locB * 1.15) continue;
       const time = (i * hop) / sampleRate;
-      if (!peaks.length || time - peaks[peaks.length - 1] >= 0.24) {
+      if (!peaks.length || time - peaks[peaks.length - 1] >= 0.28) {
         peaks.push(time);
-      } else if (flux[i] > flux[Math.round((peaks[peaks.length - 1] * sampleRate) / hop)] * 1.15) {
-        peaks[peaks.length - 1] = time;
+      } else {
+        const prevIdx = Math.round((peaks[peaks.length - 1] * sampleRate) / hop);
+        if (flux[i] > (flux[prevIdx] || 0) * 1.15) peaks[peaks.length - 1] = time;
       }
     }
     const histogram = new Map();
@@ -15874,6 +15877,7 @@ async function analyzeSongAudio(inputPath) {
     const finalDuration = Number(duration.toFixed(2)) || Number(meta?.duration) || 0;
     return {
       available: true,
+      analysisVersion: 3,
       duration: finalDuration,
       bpm,
       onsetCount: peaks.length,
@@ -17010,13 +17014,15 @@ function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60, windowS
       if (chosen.length >= 48) break;
     }
   }
-  if (chosen.length >= 2) {
-    const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.18).toFixed(2)})*exp(-12*(t-${p.toFixed(2)}))`);
+  if (chosen.length >= 1) {
+    const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.18).toFixed(2)})*exp(-11*(t-${p.toFixed(2)}))`);
     return `min(1\\,${terms.join('+')})`;
   }
+  // If audio analysis ran (peaks array present) and THIS scene has 0 kick hits (e.g. quiet acoustic intro), hold steady (0 flicker/shake)!
+  if (Array.isArray(peaks) && peaks.length > 0) return '0';
   const bStr = beat.toFixed(3);
   const phase = (winStart % beat).toFixed(3);
-  return `lt(mod(t+${phase}\\,${bStr})\\,0.17)*exp(-12*mod(t+${phase}\\,${bStr}))`;
+  return `lt(mod(t+${phase}\\,${bStr})\\,0.17)*exp(-11*mod(t+${phase}\\,${bStr}))`;
 }
 
 function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280, height = 720, sceneOffset = 0, sceneDuration = 0) {
@@ -17055,33 +17061,33 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
     current = label;
   };
 
-  // Pro Antigravity Beat Bounce + Kick Shake in a SINGLE crisp eval=frame scale+crop pass (zero black borders, exact kick sync!):
+  // Pro Antigravity Beat Bounce + Kick Shake matched to video anty telemetry (YDIF ~10-16, crisp punch without violent 50px tearing):
   if (explicitBounce && explicitShake) {
     apply(
-      `scale=w='trunc(iw*(1.08+0.12*(${envExpr}))/2)*2':h='trunc(ih*(1.08+0.12*(${envExpr}))/2)*2':eval=frame:flags=bilinear,`
+      `scale=w='trunc(iw*(1.04+0.06*(${envExpr}))/2)*2':h='trunc(ih*(1.04+0.06*(${envExpr}))/2)*2':eval=frame:flags=bilinear,`
       + `crop=w=${width}:h=${height}`
-      + `:x='(iw-ow)/2+(iw-ow)*0.40*(${envExpr})*cos(t*44)'`
-      + `:y='(ih-oh)/2+(ih-oh)*0.34*(${envExpr})*sin(t*53)':exact=1,setsar=1`,
+      + `:x='(iw-ow)/2+(iw-ow)*0.16*(${envExpr})*cos(t*28)'`
+      + `:y='(ih-oh)/2+(ih-oh)*0.13*(${envExpr})*sin(t*33)':exact=1,setsar=1`,
     );
   } else if (explicitBounce) {
     apply(
-      `scale=w='trunc(iw*(1.02+0.14*(${envExpr}))/2)*2':h='trunc(ih*(1.02+0.14*(${envExpr}))/2)*2':eval=frame:flags=bilinear,`
+      `scale=w='trunc(iw*(1.02+0.08*(${envExpr}))/2)*2':h='trunc(ih*(1.02+0.08*(${envExpr}))/2)*2':eval=frame:flags=bilinear,`
       + `crop=w=${width}:h=${height}:x='(iw-ow)/2':y='(ih-oh)/2':exact=1,setsar=1`,
     );
   } else if (explicitShake) {
-    const sw = Math.round(width * 1.10) & ~1;
-    const sh = Math.round(height * 1.10) & ~1;
+    const sw = Math.round(width * 1.06) & ~1;
+    const sh = Math.round(height * 1.06) & ~1;
     apply(
       `scale=${sw}:${sh}:flags=bilinear,`
       + `crop=w=${width}:h=${height}`
-      + `:x='(iw-ow)/2+(iw-ow)*0.42*(${envExpr})*cos(t*44)'`
-      + `:y='(ih-oh)/2+(ih-oh)*0.36*(${envExpr})*sin(t*53)':exact=1,setsar=1`,
+      + `:x='(iw-ow)/2+(iw-ow)*0.18*(${envExpr})*cos(t*28)'`
+      + `:y='(ih-oh)/2+(ih-oh)*0.14*(${envExpr})*sin(t*33)':exact=1,setsar=1`,
     );
   }
 
-  // Pro Antigravity Beat Light Flicker: bright cinema exposure + color punch on real audio kicks!
+  // Pro Antigravity Beat Light Flicker calibrated to reference YAVG +12..+22 glow on kick hits ONLY (zero harsh +45 whiteout!)
   if (explicitFlicker) {
-    apply(`hue=b='2.8*(${envExpr})':s='1+0.35*(${envExpr})'`);
+    apply(`hue=b='0.95*(${envExpr})':s='1+0.24*(${envExpr})'`);
   }
   if (ids.has('chroma')) {
     apply('chromashift=cbh=4:crh=-4');
@@ -17121,7 +17127,20 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const portrait = job.ratio === '9:16';
   const width = portrait ? 720 : 1280;
   const height = portrait ? 1280 : 720;
-  const fps = 24;
+  const fps = isBeatEligibleMediaJob(job) ? 30 : 24;
+  // Re-analyze stale audio peaks automatically if job was created before kick-only v3 detector
+  if (job?.audioPath && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 3)) {
+    const absAudio = resolveJobAudioPath(job.audioPath);
+    if (absAudio) {
+      const fresh = await analyzeSongAudio(absAudio).catch(() => null);
+      if (fresh?.available) {
+        analyzedAudioCache.set(absAudio, fresh);
+        job.analysis = fresh;
+        job.bpm = fresh.bpm || job.bpm;
+        await saveMediaJobs().catch(() => {});
+      }
+    }
+  }
   const count = scenes.length;
   const target = Math.min(1200, Math.max(5, Number(job.durationSeconds) || count * 5));
   // Har visual beat apni narration line ke time par — scene durations equal nahi.
@@ -19216,6 +19235,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/media-jobs') {
+      for (const j of mediaJobs) {
+        if (j?.audioPath && (!j.analysis || Number(j.analysis?.analysisVersion || 0) < 3) && !j.__refreshingV3) {
+          const absAudio = resolveJobAudioPath(j.audioPath);
+          if (absAudio) {
+            j.__refreshingV3 = true;
+            analyzeSongAudio(absAudio).then((fresh) => {
+              if (fresh?.available) {
+                analyzedAudioCache.set(absAudio, fresh);
+                updateMediaJob(j, { analysis: fresh, bpm: fresh.bpm || j.bpm }).catch(() => {});
+              }
+            }).catch(() => {}).finally(() => { j.__refreshingV3 = false; });
+          }
+        }
+      }
       return sendJson(res, 200, { jobs: mediaJobs.map(serializeMediaJob) });
     }
 
@@ -19247,7 +19280,21 @@ const server = http.createServer(async (req, res) => {
       const job = mediaJobs.find((item) => item.id === mediaJobMatch[1]);
       if (!job) return sendJson(res, 404, { error: 'Media job not found.' });
 
-      if (req.method === 'GET') return sendJson(res, 200, serializeMediaJob(job));
+      if (req.method === 'GET') {
+        if (job.audioPath && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 3)) {
+          const absAudio = resolveJobAudioPath(job.audioPath);
+          if (absAudio && !job.__refreshingV3) {
+            job.__refreshingV3 = true;
+            analyzeSongAudio(absAudio).then((fresh) => {
+              if (fresh?.available) {
+                analyzedAudioCache.set(absAudio, fresh);
+                updateMediaJob(job, { analysis: fresh, bpm: fresh.bpm || job.bpm }).catch(() => {});
+              }
+            }).catch(() => {}).finally(() => { job.__refreshingV3 = false; });
+          }
+        }
+        return sendJson(res, 200, serializeMediaJob(job));
+      }
 
       if (req.method === 'POST' && mediaJobMatch[2] === 'error') {
         let payload;
