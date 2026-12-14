@@ -7434,36 +7434,6 @@ function pickSongValue(values) {
 }
 
 // ---------------- Multi-Genre Song Analysis & Direction ----------------
-function songVisualDirection({ language = '', songType = '', isDevotional = false, deity = 'none', lyricsText = '', title = '', bpm = 0, isInstrumental = false, songGenre = 'auto', regionFeel = 'auto' }) {
-  const genreCfg = findSongGenreConfig(songGenre);
-  if (genreCfg && genreCfg.id !== 'auto') {
-    const region = findRegionFeel(regionFeel !== 'auto' ? regionFeel : genreCfg.regionFeel);
-    return {
-      visualStyle: genreCfg.id,
-      visualStyleLabel: genreCfg.label,
-      mood: genreCfg.mood || 'cinematic',
-      songType: genreCfg.id,
-      fx: genreCfg.fx || ['cinematic', 'glow'],
-      transitions: genreCfg.transitions || ['fade', 'dissolve'],
-      visualizers: [],
-      direction: `${genreCfg.direction}${region.directive ? ` ${region.directive}` : ''}`,
-    };
-  }
-  const combined = `${title} ${language} ${songType} ${lyricsText}`.toLowerCase();
-  const drillHit = /drill|uk drill|trap|808|dhol|thard|kejar/.test(combined);
-  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|kashi|kedarnath|somnath|शिव|भोलेनाथ|महादेव|शम्भू|शंभू/.test(combined) || deity === 'shiva';
-  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|\bkanha\b|कृष्ण|राधा|वृंदावन|गोविंद|कान्हा/.test(combined) || deity === 'krishna';
-  const hanumanHit = /hanuman|bajrangbali|sankatmochan|maruti|हनुमान|बजरंगबली/.test(combined) || deity === 'hanuman';
-  const classicalHit = /classical|shastriya|raag|raga|sitar|sarangi|santoor|veena|harmonium|esraj|mridangam|tabla|sarod|flute|bansuri|shehnai|kathak|bharatanatyam|carnatic|hindustani|folk|sufi|qawwali|शास्त्रीय|राग|सितार|सारंगी|तबला/.test(combined)
-    || /classical/i.test(songType);
-  const bollywoodHit = /bollywood|filmi|hindi pop|cinema|desi pop|बंबई|बॉलीवुड/.test(combined) || /bollywood/i.test(songType);
-  const romanticHit = /romantic|romance|love|couple|ishq|pyar|pyaar|mohabbat|dil|रोमांटिक|प्यार|इश्क|मोहब्बत/.test(combined);
-  const sadHit = /sad|emotional|heartbreak|melancholy|dard|judaai|gham|दर्द|जुदाई|गम|उदास/.test(combined);
-  const ukDrillHit = /uk drill|ukdrill|london drill|drill uk/.test(combined);
-  const trapHit = /trap|808 bass|trap beat|trappin/.test(combined);
-  const rapHit = /rap|rapper|hip hop|hiphop|freestyle|drill|bars|flow|mc\b|रैप/.test(combined) || /rap/i.test(songType);
-  const punjabiHit = /punjabi|gurmukhi|bhangra|dhol|pind|jatt|gidda|boliyan|ਪੰਜਾਬੀ|ਭੰਗੜਾ/.test(combined);
-
 function isHighEnergyBeatSong(job = {}) {
   const source = [
     job?.songGenre,
@@ -7535,7 +7505,37 @@ function pickFreshSongStyleConfig(job = {}, profile = null) {
   return bucket[seed % bucket.length];
 }
 
-// 1. Drill Bhakti ONLY when explicit drill/trap/808/tandav keywords exist — calm bhajans never get forced into shake mode!
+function songVisualDirection({ language = '', songType = '', isDevotional = false, deity = 'none', lyricsText = '', title = '', bpm = 0, isInstrumental = false, songGenre = 'auto', regionFeel = 'auto' }) {
+  const genreCfg = findSongGenreConfig(songGenre);
+  if (genreCfg && genreCfg.id !== 'auto') {
+    const region = findRegionFeel(regionFeel !== 'auto' ? regionFeel : genreCfg.regionFeel);
+    return {
+      visualStyle: genreCfg.id,
+      visualStyleLabel: genreCfg.label,
+      mood: genreCfg.mood || 'cinematic',
+      songType: genreCfg.id,
+      fx: genreCfg.fx || ['cinematic', 'glow'],
+      transitions: genreCfg.transitions || ['fade', 'dissolve'],
+      visualizers: [],
+      direction: `${genreCfg.direction}${region.directive ? ` ${region.directive}` : ''}`,
+    };
+  }
+  const combined = `${title} ${language} ${songType} ${lyricsText}`.toLowerCase();
+  const drillHit = /drill|uk drill|trap|808|dhol|thard|kejar/.test(combined);
+  const shivaHit = /shiv|bholenath|mahadev|shankar|trishul|damru|ganga|jata|kashi|kedarnath|somnath|शिव|भोलेनाथ|महादेव|शम्भू|शंभू/.test(combined) || deity === 'shiva';
+  const krishnaHit = /\bkrishna\b|\bradha\b|\bvrindavan\b|\bgovinda\b|\bkanha\b|कृष्ण|राधा|वृंदावन|गोविंद|कान्हा/.test(combined) || deity === 'krishna';
+  const hanumanHit = /hanuman|bajrangbali|sankatmochan|maruti|हनुमान|बजरंगबली/.test(combined) || deity === 'hanuman';
+  const classicalHit = /classical|shastriya|raag|raga|sitar|sarangi|santoor|veena|harmonium|esraj|mridangam|tabla|sarod|flute|bansuri|shehnai|kathak|bharatanatyam|carnatic|hindustani|folk|sufi|qawwali|शास्त्रीय|राग|सितार|सारंगी|तबला/.test(combined)
+    || /classical/i.test(songType);
+  const bollywoodHit = /bollywood|filmi|hindi pop|cinema|desi pop|बंबई|बॉलीवुड/.test(combined) || /bollywood/i.test(songType);
+  const romanticHit = /romantic|romance|love|couple|ishq|pyar|pyaar|mohabbat|dil|रोमांटिक|प्यार|इश्क|मोहब्बत/.test(combined);
+  const sadHit = /sad|emotional|heartbreak|melancholy|dard|judaai|gham|दर्द|जुदाई|गम|उदास/.test(combined);
+  const ukDrillHit = /uk drill|ukdrill|london drill|drill uk/.test(combined);
+  const trapHit = /trap|808 bass|trap beat|trappin/.test(combined);
+  const rapHit = /rap|rapper|hip hop|hiphop|freestyle|drill|bars|flow|mc\b|रैप/.test(combined) || /rap/i.test(songType);
+  const punjabiHit = /punjabi|gurmukhi|bhangra|dhol|pind|jatt|gidda|boliyan|ਪੰਜਾਬੀ|ਭੰਗੜਾ/.test(combined);
+
+  // 1. Drill Bhakti ONLY when explicit drill/trap/808/tandav keywords exist — calm bhajans never get forced into shake mode!
   if ((shivaHit || isDevotional || hanumanHit) && drillHit) {
     return {
       visualStyle: 'drill_bhakti',
