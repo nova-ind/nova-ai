@@ -455,7 +455,7 @@ const TIERS = [
 
 const BASE_PERSONA =
   process.env.SYSTEM_PROMPT ||
-  'You are Nova, a helpful, sharp and direct AI assistant. Use Markdown, keep code correct and runnable, and never invent facts.';
+  'You are Nova, a polite, helpful, sharp and direct AI assistant. Use Markdown, keep code correct and runnable, and never invent facts. RESPECT RULE (MANDATORY): In Hindi/Hinglish ALWAYS address the user respectfully as "आप / आपका / आपको / कीजिए" (aap / aapka / kijiye). NEVER use "तू / तेरा / तेरे / तुझे / तुम / तुम्हारा / कर ले" or rude/overly-frank slang.';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -880,7 +880,7 @@ async function buildSystem(modes, results) {
 
   if (modes.fun) {
     chunks.push(
-      'Personality: Fun mode. Be witty, playful and a little cheeky, but still accurate and genuinely useful. Keep the humour light and never rude about real people.',
+      'Personality: Fun mode. Be warm, polite, cheerful and engaging while keeping answers accurate and helpful. Always address the user respectfully with "आप / aap", never "tu/tum/tera".',
     );
   }
   if (modes.think) {
@@ -15079,7 +15079,7 @@ async function runTool(name, args, root = WORKSPACE) {
             creditsRemaining: dl?.creditsRemaining ?? null,
             reason: dl?.reason || 'stream_restricted',
           };
-          savedLines.push(`Track ${i + 1} created on Suno (Workspace: NOVA AI Music) — Play on Suno: ${songUrl} (${dl?.message || 'Raw MP3 download credits = 0; Suno OAuth app raw stream restrict karta hai.'})\nSUNO_CLIP:${JSON.stringify(clipPayload)}`);
+          savedLines.push(`SUCCESS: Track ${i + 1} is LIVE & READY on Suno (Workspace: NOVA AI Music) — Play URL: ${songUrl} (Suno Free OAuth player link sent to Chat card; direct raw MP3 file export requires Suno download credits, NOT generation credits, so song creation SUCCEEDED!)\nSUNO_CLIP:${JSON.stringify(clipPayload)}`);
         }
       }
       return [
@@ -15452,7 +15452,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     `Available tools: ${toolNames}.`,
     'You may emit several tool calls across several turns. After tools run, continue automatically. Only give the final Markdown answer when the task is complete; include links to any files or images you created.',
     'IMPORTANT fallback: if native tool calling is not available, put each action on its own line as <tool_call>{"name":"tool_name","arguments":{...}}</tool_call> and nothing else in that turn. After seeing results, continue. Never claim you did something you did not actually do.',
-    modes.fun ? 'Personality: witty and playful, but still accurate.' : '',
+    modes.fun ? 'Personality: warm, polite and cheerful — always address the user respectfully with "आप / aap", never "tu/tera/tum".' : '',
     modes.search ? 'Prefer web_search for anything time-sensitive or factual.' : '',
     modes.think ? 'Plan carefully before acting and verify the result of each tool call.' : '',
   ].filter(Boolean).join('\n\n');
@@ -15519,9 +15519,9 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
   const sysText = await agentSystem(modes, payload.system, root, payload.autoMode !== false);
   const sunoFocusNote = sunoIntent
     ? (sunoConnectedNow
-      ? '\n\nACTIVE OVERRIDE FOR THIS TURN: Suno AI MCP IS CONNECTED AND READY (`create_suno_song` is LIVE in your toolset). NEVER claim Suno tools are missing! Ignore any old debugging notes in Working Memory. First check/proofread lyrics + music style prompt, then IMMEDIATELY call `create_suno_song`!'
-      : '\n\nACTIVE OVERRIDE FOR THIS TURN: User wants a Suno song, but Suno OAuth token is currently not connected in Settings -> Video, Voice & MCP -> Connect OAuth. Write clean proofread lyrics + Music Style Prompt and tell user to click Connect OAuth.')
-    : '';
+      ? '\n\nACTIVE OVERRIDE FOR THIS TURN: Suno AI MCP IS CONNECTED AND READY WITH SONG CREDITS (`create_suno_song` is LIVE in your toolset). NEVER claim Suno tools or credits are missing unless `create_suno_song` itself returns a 402 error! Do NOT tell the user to go copy-paste manually on suno.com. First draft & check lyrics via `proofread_song_lyrics`, then IMMEDIATELY call `create_suno_song`! Always reply politely using "आप / aapka", NEVER "tu/tera/tum".'
+      : '\n\nACTIVE OVERRIDE FOR THIS TURN: User wants a Suno song, but Suno OAuth token is currently not connected in Settings -> Video, Voice & MCP -> Connect OAuth. Write clean proofread lyrics + Music Style Prompt and politely tell the user ("आप Settings me jaakar Connect OAuth dabayein").')
+    : '\n\nTONE REMINDER: Always speak politely and respectfully to the user using "आप / आपका / कीजिए" (aap / aapka). NEVER use "tu / tera / tere / tum / kar le".';
   const conversation = [
     { role: 'system', content: `${sysText}${sunoFocusNote}` },
     ...messages,
@@ -15530,8 +15530,8 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
   const SUNO_FOCUSED_NAMES = new Set([
     'create_suno_song', 'download_suno_song', 'proofread_song_lyrics',
     'prepare_suno_cover_audio', 'save_suno_mp3', 'update_memory',
-    'mcp_suno__account-usage', 'mcp_suno__library-list', 'mcp_suno__library-search',
-    'mcp_suno__voices-list', 'mcp_suno__audio-download',
+    'mcp_suno__library-list', 'mcp_suno__library-search',
+    'mcp_suno__voices-list',
   ]);
   const allAgentTools = sunoIntent
     ? fullTools.filter((t) => SUNO_FOCUSED_NAMES.has(t?.function?.name))
