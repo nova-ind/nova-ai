@@ -40,6 +40,7 @@ Name: desktopicon; Description: Create a desktop shortcut; GroupDescription: Sho
 [Files]
 Source: "staging\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\server.js"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\package.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nova.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -47,6 +48,8 @@ Source: "staging\Microsoft.Web.WebView2.WinForms.dll"; DestDir: "{app}"; Flags: 
 Source: "staging\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "staging\public\*"; DestDir: "{app}\public"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "staging\lib\*"; DestDir: "{app}\lib"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "staging\scripts\*"; DestDir: "{app}\scripts"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: Open Nova AI

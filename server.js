@@ -7,7 +7,7 @@ dns.setDefaultResultOrder('ipv4first');
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import tls from 'node:tls';
-import { createWriteStream, openSync, closeSync, readFileSync } from 'node:fs';
+import { createWriteStream, openSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat, rm, copyFile, rename, access } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +60,32 @@ import {
   stateCookie,
   verifyState,
 } from './lib/auth.js';
+import {
+  LOCAL_CHAT_MODELS,
+  LOCAL_IMAGE_MODELS,
+  isLocalProviderBase,
+  detectOllamaModels,
+  generateLocalOfflineImages,
+  getLocalAiStatus,
+  callPythonWorker,
+  pullOllamaModelCli,
+  hfCacheDir,
+} from './lib/local-ai.js';
+import {
+  initMcpStore,
+  listMcpServersPublic,
+  upsertMcpServer,
+  setMcpBearerToken,
+  disconnectMcpServer,
+  removeMcpServer,
+  startMcpOAuth,
+  completeMcpOAuthCallback,
+  syncMcpTools,
+  callMcpTool,
+  getMcpAgentTools,
+  isMcpAgentTool,
+  executeMcpAgentTool,
+} from './lib/mcp-client.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -366,6 +392,7 @@ const IMAGE_PROVIDERS = [
   { id: 'bing', label: 'Bing Image Creator', note: 'Free · best quality · Chrome required' },
   { id: 'cloudflare', label: 'Cloudflare Flux', note: 'Free 10k neurons/day · needs free token' },
   { id: 'huggingface', label: 'Hugging Face Flux', note: 'Free ZeroGPU Space · token optional (5 min/day)' },
+  { id: 'local_sd', label: 'Offline 16:9 SD-Turbo · 12GB RAM', note: '100% offline local · no API key · 16:9 HD' },
   { id: 'stock', label: 'Free stock images', note: 'Openverse CC0/PDM · copyright-free · no key' },
 ];
 const VIDEO_PROVIDERS = [
@@ -903,19 +930,21 @@ async function handleChat(req, res, key) {
     ? `${payload.system.trim()}\n\n${builtSystem}`
     : builtSystem;
 
+  const base = baseUrlFrom(req);
+  const isLocalUpstream = isLocalProviderBase(base);
+  const effectiveKey = key || (isLocalUpstream ? 'ollama' : '');
+
   const upstreamBody = {
     model,
     stream: true,
     temperature,
     max_tokens: maxTokens,
-    ...(modes.think ? {} : { chat_template_kwargs: { enable_thinking: false } }),
+    ...(!isLocalUpstream && !modes.think ? { chat_template_kwargs: { enable_thinking: false } } : {}),
     messages: [{ role: 'system', content: system }, ...messages],
   };
 
   const controller = new AbortController();
   req.on('close', () => controller.abort());
-
-  const base = baseUrlFrom(req);
 
   let upstream;
   let lastFetchErr = null;
@@ -926,7 +955,7 @@ async function handleChat(req, res, key) {
         headers: {
           'content-type': 'application/json',
           accept: 'text/event-stream',
-          authorization: `Bearer ${key}`,
+          authorization: `Bearer ${effectiveKey}`,
         },
         body: JSON.stringify(upstreamBody),
         signal: controller.signal,
@@ -940,7 +969,10 @@ async function handleChat(req, res, key) {
     }
   }
   if (lastFetchErr) {
-    return sendJson(res, 502, { error: `Could not reach the model provider: ${lastFetchErr.message}` });
+    const hint = isLocalUpstream
+      ? `Offline local server (${base}) reach nahi hua. Ollama chalu karein (127.0.0.1:11434) ya Settings me Local Offline status check karein.`
+      : `Could not reach the model provider: ${lastFetchErr.message}`;
+    return sendJson(res, 502, { error: hint });
   }
 
   if (!upstream.ok || !upstream.body) {
@@ -1061,10 +1093,17 @@ const FREE_MEDIA_MODELS = {
       status: 'works',
     })),
     ...HF_IMAGE_MODELS.map((id) => ({
-      id,
+      id: id.split('/').pop(),
       title: id.split('/').pop(),
       note: 'Hugging Face · free ZeroGPU',
       provider: 'huggingface',
+      status: 'works',
+    })),
+    ...LOCAL_IMAGE_MODELS.map((item) => ({
+      id: item.id,
+      title: item.title,
+      note: item.note,
+      provider: 'local_sd',
       status: 'works',
     })),
   ],
@@ -4677,6 +4716,7 @@ async function generateStabilityImages(prompt, model, ratio, options = {}) {
 function inferImageProviderFromModel(model) {
   const id = String(model || '').trim();
   if (!id || id === 'auto' || id === 'flux') return '';
+  if (/^local:/i.test(id)) return 'local_sd';
   const match = FREE_MEDIA_MODELS.image.find((item) => String(item.id || '') === id)
     || mediaDiscoveredModels.image.find((item) => String(item.id || '') === id);
   if (match?.provider && match.provider !== 'auto') return String(match.provider).trim().toLowerCase();
@@ -4759,10 +4799,19 @@ async function fetchImageResult(prompt, model, provider, ratio, count = 1, optio
   if (provider === 'worker') {
     return { images: await generateImageViaWorker(prompt, ratio), provider: 'worker' };
   }
-  if (provider === 'pollinations') {
-    throw new Error('Pollinations AI image provider disabled hai (poor quality) — NVIDIA NIM, Gemini, Bing, Cloudflare, Hugging Face ya Stock use karein.');
+  if (provider === 'local_sd') {
+    if (isUnsafePromptRequest(prompt)) {
+      throw new Error('Adult ya vulgar image generation allowed nahi hai — clean prompt likhein.');
+    }
+    return {
+      images: await generateLocalOfflineImages(prompt, model, ratio, { ...options, rootDir: __dirname }),
+      provider: 'local_sd',
+    };
   }
-  throw new Error(`Unknown image provider: ${provider}. Available: nvidia, gemini, agnes, bing, cloudflare, huggingface, worker, stock.`);
+  if (provider === 'pollinations') {
+    throw new Error('Pollinations AI image provider disabled hai (poor quality) — NVIDIA NIM, Gemini, Bing, Cloudflare, Hugging Face, Offline SD ya Stock use karein.');
+  }
+  throw new Error(`Unknown image provider: ${provider}. Available: nvidia, gemini, agnes, bing, cloudflare, huggingface, local_sd, worker, stock.`);
 }
 
 async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'auto', ratio = '16:9', job = null, options = {}) {
@@ -4794,12 +4843,23 @@ async function fetchMediaBytes(kind, prompt, model, duration = 5, provider = 'au
   throw new Error(`Unknown video provider: ${provider}. Available: ltx.`);
 }
 
+function isLocalSdCachedSync() {
+  try {
+    const hub = hfCacheDir();
+    return ['models--stabilityai--sd-turbo', 'models--segmind--small-sd']
+      .some((dir) => existsSync(path.join(hub, dir, 'snapshots')));
+  } catch {
+    return false;
+  }
+}
+
 function configuredImageProviders() {
   const hasGemini = Boolean(geminiToken || mediaKeyVault.gemini.length || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   const hasNvidia = Boolean(nvidiaApiKey || mediaKeyVault.nvidia.length || nvidiaExtraKeys.length);
   const hasAgnes = Boolean(agnesApiKey || mediaKeyVault.agnes.length);
   const hasCf = Boolean((cloudflareAccount && cloudflareToken) || mediaKeyVault.cloudflare.length);
   const hasHf = Boolean(hfToken || mediaKeyVault.huggingface.length);
+  const hasLocalSd = isLocalSdCachedSync();
   const extraVault = [];
   for (const p of ['openrouter', 'together', 'siliconflow', 'fireworks', 'openai', 'fal', 'replicate', 'stability', 'custom']) {
     if (vaultEntriesFor(p).length) extraVault.push(p);
@@ -4815,6 +4875,7 @@ function configuredImageProviders() {
     ...(bingCookie ? ['bing'] : []),
     ...(hasCf ? ['cloudflare'] : []),
     ...(hasHf ? ['huggingface'] : []),
+    ...(hasLocalSd ? ['local_sd'] : []),
     'stock',
   ];
 }
@@ -13707,7 +13768,9 @@ function mediaProviderState(req = null) {
                     ? hasAgnes
                     : item.id === 'nvidia'
                       ? hasNvidia
-                      : hasHf,
+                      : item.id === 'local_sd'
+                        ? true
+                        : hasHf,
     })),
     video: VIDEO_PROVIDERS.map((item) => ({
       ...item,
@@ -14703,6 +14766,10 @@ async function runTool(name, args, root = WORKSPACE) {
       return `Screenshot saved. FILE:${file}`;
     }
 
+    if (isMcpAgentTool(name)) {
+      return await executeMcpAgentTool(name, args);
+    }
+
     return `Unknown tool: ${name}`;
   } catch (err) {
     return `Tool error: ${err.message}`;
@@ -15000,7 +15067,8 @@ async function streamOfflineScaffold(res, root, prompt, reason) {
 }
 
 async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode = true) {
-  const toolNames = AGENT_TOOLS.map((tool) => tool.function.name).join(', ');
+  const mcpTools = getMcpAgentTools();
+  const toolNames = [...AGENT_TOOLS, ...mcpTools].map((tool) => tool.function.name).join(', ');
   return [
     BASE_PERSONA,
     await memoryContext(),
@@ -15071,6 +15139,8 @@ async function handleAgent(req, res, key) {
     ? payload.model.trim()
     : resolveModel(payload.tier, messages, modes);
   const base = baseUrlFrom(req);
+  const isLocalUpstream = isLocalProviderBase(base);
+  const effectiveKey = key || (isLocalUpstream ? 'ollama' : '');
   let root;
   try {
     root = resolveRoot(payload.rootDir);
@@ -15081,6 +15151,7 @@ async function handleAgent(req, res, key) {
     { role: 'system', content: await agentSystem(modes, payload.system, root, payload.autoMode !== false) },
     ...messages,
   ];
+  const allAgentTools = [...AGENT_TOOLS, ...getMcpAgentTools()];
 
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -15102,11 +15173,11 @@ async function handleAgent(req, res, key) {
         stream: false,
         temperature: Number.isFinite(payload.temperature) ? payload.temperature : 0.4,
         max_tokens: 4096,
-        ...(modes.think ? {} : { chat_template_kwargs: { enable_thinking: false } }),
+        ...(!isLocalUpstream && !modes.think ? { chat_template_kwargs: { enable_thinking: false } } : {}),
         messages: conversation,
       };
       if (nativeTools) {
-        requestBody.tools = AGENT_TOOLS;
+        requestBody.tools = allAgentTools;
         requestBody.tool_choice = 'auto';
       }
 
@@ -15115,10 +15186,10 @@ async function handleAgent(req, res, key) {
         headers: {
           'content-type': 'application/json',
           accept: 'application/json',
-          authorization: `Bearer ${key}`,
+          authorization: `Bearer ${effectiveKey}`,
         },
         body: JSON.stringify(requestBody),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(isLocalUpstream ? 300_000 : 120_000),
       }, res, step);
 
       if (!response.ok) {
@@ -18188,10 +18259,29 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/models') {
-      if (!key) return sendJson(res, 401, { error: 'No API key configured.' });
+      const provId = String(req.headers['x-provider'] || 'nvidia').trim().toLowerCase();
+      const baseTarget = baseUrlFrom(req);
+      const isLocalTarget = provId === 'local' || isLocalProviderBase(baseTarget);
+      if (!key && !isLocalTarget) return sendJson(res, 401, { error: 'No API key configured.' });
       try {
-        const provId = String(req.headers['x-provider'] || 'nvidia').trim().toLowerCase();
-        const baseTarget = baseUrlFrom(req);
+        if (isLocalTarget) {
+          const detected = await detectOllamaModels(baseTarget);
+          const merged = [...new Set([...detected.models, ...LOCAL_CHAT_MODELS.map((m) => m.id)])];
+          const items = merged.map((id) => ({
+            id,
+            created: 0,
+            provider: provId,
+            installed: detected.models.includes(id),
+          }));
+          return sendJson(res, 200, {
+            models: merged,
+            provider: provId,
+            fetchedAt: Date.now(),
+            localRunning: detected.running,
+            installedModels: detected.models,
+            items,
+          });
+        }
         const response = await fetch(`${baseTarget}/models`, {
           headers: { authorization: `Bearer ${key}` },
           signal: AbortSignal.timeout(12000),
@@ -18230,8 +18320,23 @@ const server = http.createServer(async (req, res) => {
         const provId = String(p?.id || 'custom').trim().toLowerCase();
         const provName = String(p?.name || provId.toUpperCase()).slice(0, 40);
         const pBase = String(p?.base || '').replace(/\/+$/, '');
-        const pKey = String(p?.key || '').trim() || (provId === 'nvidia' ? key : '');
+        const isLocal = provId === 'local' || isLocalProviderBase(pBase);
+        const pKey = String(p?.key || '').trim() || (provId === 'nvidia' ? key : (isLocal ? 'ollama' : ''));
         if (!pBase || !pKey) return;
+        if (isLocal) {
+          const detected = await detectOllamaModels(pBase);
+          const merged = [...new Set([...detected.models, ...LOCAL_CHAT_MODELS.map((m) => m.id)])];
+          for (const id of merged) {
+            results.push({
+              id,
+              provider: provId,
+              providerName: provName,
+              created: 0,
+              installed: detected.models.includes(id),
+            });
+          }
+          return;
+        }
         const cKey = `${provId}:${pBase}:${dayKey}`;
         const cached = !force ? dailyModelCache.get(cKey) : null;
         if (cached && cached.items?.length) {
@@ -18260,6 +18365,145 @@ const server = http.createServer(async (req, res) => {
         } catch { /* unreachable provider skipped — never show dead endpoints */ }
       }));
       return sendJson(res, 200, { dayKey, fetchedAt: Date.now(), items: results });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/local/status') {
+      return sendJson(res, 200, await getLocalAiStatus(__dirname, baseUrlFrom(req)));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local/unload') {
+      await callPythonWorker(__dirname, { action: 'unload' }, 10_000).catch(() => {});
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local/pull') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      const kind = String(payload.kind || 'chat').toLowerCase();
+      const target = String(payload.model || '').trim();
+      if (!target) return sendJson(res, 400, { error: 'Model ID zaroori hai.' });
+      try {
+        if (kind === 'image') {
+          const entry = LOCAL_IMAGE_MODELS.find((m) => m.id === target || m.repo === target);
+          const repo = entry?.repo && entry.repo !== 'a1111' ? entry.repo : target;
+          const out = await callPythonWorker(__dirname, { action: 'download', repo }, 1800_000);
+          return sendJson(res, 200, { ok: true, kind: 'image', repo, path: out.path });
+        }
+        const status = await detectOllamaModels(baseUrlFrom(req));
+        if (status.running) {
+          const pullResp = await fetch(`${status.host}/api/pull`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: target, stream: false }),
+            signal: AbortSignal.timeout(1800_000),
+          });
+          const pullData = await pullResp.json().catch(() => ({}));
+          if (!pullResp.ok || pullData.error) {
+            throw new Error(pullData.error || `Ollama pull error (${pullResp.status})`);
+          }
+          return sendJson(res, 200, { ok: true, kind: 'chat', model: target, status: pullData.status || 'success' });
+        }
+        const cli = await pullOllamaModelCli(target);
+        return sendJson(res, 200, { ok: true, kind: 'chat', model: target, ...cli });
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message || 'Offline model download failed.' });
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/servers') {
+      return sendJson(res, 200, { servers: listMcpServersPublic() });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/servers') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      try {
+        const srv = await upsertMcpServer(payload);
+        return sendJson(res, 200, { ok: true, server: listMcpServersPublic().find((s) => s.id === srv.id) });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/token') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      try {
+        const server = await setMcpBearerToken(payload.serverId || 'suno', payload.token || '');
+        return sendJson(res, 200, { ok: true, server });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/disconnect') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      try {
+        const server = await disconnectMcpServer(payload.serverId || 'suno');
+        return sendJson(res, 200, { ok: true, server });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/remove') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      try {
+        await removeMcpServer(payload.serverId);
+        return sendJson(res, 200, { ok: true, servers: listMcpServersPublic() });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/sync') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      try {
+        const tools = await syncMcpTools(payload.serverId || 'suno');
+        return sendJson(res, 200, { ok: true, tools, servers: listMcpServersPublic() });
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message, servers: listMcpServersPublic() });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/call') {
+      let payload = {};
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { payload = {}; }
+      try {
+        const result = await callMcpTool(payload.serverId || 'suno', payload.toolName, payload.args || {});
+        return sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/oauth/start') {
+      try {
+        const serverId = url.searchParams.get('serverId') || 'suno';
+        const origin = requestOrigin(req);
+        const started = await startMcpOAuth(serverId, origin);
+        if (url.searchParams.get('json') === '1') {
+          return sendJson(res, 200, { ok: true, ...started });
+        }
+        res.writeHead(302, { location: started.authUrl, 'cache-control': 'no-store' });
+        return res.end();
+      } catch (err) {
+        if (url.searchParams.get('json') === '1') return sendJson(res, 502, { error: err.message });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h3>MCP OAuth Error</h3><p>${escapeHtmlText(err.message)}</p></body></html>`);
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/oauth/callback') {
+      const done = await completeMcpOAuthCallback(url);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      const msg = done.ok
+        ? `${escapeHtmlText(done.name || done.serverId)} connected! (${done.toolCount || 0} tools ready)`
+        : `Connection failed: ${escapeHtmlText(done.error || 'Unknown error')}`;
+      return res.end(`<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#111;color:#eee;padding:32px;text-align:center"><h2>${msg}</h2><p>Yeh window apne aap band ho jayegi…</p><script>try{window.opener?.postMessage(${JSON.stringify({ type: 'nova-mcp-oauth', ...done })}, '*');}catch{}setTimeout(()=>window.close(),1200);</script></body></html>`);
     }
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -19835,21 +20079,23 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/chat') {
-      if (!key) {
+      const isLocalTarget = isLocalProviderBase(baseUrlFrom(req)) || String(req.headers['x-provider'] || '').toLowerCase() === 'local';
+      if (!key && !isLocalTarget) {
         return sendJson(res, 401, {
           error: 'No API key configured. Add NVIDIA_API_KEY to .env or paste a key in Settings.',
         });
       }
-      return await handleChat(req, res, key);
+      return await handleChat(req, res, key || 'ollama');
     }
 
     if (req.method === 'POST' && url.pathname === '/api/agent') {
-      if (!key) {
+      const isLocalTarget = isLocalProviderBase(baseUrlFrom(req)) || String(req.headers['x-provider'] || '').toLowerCase() === 'local';
+      if (!key && !isLocalTarget) {
         return sendJson(res, 401, {
           error: 'No API key configured. Add NVIDIA_API_KEY to .env or paste a key in Settings.',
         });
       }
-      return await handleAgent(req, res, key);
+      return await handleAgent(req, res, key || 'ollama');
     }
 
     if (url.pathname === '/api/schedules' && req.method === 'GET') {
@@ -20136,6 +20382,7 @@ await loadChatGptState().then((state) => {
 }).catch(() => {});
 await loadArenaState().catch(() => {});
 await loadImagineJobs().catch(() => {});
+await initMcpStore(WORKSPACE).catch(() => {});
 // Storage backend — MongoDB (Render env me MONGODB_URI) ya local JSON file fallback.
 let novaStore = null;
 try {

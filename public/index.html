@@ -1263,6 +1263,7 @@
             <option value="minimax">MiniMax</option>
             <option value="openrouter">OpenRouter</option>
             <option value="groq">Groq</option>
+            <option value="local">Offline Local AI · 12GB RAM (Ollama · No Key)</option>
             <option value="custom">Custom / Ollama</option>
           </select>
         </div>
@@ -1300,6 +1301,7 @@
               <option value="bing">Bing Image Creator · free</option>
               <option value="cloudflare">Cloudflare Flux · free</option>
               <option value="huggingface">Hugging Face Flux · free</option>
+              <option value="local_sd">Offline 16:9 SD-Turbo · 12GB RAM (No Key)</option>
               <option value="stock">Free stock images · copyright-free (CC0)</option>
               <option value="puter">Puter AI · free (browser login)</option>
             </select>
@@ -1429,6 +1431,38 @@
             <button class="ghost-btn" id="mediaVaultScanBtn" type="button" title="Saved keys se models dubara fetch karein">↻ Scan Models</button>
           </div>
           <div class="media-vault-list" id="mediaVaultList"><p class="help">Abhi koi extra image/video key save nahi hai.</p></div>
+        </div>
+
+        <div class="field media-vault-card" id="localOfflineCard">
+          <label>Offline Local AI (12 GB RAM · No Internet Required) <span class="value" id="localAiStatusBadge">Checking…</span></label>
+          <p class="help">12 GB RAM optimized 7B Chat, Coding, Step-by-Step Reasoning, Uncensored Open-Weights (Ollama) aur Offline 16:9 Image Generator (<code>stabilityai/sd-turbo</code>). Bina internet aur bina API key ke kaam karta hai.</p>
+          <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
+            <select id="localChatPullSelect" aria-label="Offline 7B chat model" style="flex:1;min-width:190px;height:34px;">
+              <option value="qwen2.5-coder:7b">Qwen 2.5 Coder 7B · Coding + Chat (~4.7GB)</option>
+              <option value="deepseek-r1:7b">DeepSeek-R1 7B · Reasoning + Logic (~4.7GB)</option>
+              <option value="dolphin-mistral:7b">Dolphin Mistral 7B · Uncensored (~4.1GB)</option>
+              <option value="dolphin-llama3:8b">Dolphin Llama 3 8B · Uncensored (~4.7GB)</option>
+              <option value="qwen2.5:7b">Qwen 2.5 7B · Hindi + General (~4.7GB)</option>
+              <option value="qwen2.5-coder:3b">Qwen 2.5 Coder 3B · Fast CPU (~1.9GB)</option>
+            </select>
+            <button class="ghost-btn" id="localPullChatBtn" type="button">⬇ Pull Ollama Model</button>
+            <button class="ghost-btn" id="localPullImageBtn" type="button">⬇ Download 16:9 SD-Turbo</button>
+            <button class="ghost-btn" id="localStatusRefreshBtn" type="button">↻ Refresh</button>
+            <button class="ghost-btn" id="localUnloadImageBtn" type="button" title="SD worker RAM free karein">🧹 Free RAM</button>
+          </div>
+          <p class="help" id="localAiStatusDetail" style="margin-top:6px;">Checking local Ollama &amp; Python 16:9 image engine…</p>
+        </div>
+
+        <div class="field media-vault-card" id="mcpServersCard">
+          <label>MCP Integrations · Suno AI &amp; Custom Tools <span class="value" id="mcpStatusBadge">Suno Ready</span></label>
+          <p class="help">Connect <code>https://api.suno.com/mcp</code> (ya koi bhi HTTP MCP server) — OAuth Login ya Bearer token se connect karne ke baad chat me Suno AI song/music tools direct chalenge.</p>
+          <div class="media-vault-list" id="mcpServersList"><p class="help">Loading MCP servers…</p></div>
+          <div class="media-vault-form media-vault-form-extra" style="margin-top:8px;">
+            <input id="mcpCustomName" type="text" placeholder="Server Name (e.g. Custom MCP)" spellcheck="false" />
+            <input id="mcpCustomUrl" type="text" placeholder="MCP URL (https://...)" spellcheck="false" />
+            <input id="mcpCustomToken" type="password" placeholder="Optional Bearer Token" spellcheck="false" />
+            <button class="ghost-btn" id="mcpAddServerBtn" type="button">+ Add MCP</button>
+          </div>
         </div>
 
         <div class="field">

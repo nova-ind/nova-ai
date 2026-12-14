@@ -503,6 +503,7 @@ const PROVIDERS = {
   minimax: { base: 'https://api.minimax.io/v1', model: 'MiniMax-M2.1' },
   openrouter: { base: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct' },
   groq: { base: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
+  local: { base: 'http://localhost:11434/v1', model: 'qwen2.5-coder:7b' },
   custom: { base: 'http://localhost:11434/v1', model: '' },
 };
 
@@ -521,6 +522,9 @@ const MEDIA_FALLBACK = {
     { id: 'nvidia/qwen-image-edit-nvpcb-ovsl2sl', title: 'Qwen Image Edit NVPCB', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
     { id: 'stabilityai/stable-diffusion-3.5-large', title: 'SD 3.5 Large', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
     { id: 'nvidia/cosmos3-nano', title: 'Cosmos 3 Nano (image)', note: 'NVIDIA NIM · free · 🔒 key me enable karo', provider: 'nvidia', status: 'locked' },
+    { id: 'local:sd-turbo-16x9', title: 'SD-Turbo 16:9 (Offline 12GB RAM)', note: '100% offline · 16:9 HD · 2-step fast · no API key', provider: 'local_sd', status: 'works' },
+    { id: 'local:small-sd-16x9', title: 'Small-SD 16:9 (Offline Low-RAM)', note: '100% offline · 16:9 HD · lightest (~2.8GB RAM)', provider: 'local_sd', status: 'works' },
+    { id: 'local:a1111-16x9', title: 'Local WebUI SD (127.0.0.1:7860)', note: 'Offline Automatic1111 / Forge API · 16:9', provider: 'local_sd', status: 'works' },
   ],
   video: [
     { id: 'ltx', title: 'LTX-Video', note: 'GitHub/HF space · free · no key · text→video', provider: 'ltx', status: 'works' },
@@ -1980,15 +1984,17 @@ function renderComposerChatMenu() {
     groq: 'Groq',
     openrouter: 'OpenRouter',
     minimax: 'MiniMax',
-    custom: 'Custom API',
+    local: 'Offline 12GB (Local)',
+    custom: 'Custom / Ollama',
   };
   const OLD_CHAT_RE = /embed|rerank|guard|safety|shield|detector|calibration|reward|parse|ocr|clip|whisper|tts|moderation|image-edit|flux|stable-diffusion|cosmos|llama-2|llama2|gemma-2-|gemma2|gpt-3\.5|davinci|curie|babbage|ada|mistral-7b|mixtral-8x7b|phi-2|phi-3-mini|tinyllama|deprecate|legacy/i;
   const activeProv = settings.provider || 'nvidia';
+  const keepLocal = (prov, id) => prov === 'local' || prov === 'custom' || !OLD_CHAT_RE.test(id);
   const primaryModels = (availableModels.length ? availableModels : TOP_MODELS)
-    .filter((id) => !OLD_CHAT_RE.test(id))
+    .filter((id) => keepLocal(activeProv, id))
     .map((id) => ({ id, provider: activeProv, providerName: PROVIDER_DISPLAY[activeProv] || activeProv.toUpperCase() }));
   const extraItems = (Array.isArray(window.__multiProviderChatModels) ? window.__multiProviderChatModels : [])
-    .filter((m) => m?.id && !OLD_CHAT_RE.test(m.id) && m.provider !== activeProv);
+    .filter((m) => m?.id && keepLocal(m.provider, m.id) && m.provider !== activeProv);
   const allItems = [];
   const seenKey = new Set();
   for (const item of [...primaryModels, ...extraItems]) {
@@ -10850,8 +10856,15 @@ function openSettings() {
   els.systemInput.value = settings.system || '';
   els.modelFilter.value = '';
   renderModelList();
+  void refreshLocalAiCard();
+  void refreshMcpServers();
   els.modal.hidden = false;
   els.apiKeyInput.focus();
+}
+
+function isLocalUpstreamSelected() {
+  if (settings.provider === 'local') return true;
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(settings.baseUrl || '');
 }
 
 function closeSettings() {
@@ -10859,8 +10872,9 @@ function closeSettings() {
 }
 
 async function refreshKeyStatus() {
-  const hasKey = Boolean(settings.apiKey) || Boolean(serverConfig.serverKeys?.[settings.provider]);
-  const provider = String(settings.provider || 'nvidia').toUpperCase();
+  const localMode = isLocalUpstreamSelected();
+  const hasKey = localMode || Boolean(settings.apiKey) || Boolean(serverConfig.serverKeys?.[settings.provider]);
+  const provider = localMode ? 'LOCAL (NO KEY)' : String(settings.provider || 'nvidia').toUpperCase();
   els.statusDot.classList.toggle('ok', hasKey);
   els.statusDot.classList.toggle('bad', !hasKey);
   els.keyLabel.textContent = `${hasKey ? 'Ready' : 'No key'} · ${provider}`;
@@ -10987,10 +11001,10 @@ async function refreshMultiProviderChatModels(force = false) {
   }
   const providersReq = Object.entries(PROVIDERS).map(([id, meta]) => ({
     id,
-    name: { nvidia: 'NVIDIA NIM', groq: 'Groq', openrouter: 'OpenRouter', minimax: 'MiniMax', custom: 'Custom API' }[id] || id,
+    name: { nvidia: 'NVIDIA NIM', groq: 'Groq', openrouter: 'OpenRouter', minimax: 'MiniMax', local: 'Offline 12GB (Local)', custom: 'Custom / Ollama' }[id] || id,
     base: (id === settings.provider ? settings.baseUrl : '') || meta.base,
     key: String(settings.apiKeys?.[id] || (id === settings.provider ? settings.apiKey : '') || '').trim(),
-  })).filter((p) => p.base && (p.key || p.id === 'nvidia'));
+  })).filter((p) => p.base && (p.key || p.id === 'nvidia' || p.id === 'local' || /^https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(p.base)));
   if (!providersReq.length) return;
   try {
     const resp = await fetch('/api/models/multi', {
@@ -11919,7 +11933,7 @@ async function loadConfig() {
   const currentProvider = settings.provider || 'nvidia';
   const browserKey = settings.apiKeys?.[currentProvider];
   const serverKey = serverConfig.serverKeys?.[currentProvider];
-  if (!browserKey && !serverKey) {
+  if (!isLocalUpstreamSelected() && !browserKey && !serverKey) {
     const configured = Object.entries(serverConfig.serverKeys || {}).find(
       ([id, ok]) => ok && PROVIDERS[id],
     );
@@ -12446,6 +12460,225 @@ els.videoModeSelect?.addEventListener('change', () => {
   settings.videoCreationMode = els.videoModeSelect.value || 'images';
   saveSettings();
   toast(`Video mode: ${els.videoModeSelect.selectedOptions[0]?.textContent || settings.videoCreationMode}`);
+});
+
+async function refreshLocalAiCard() {
+  const badge = $('localAiStatusBadge');
+  const detail = $('localAiStatusDetail');
+  if (!badge || !detail) return;
+  try {
+    const resp = await fetch('/api/local/status', {
+      headers: { 'x-upstream-base': settings.baseUrl || PROVIDERS.local.base },
+      signal: AbortSignal.timeout(4000),
+    });
+    const d = await resp.json();
+    const sdReady = (d.imageModels || []).some((m) => m.cached);
+    badge.textContent = `${d.totalRamGb || 12}GB RAM · Ollama: ${d.ollamaRunning ? 'ON' : (d.ollamaInstalled ? 'Stopped' : 'Not installed')} · 16:9 SD: ${sdReady ? 'Ready' : 'Needs 1x Download'}`;
+    const installedList = d.installedChatModels?.length ? d.installedChatModels.join(', ') : 'Koi Ollama model abhi pull nahi hai';
+    detail.textContent = `Installed Ollama models: ${installedList}. 16:9 SD-Turbo cached: ${sdReady ? 'Yes (100% offline ready)' : 'No ("Download 16:9 SD-Turbo" dabayein)'}.`;
+  } catch (err) {
+    badge.textContent = 'Check failed';
+    detail.textContent = err.message || 'Local AI status check nahi hua.';
+  }
+}
+
+$('localStatusRefreshBtn')?.addEventListener('click', () => refreshLocalAiCard());
+$('localUnloadImageBtn')?.addEventListener('click', async () => {
+  await fetch('/api/local/unload', { method: 'POST' }).catch(() => {});
+  toast('Offline SD image worker RAM free kar di gayi');
+});
+$('localPullChatBtn')?.addEventListener('click', async () => {
+  const model = $('localChatPullSelect')?.value || 'qwen2.5-coder:7b';
+  const btn = $('localPullChatBtn');
+  if (btn) { btn.disabled = true; btn.textContent = `⏳ Pulling ${model}…`; }
+  toast(`Ollama model download shuru: ${model} (thoda time lag sakta hai)…`);
+  try {
+    const resp = await fetch('/api/local/pull', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'chat', model }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || 'Pull failed');
+    toast(`✅ Offline model ready: ${model}`);
+    await refreshLocalAiCard();
+    if (settings.provider === 'local' || settings.provider === 'custom') await loadModels();
+  } catch (err) {
+    toast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇ Pull Ollama Model'; }
+  }
+});
+$('localPullImageBtn')?.addEventListener('click', async () => {
+  const btn = $('localPullImageBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Downloading SD-Turbo…'; }
+  toast('Offline 16:9 SD-Turbo download shuru (~2.5 GB)…');
+  try {
+    const resp = await fetch('/api/local/pull', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'image', model: 'stabilityai/sd-turbo' }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || 'Download failed');
+    toast('✅ 16:9 Offline SD-Turbo ready!');
+    await refreshLocalAiCard();
+  } catch (err) {
+    toast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇ Download 16:9 SD-Turbo'; }
+  }
+});
+
+async function refreshMcpServers() {
+  const container = $('mcpServersList');
+  const badge = $('mcpStatusBadge');
+  if (!container) return;
+  try {
+    const resp = await fetch('/api/mcp/servers');
+    const data = await resp.json();
+    const servers = Array.isArray(data.servers) ? data.servers : [];
+    const connectedCount = servers.filter((s) => s.connected).length;
+    if (badge) badge.textContent = connectedCount ? `${connectedCount} Connected` : 'Login Required';
+    container.replaceChildren();
+    for (const srv of servers) {
+      const row = document.createElement('div');
+      row.className = `media-vault-item${srv.connected ? ' active' : ''}`;
+      const meta = document.createElement('div');
+      meta.className = 'media-vault-meta';
+      const titleBadge = document.createElement('span');
+      titleBadge.className = 'media-vault-badge';
+      titleBadge.textContent = srv.name || srv.id;
+      const urlSpan = document.createElement('span');
+      urlSpan.textContent = `${srv.url}${srv.toolCount ? ` · ${srv.toolCount} tools` : ''}`;
+      meta.append(titleBadge, urlSpan);
+      if (srv.connected) {
+        const ok = document.createElement('span');
+        ok.className = 'media-vault-active';
+        ok.textContent = 'Connected';
+        meta.append(ok);
+      } else if (srv.lastError) {
+        const errSpan = document.createElement('span');
+        errSpan.style.color = '#f28b82';
+        errSpan.textContent = srv.lastError.slice(0, 80);
+        meta.append(errSpan);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'media-vault-actions';
+
+      const oauthBtn = document.createElement('button');
+      oauthBtn.type = 'button';
+      oauthBtn.className = 'ghost-btn';
+      oauthBtn.textContent = srv.connected ? '↻ Reconnect' : '🔗 Connect OAuth';
+      oauthBtn.addEventListener('click', () => {
+        window.open(`/api/mcp/oauth/start?serverId=${encodeURIComponent(srv.id)}`, 'novaMcpOAuth', 'width=540,height=720');
+      });
+      actions.append(oauthBtn);
+
+      const tokBtn = document.createElement('button');
+      tokBtn.type = 'button';
+      tokBtn.className = 'ghost-btn';
+      tokBtn.textContent = '🔑 Token';
+      tokBtn.addEventListener('click', async () => {
+        const tok = window.prompt(`${srv.name} ka Bearer token paste karein:`);
+        if (tok === null) return;
+        const r = await fetch('/api/mcp/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ serverId: srv.id, token: tok.trim() }),
+        });
+        const resData = await r.json().catch(() => ({}));
+        if (!r.ok) toast(`❌ ${resData.error || 'Token save fail'}`);
+        else toast(`✅ ${srv.name} token updated!`);
+        await refreshMcpServers();
+      });
+      actions.append(tokBtn);
+
+      if (srv.connected) {
+        const syncBtn = document.createElement('button');
+        syncBtn.type = 'button';
+        syncBtn.className = 'ghost-btn';
+        syncBtn.textContent = '↻ Sync';
+        syncBtn.addEventListener('click', async () => {
+          const r = await fetch('/api/mcp/sync', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ serverId: srv.id }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) toast(`❌ ${d.error || 'Sync failed'}`);
+          else toast(`✅ ${(d.tools || []).length} MCP tools loaded`);
+          await refreshMcpServers();
+        });
+        const discBtn = document.createElement('button');
+        discBtn.type = 'button';
+        discBtn.className = 'ghost-btn';
+        discBtn.textContent = 'Disconnect';
+        discBtn.addEventListener('click', async () => {
+          await fetch('/api/mcp/disconnect', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ serverId: srv.id }),
+          });
+          await refreshMcpServers();
+        });
+        actions.append(syncBtn, discBtn);
+      }
+      if (!srv.builtIn) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'ghost-btn';
+        delBtn.textContent = '✕';
+        delBtn.addEventListener('click', async () => {
+          await fetch('/api/mcp/remove', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ serverId: srv.id }),
+          });
+          await refreshMcpServers();
+        });
+        actions.append(delBtn);
+      }
+      row.append(meta, actions);
+      container.append(row);
+    }
+  } catch {
+    container.innerHTML = '<p class="help">MCP servers load nahi hue.</p>';
+  }
+}
+
+$('mcpAddServerBtn')?.addEventListener('click', async () => {
+  const name = ($('mcpCustomName')?.value || '').trim();
+  const url = ($('mcpCustomUrl')?.value || '').trim();
+  const accessToken = ($('mcpCustomToken')?.value || '').trim();
+  if (!url) return toast('MCP URL daalein');
+  try {
+    const r = await fetch('/api/mcp/servers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: name || 'Custom MCP', url, accessToken }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'MCP save fail');
+    if ($('mcpCustomName')) $('mcpCustomName').value = '';
+    if ($('mcpCustomUrl')) $('mcpCustomUrl').value = '';
+    if ($('mcpCustomToken')) $('mcpCustomToken').value = '';
+    toast(`✅ MCP server added: ${d.server?.name || url}`);
+    await refreshMcpServers();
+  } catch (err) {
+    toast(`❌ ${err.message}`);
+  }
+});
+
+window.addEventListener('message', (event) => {
+  if (event?.data?.type === 'nova-mcp-oauth') {
+    if (event.data.ok) {
+      toast(`✅ ${event.data.name || event.data.serverId} connected (${event.data.toolCount || 0} tools)`);
+    } else {
+      toast(`❌ MCP OAuth: ${event.data.error || 'failed'}`);
+    }
+    void refreshMcpServers();
+  }
 });
 
 for (const [input, field] of [

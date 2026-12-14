@@ -102,7 +102,14 @@ Write-Host '[3/6] Staging Nova app files...'
 if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
 New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 Copy-Item (Join-Path $rootDir 'server.js') (Join-Path $stagingDir 'server.js') -Force
+Copy-Item (Join-Path $rootDir 'package.json') (Join-Path $stagingDir 'package.json') -Force
 Copy-Item (Join-Path $rootDir 'public') (Join-Path $stagingDir 'public') -Recurse -Force
+if (Test-Path (Join-Path $rootDir 'lib')) {
+  Copy-Item (Join-Path $rootDir 'lib') (Join-Path $stagingDir 'lib') -Recurse -Force
+}
+if (Test-Path (Join-Path $rootDir 'scripts')) {
+  Copy-Item (Join-Path $rootDir 'scripts') (Join-Path $stagingDir 'scripts') -Recurse -Force
+}
 Copy-Item (Join-Path $assetsDir 'nova.ico') (Join-Path $stagingDir 'nova.ico') -Force
 Copy-Item (Join-Path $installerDir 'README.txt') (Join-Path $stagingDir 'README.txt') -Force
 Copy-Item $wv2Core (Join-Path $stagingDir 'Microsoft.Web.WebView2.Core.dll') -Force
