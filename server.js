@@ -83,6 +83,10 @@ import {
   completeMcpOAuthCallback,
   syncMcpTools,
   callMcpTool,
+  callMcpJson,
+  isMcpConnected,
+  sunoUploadAudioForCover,
+  sunoFetchPlayableAudioBytes,
   getMcpAgentTools,
   isMcpAgentTool,
   executeMcpAgentTool,
@@ -10057,6 +10061,41 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'create_suno_song',
+      description: 'ALL-IN-ONE tool to generate a real Suno AI song or Cover Song via Suno MCP, wait for completion, and save playable/downloadable MP3 files directly into Chat Box! Always write & proofread lyrics first before calling this.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Song title (e.g. Meri Pehli Baarish).' },
+          lyrics: { type: 'string', description: 'Complete proofread lyrics with [Verse 1], [Chorus], [Bridge], [Outro] tags (empty only if instrumental=true).' },
+          style: { type: 'string', description: 'Music style prompt: genre, mood, tempo/BPM, vocal style, instruments (e.g. "Bollywood acoustic pop, 94 BPM, warm male vocal, guitar, flute, tabla").' },
+          instrumental: { type: 'boolean', description: 'True only if instrumental track without singing vocals.' },
+          negativeStyle: { type: 'string', description: 'Optional styles to avoid.' },
+          coverAudioPath: { type: 'string', description: 'Optional uploaded audio file path from [ATTACHED_MEDIA type="audio" path="..."] for creating a Cover Song.' },
+          clipId: { type: 'string', description: 'Optional existing Suno library clip ID to cover.' },
+        },
+        required: ['title', 'style'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'download_suno_song',
+      description: 'Download and display an existing Suno song clip by ID as a playable + downloadable MP3 directly inside the Chat Box.',
+      parameters: {
+        type: 'object',
+        properties: {
+          clipId: { type: 'string' },
+          title: { type: 'string' },
+        },
+        required: ['clipId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'proofread_song_lyrics',
       description: 'Verify and quality-check drafted song lyrics (Hindi/English/any language) AND matching Suno Music Style Prompt before generating a song on Suno MCP. Detects broken words, placeholders, repeated errors, or missing style/tempo cues.',
       parameters: {
@@ -10111,6 +10150,8 @@ const TOOL_LABELS = {
   generate_video: 'Creating a short video…',
   proofread_song_lyrics: 'Proofreading lyrics & crafting Music Prompt…',
   prepare_suno_cover_audio: 'Analysing uploaded song for Cover…',
+  create_suno_song: 'Generating song on Suno MCP & saving MP3 to Chat…',
+  download_suno_song: 'Fetching Suno MP3 into Chat Box…',
   save_suno_mp3: 'Saving playable MP3 to Chat Box…',
   create_media_job: 'Starting resumable video project…',
   create_video_studio_project: 'Preparing scenes, audio & live Timeline…',
@@ -14880,6 +14921,126 @@ async function runTool(name, args, root = WORKSPACE) {
       }, null, 2);
     }
 
+    if (name === 'create_suno_song') {
+      if (!isMcpConnected('suno')) {
+        return 'Error: Suno AI MCP abhi connected nahi hai. Settings -> Video, Voice & MCP -> Suno AI MCP par "Connect OAuth" dabakar login karein.';
+      }
+      const title = String(args.title || 'Nova Suno Song').trim().slice(0, 120);
+      const style = String(args.style || '').trim().slice(0, 950);
+      const lyrics = String(args.lyrics || '').trim();
+      const instrumental = Boolean(args.instrumental);
+      const negativeStyle = String(args.negativeStyle || '').trim().slice(0, 400);
+      const coverAudioPath = String(args.coverAudioPath || '').trim();
+      let targetClipId = String(args.clipId || '').trim();
+
+      if (!style || style.length < 8) {
+        return 'Error: detailed Music Style Prompt (`style`) zaroori hai (genre, BPM, instruments, mood).';
+      }
+      if (!instrumental && (!lyrics || lyrics.length < 40)) {
+        return 'Error: pehle complete lyrics [Verse 1], [Chorus] tags ke saath likho aur check karo.';
+      }
+
+      if (coverAudioPath && !targetClipId) {
+        const info = await analyzeStudioMedia(coverAudioPath);
+        const abs = resolveJobAudioPath(info.path || coverAudioPath);
+        if (!abs || !existsSync(abs)) {
+          return `Error: uploaded audio file disk par nahi mili (${coverAudioPath}).`;
+        }
+        const rawBytes = await readFile(abs);
+        const ext = path.extname(abs).toLowerCase();
+        const mime = ext === '.wav' ? 'audio/wav' : ext === '.m4a' ? 'audio/mp4' : ext === '.ogg' ? 'audio/ogg' : 'audio/mpeg';
+        targetClipId = await sunoUploadAudioForCover(rawBytes, path.basename(abs), mime);
+      }
+
+      let createRes;
+      if (targetClipId) {
+        createRes = await callMcpJson('suno', 'audio-covers-create', {
+          id: targetClipId,
+          title,
+          style,
+          ...(instrumental ? {} : { lyrics }),
+          ...(negativeStyle ? { negative_style: negativeStyle } : {}),
+        });
+      } else {
+        createRes = await callMcpJson('suno', 'audio-create', {
+          title,
+          style,
+          ...(instrumental ? { instrumental: true } : { lyrics }),
+          ...(negativeStyle ? { negative_style: negativeStyle } : {}),
+        });
+      }
+      if (createRes.isError) {
+        return `Suno error: ${createRes.text}`;
+      }
+
+      const idSet = new Set();
+      const scanIds = (obj) => {
+        if (!obj || typeof obj !== 'object') return;
+        if (Array.isArray(obj)) { obj.forEach(scanIds); return; }
+        if (Array.isArray(obj.clip_ids)) obj.clip_ids.forEach((x) => typeof x === 'string' && idSet.add(x));
+        if (typeof obj.clip_id === 'string') idSet.add(obj.clip_id);
+        if (typeof obj.id === 'string' && /^[0-9a-f-]{16,}$/i.test(obj.id)) idSet.add(obj.id);
+        if (Array.isArray(obj.clips)) obj.clips.forEach(scanIds);
+        if (Array.isArray(obj.data)) obj.data.forEach(scanIds);
+      };
+      scanIds(createRes.data);
+      for (const m of String(createRes.text || '').matchAll(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi)) {
+        idSet.add(m[0]);
+      }
+      const clipIds = [...idSet].slice(0, 4);
+      if (!clipIds.length) {
+        return `Suno ne song job start kiya par clip ID extract nahi hui:\n${createRes.text}`;
+      }
+
+      let finalClips = [];
+      for (let round = 0; round < 4; round += 1) {
+        const waitRes = await callMcpJson('suno', 'audio-wait', { ids: clipIds, until: 'complete' });
+        const rawClips = Array.isArray(waitRes.data?.clips) ? waitRes.data.clips : (Array.isArray(waitRes.data) ? waitRes.data : []);
+        if (rawClips.length) finalClips = rawClips;
+        const allDone = rawClips.length && rawClips.every((c) => ['complete', 'error', 'failed'].includes(String(c?.status || '').toLowerCase()));
+        if (allDone) break;
+        if (/complete/i.test(waitRes.text) && !/pending|submitted|queued/i.test(waitRes.text)) break;
+      }
+
+      const sunoDir = path.join(WORKSPACE, 'suno');
+      await mkdir(sunoDir, { recursive: true });
+      const safeSlug = title.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'suno-song';
+      const savedLines = [];
+      for (let i = 0; i < clipIds.length; i += 1) {
+        const cid = clipIds[i];
+        const meta = finalClips.find((c) => c?.id === cid) || {};
+        const hintUrl = meta.audio_url || meta.stream_url || '';
+        const dl = await sunoFetchPlayableAudioBytes(cid, hintUrl);
+        if (dl?.bytes) {
+          const outFile = path.join(sunoDir, `${safeSlug}-v${i + 1}-${cid.slice(0, 6)}${dl.ext || '.mp3'}`);
+          await writeFile(outFile, dl.bytes);
+          savedLines.push(`Track ${i + 1} saved (${(dl.bytes.length / (1024 * 1024)).toFixed(2)} MB)${meta.song_url ? ` · Suno: ${meta.song_url}` : ''}\nFILE:${outFile}`);
+        } else {
+          const streamUrl = `https://api.suno.com/v0/audio/${encodeURIComponent(cid)}/stream`;
+          savedLines.push(`Track ${i + 1} ready (Clip ID: ${cid})${meta.song_url ? ` · Suno: ${meta.song_url}` : ''}\n${hintUrl ? `AUDIO_URL:${hintUrl}` : `AUDIO_URL:${streamUrl}`}`);
+        }
+      }
+      return [
+        `Suno Song "${title}" ready!`,
+        `Style Prompt: ${style}`,
+        ...savedLines,
+      ].join('\n');
+    }
+
+    if (name === 'download_suno_song') {
+      if (!isMcpConnected('suno')) return 'Error: Suno MCP connected nahi hai.';
+      const cid = String(args.clipId || '').trim();
+      if (!cid) return 'Error: clipId zaroori hai.';
+      const dl = await sunoFetchPlayableAudioBytes(cid);
+      if (!dl?.bytes) return `Error: Suno clip (${cid}) ki MP3 stream fetch nahi hui.`;
+      const sunoDir = path.join(WORKSPACE, 'suno');
+      await mkdir(sunoDir, { recursive: true });
+      const safeSlug = String(args.title || 'suno-song').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'suno-song';
+      const outFile = path.join(sunoDir, `${safeSlug}-${cid.slice(0, 6)}${dl.ext || '.mp3'}`);
+      await writeFile(outFile, dl.bytes);
+      return `Downloaded Suno MP3 (${(dl.bytes.length / (1024 * 1024)).toFixed(2)} MB).\nFILE:${outFile}`;
+    }
+
     if (name === 'save_suno_mp3') {
       const audioUrl = String(args.audioUrl || '').trim();
       if (!/^https?:\/\/[^\s]+$/i.test(audioUrl)) return 'Error: valid Suno audio URL zaroori hai.';
@@ -15211,7 +15372,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
     'ANTIGRAVITY PRO VIDEO EDITOR RULE: Execute the EXACT step-by-step Antigravity sequence in chat using real tools — NEVER fake-promise background work! For ANY MP3 Song Video or Story Video request: (1) If [ATTACHED_MEDIA ...] exists, ALWAYS call `analyze_media` FIRST to probe exact duration, BPM, kick beat timestamps (`peaks`), and energy zones; (2) Pick/apply the best clean look from the 120 templates via `list_editing_templates` (or match mood directly); (3) Call `create_video_studio_project` (with `templateId`, `audioPath` if MP3 given, `storyText` if story written, `renderNow: false`, `wait: true`) — this ACTUALLY generates all 10-12 crisp song scenes (or story voice + scenes) live on Timeline and returns real verified scene statuses (`awaiting-render`); (4) Review the generated scenes/timeline returned by `create_video_studio_project`: if user wants edits, B-Roll (`add_broll_clip`), Pro Captions (stories/lyrics only via `generate_pro_captions`), beat shake/flicker (`edit_timeline_clip` / `apply_editing_template`), or replacing a specific scene (`regenerate_scene`), execute those real tools directly; NEVER add messy sprite/box overlays unless user explicitly asks; (5) Summarize the REAL verified Timeline (completed scenes count, BPM/duration, template, B-Roll/captions) and STOP at `awaiting-render` — tell the user to inspect Timeline and reply `"done"` to render; ONLY call `render_video_job` AFTER user explicitly confirms `"done"` or `"render karo"` (which synchronously runs FFmpeg and returns the final playable `final.mp4`).',
     'CHARACTER COUNTRY RULE (SONG vs STORY): For SONG / MUSIC / VISUALIZER videos, characters and faces MUST ONLY belong to these 7 allowed regions matching the song vibe: Indian (default for Hindi/Indian songs), American (US), British (UK), French, Mexican, Brazilian, or African — NEVER generate Chinese, Japanese, Korean, Arabic, Russian, or Pakistani characters/faces in song videos. For STORY / HISTORY / DOCUMENTARY videos, DO NOT restrict countries — always match the authentic nationality and ethnicity of the story or historical region (e.g. Chinese characters for Chinese history, Arabic characters for Arabian stories, Japanese for Japan, Russian for Russia, Indian for Indian stories).',
-    'SUNO MCP SONG & COVER SONG RULE: Whenever the user asks to create/compose/remake an MP3 SONG, TRACK, BHAJAN, RAP, or COVER SONG (without asking for a video): (1) First compose complete original lyrics in the exact requested language (Hindi, English, Hinglish, Punjabi, etc.) with section tags like [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro] (unless instrumental); (2) Carefully read every single word & line to check spelling, rhyme, and meaning — if any word sounds wrong or broken, rewrite & fix it BEFORE generating, AND call `proofread_song_lyrics` along with a detailed Music Style Prompt (genre, tempo/BPM, vocal timbre, instruments, mood); (3) If an audio file was attached ([ATTACHED_MEDIA type="audio" ...]), call `prepare_suno_cover_audio` FIRST to inspect BPM/duration/URL for Cover Song generation; (4) Inspect available `mcp_suno__*` tools: if connected, call the Suno generation/cover tool with the proofread lyrics + Music Style Prompt, wait for completion, and call `save_suno_mp3` on any returned audio URL so an inline playable MP3 player appears directly inside the Chat Box! If `mcp_suno__*` tools are NOT connected yet, do NOT pretend you generated an audio file — show the proofread Lyrics + Music Style Prompt cleanly and guide the user to Settings -> Video, Voice & MCP -> "Connect OAuth" on Suno AI MCP.',
+    'SUNO MCP SONG & COVER SONG RULE: Whenever the user asks to create/compose/remake an MP3 SONG, TRACK, BHAJAN, RAP, or COVER SONG (without asking for a video): (1) First compose complete original lyrics in the exact requested language (Hindi, English, Hinglish, Punjabi, etc.) with section tags like [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro] (unless instrumental); (2) Carefully read every single word & line to fix any spelling mistake, typo, or awkward phrasing, craft a rich Music Style Prompt (genre, tempo/BPM, vocal timbre, instruments, mood), AND call `proofread_song_lyrics` to verify cleanliness; (3) Then call the all-in-one tool `create_suno_song` (pass `title`, proofread `lyrics`, `style`, and `coverAudioPath` automatically if [ATTACHED_MEDIA type="audio" ...] was uploaded — `create_suno_song` handles uploading the reference track, calling Suno MCP `audio-create` or `audio-covers-create`, waiting via `audio-wait`, and downloading playable `.mp3` files directly into Chat Box!); (4) If user asks to download/play an earlier Suno song from their library, find it via `mcp_suno__library-search` / `mcp_suno__library-list` and call `download_suno_song` so an inline `<audio>` player & Download MP3 button appear right in Chat! (5) If Suno MCP is not connected yet, do NOT fake audio — show the proofread Lyrics + Music Style Prompt cleanly and guide user to Settings -> Video, Voice & MCP -> "Connect OAuth".',
     autoMode
       ? 'AUTO MODE (full permission): The user enabled OpenCode-style auto mode. When asked to run/test a built app, run CMD commands, check git, commit/push or log in to GitHub, call run_command/start_app/test_app/git/github_login directly. Do not ask for confirmation and do not merely print commands.'
       : 'Permission mode: ask before running shell commands, starting apps or pushing to git.',
@@ -15378,7 +15539,8 @@ async function handleAgent(req, res, key) {
           /\b(done|render\s+karo|render\s+now|final\s+banao|final\s+video|export\s+mp4|ready\s+hai\s+banao|haan\s+done|ok\s+done|kar\s+do\s+render)\b/i.test(lastUserText)
           && !/\b(mat|nahi|don't|stop|cancel)\b/i.test(lastUserText)
         );
-        const explicitVideoIntent = isDoneRenderConfirm || Boolean(attachedAudioMatch || attachedVideoMatch) || (
+        const isCoverAudioReq = Boolean(attachedAudioMatch) && !/\b(video|reel|reels|shorts|visualizer|movie)\b/i.test(lastUserText) && /\b(cover|remix|suno|mp3|song|gaana)\b/i.test(lastUserText);
+        const explicitVideoIntent = isDoneRenderConfirm || Boolean(attachedVideoMatch) || (Boolean(attachedAudioMatch) && !isCoverAudioReq) || (
           /\b(video|reel|reels|shorts|clip|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video)\b/i.test(lastUserText)
           && /\b(ban|bana|bnao|banao|bna|bno|create|make|generate|render|edit|editing|lagao|laga|add|apply|dikha|bata)\b/i.test(lastUserText)
           && !/\b(mat\s+banao|nahi\s+banana|don't|kaise\s+banate|kya\s+hai)\b/i.test(lastUserText)
@@ -15397,6 +15559,9 @@ async function handleAgent(req, res, key) {
           }
           if (call.name === 'prepare_suno_cover_audio' && !call.args?.audioPath && attachedAudioMatch?.[1]) {
             autoMediaArgs.audioPath = attachedAudioMatch[1];
+          }
+          if (call.name === 'create_suno_song' && !call.args?.coverAudioPath && attachedAudioMatch?.[1]) {
+            autoMediaArgs.coverAudioPath = attachedAudioMatch[1];
           }
           if (call.name === 'create_video_studio_project' && (!Array.isArray(call.args?.sourceAssets) || !call.args.sourceAssets.length) && attachedVideoMatch?.[1]) {
             autoMediaArgs.sourceAssets = [{ path: attachedVideoMatch[1], kind: 'video', name: path.basename(attachedVideoMatch[1]) }];
@@ -15422,10 +15587,22 @@ async function handleAgent(req, res, key) {
               }
             : { ...call.args, ...autoMediaArgs };
           const isVideoTool = ['generate_video', 'create_media_job', 'create_video_studio_project', 'render_video_job'].includes(call.name);
-          const allowsVideoTool = !isVideoTool || explicitVideoIntent || Boolean(call.args?.audioPath);
-          const result = allowsVideoTool
-            ? await runTool(call.name, toolArgs, root)
-            : 'Blocked: user asked a normal chat/writing/coding prompt rather than explicitly commanding video editing/rendering. Answer in direct Markdown text instead.';
+          const allowsVideoTool = !isVideoTool || explicitVideoIntent || (Boolean(call.args?.audioPath) && !isCoverAudioReq);
+          let toolHeartbeat = null;
+          if (!res.writableEnded) {
+            toolHeartbeat = setInterval(() => {
+              if (!res.writableEnded) res.write(': ping\n\n');
+            }, 15_000);
+            toolHeartbeat.unref?.();
+          }
+          let result;
+          try {
+            result = allowsVideoTool
+              ? await runTool(call.name, toolArgs, root)
+              : 'Blocked: user asked a normal chat/writing/coding prompt rather than explicitly commanding video editing/rendering. Answer in direct Markdown text instead.';
+          } finally {
+            if (toolHeartbeat) clearInterval(toolHeartbeat);
+          }
           results.push(`${call.name}: ${result}`);
           for (const fileMatch of result.matchAll(/FILE:(.+)$/gm)) {
             const fullPath = fileMatch[1].trim();
