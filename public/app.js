@@ -3060,6 +3060,16 @@ async function runChat(chat) {
           if (event.reasoning) assistant.reasoning += event.reasoning;
           if (event.content) assistant.content += event.content;
           schedulePaint(chat, assistant);
+        } else if (event.type === 'file') {
+          assistant.agentFiles = assistant.agentFiles || [];
+          assistant.agentFiles.push({ path: event.path, url: event.url });
+          schedulePaint(chat, assistant);
+        } else if (event.type === 'audio') {
+          assistant.agentAudios = assistant.agentAudios || [];
+          if (event.url && !assistant.agentAudios.some((a) => a.url === event.url)) {
+            assistant.agentAudios.push({ url: event.url, title: event.title || 'Suno Song.mp3', path: event.path || '' });
+          }
+          schedulePaint(chat, assistant);
         } else if (event.type === 'error') {
           assistant.error = event.error || 'The model stopped unexpectedly.';
         } else if (event.type === 'done') {

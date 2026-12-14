@@ -85,6 +85,7 @@ import {
   callMcpTool,
   callMcpJson,
   isMcpConnected,
+  ensureSunoNovaWorkspace,
   sunoUploadAudioForCover,
   sunoFetchPlayableAudioBytes,
   getMcpAgentTools,
@@ -898,6 +899,17 @@ async function buildSystem(modes, results) {
   return chunks.join('\n\n');
 }
 
+function isSunoSongChatText(text = '', hasAudio = false) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value) || /[?]\s*$/.test(value)) return false;
+  if (/\b(video|videos|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)) return false;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|compose|produce|cover|remix)\b/i;
+  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i;
+  if (hasAudio && /\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) && createVerb.test(value)) return true;
+  return songNoun.test(value) && createVerb.test(value);
+}
+
 async function handleChat(req, res, key) {
   let payload;
   try {
@@ -908,6 +920,13 @@ async function handleChat(req, res, key) {
 
   const messages = normalizeMessages(payload.messages);
   if (!messages.length) return sendJson(res, 400, { error: 'At least one user message is required.' });
+
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+  const lastText = plainText(lastUserMsg?.content || '');
+  const hasAudioAttachment = /\[ATTACHED_MEDIA[^\]]*type="audio"/i.test(lastText);
+  if (isSunoSongChatText(lastText, hasAudioAttachment)) {
+    return await handleAgent(req, res, key, payload);
+  }
 
   const modes = {
     think: Boolean(payload.modes?.think),
@@ -14952,12 +14971,15 @@ async function runTool(name, args, root = WORKSPACE) {
         targetClipId = await sunoUploadAudioForCover(rawBytes, path.basename(abs), mime);
       }
 
+      const workspaceId = await ensureSunoNovaWorkspace('NOVA AI Music').catch(() => '');
+
       let createRes;
       if (targetClipId) {
         createRes = await callMcpJson('suno', 'audio-covers-create', {
           id: targetClipId,
           title,
           style,
+          ...(workspaceId ? { workspace_id: workspaceId } : {}),
           ...(instrumental ? {} : { lyrics }),
           ...(negativeStyle ? { negative_style: negativeStyle } : {}),
         });
@@ -14965,6 +14987,7 @@ async function runTool(name, args, root = WORKSPACE) {
         createRes = await callMcpJson('suno', 'audio-create', {
           title,
           style,
+          ...(workspaceId ? { workspace_id: workspaceId } : {}),
           ...(instrumental ? { instrumental: true } : { lyrics }),
           ...(negativeStyle ? { negative_style: negativeStyle } : {}),
         });
@@ -15022,6 +15045,7 @@ async function runTool(name, args, root = WORKSPACE) {
       }
       return [
         `Suno Song "${title}" ready!`,
+        `Suno Workspace: NOVA AI Music${workspaceId ? ` (${workspaceId})` : ''}`,
         `Style Prompt: ${style}`,
         ...savedLines,
       ].join('\n');
@@ -15411,12 +15435,14 @@ async function agentFetch(url, options, res, step) {
   throw lastErr || new Error('Model provider unreachable.');
 }
 
-async function handleAgent(req, res, key) {
-  let payload;
-  try {
-    payload = JSON.parse((await readBody(req)) || '{}');
-  } catch {
-    return sendJson(res, 400, { error: 'Invalid JSON body.' });
+async function handleAgent(req, res, key, preParsedPayload = null) {
+  let payload = preParsedPayload;
+  if (!payload) {
+    try {
+      payload = JSON.parse((await readBody(req)) || '{}');
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid JSON body.' });
+    }
   }
 
   const messages = normalizeMessages(payload.messages);
@@ -15439,11 +15465,30 @@ async function handleAgent(req, res, key) {
   } catch (err) {
     return sendJson(res, 403, { error: err.message });
   }
+  const sunoConnectedNow = isMcpConnected('suno');
+  const firstUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+  const firstUserText = plainText(firstUserMsg?.content || '');
+  const sunoIntent = isSunoSongChatText(firstUserText, /\[ATTACHED_MEDIA[^\]]*type="audio"/i.test(firstUserText));
+  const sysText = await agentSystem(modes, payload.system, root, payload.autoMode !== false);
+  const sunoFocusNote = sunoIntent
+    ? (sunoConnectedNow
+      ? '\n\nACTIVE OVERRIDE FOR THIS TURN: Suno AI MCP IS CONNECTED AND READY (`create_suno_song` is LIVE in your toolset). NEVER claim Suno tools are missing! Ignore any old debugging notes in Working Memory. First check/proofread lyrics + music style prompt, then IMMEDIATELY call `create_suno_song`!'
+      : '\n\nACTIVE OVERRIDE FOR THIS TURN: User wants a Suno song, but Suno OAuth token is currently not connected in Settings -> Video, Voice & MCP -> Connect OAuth. Write clean proofread lyrics + Music Style Prompt and tell user to click Connect OAuth.')
+    : '';
   const conversation = [
-    { role: 'system', content: await agentSystem(modes, payload.system, root, payload.autoMode !== false) },
+    { role: 'system', content: `${sysText}${sunoFocusNote}` },
     ...messages,
   ];
-  const allAgentTools = [...AGENT_TOOLS, ...getMcpAgentTools()];
+  const fullTools = [...AGENT_TOOLS, ...getMcpAgentTools()];
+  const SUNO_FOCUSED_NAMES = new Set([
+    'create_suno_song', 'download_suno_song', 'proofread_song_lyrics',
+    'prepare_suno_cover_audio', 'save_suno_mp3', 'update_memory',
+    'mcp_suno__account-usage', 'mcp_suno__library-list', 'mcp_suno__library-search',
+    'mcp_suno__voices-list', 'mcp_suno__audio-download',
+  ]);
+  const allAgentTools = sunoIntent
+    ? fullTools.filter((t) => SUNO_FOCUSED_NAMES.has(t?.function?.name))
+    : fullTools;
 
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
