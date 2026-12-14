@@ -17,6 +17,8 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
 
 _PIPE_CACHE = {"repo": None, "pipe": None}
 
@@ -66,6 +68,7 @@ def download_model(repo_id: str) -> str:
     local_dir = snapshot_download(
         repo_id=repo_id,
         ignore_patterns=ignore,
+        max_workers=1,
     )
     return str(local_dir)
 
