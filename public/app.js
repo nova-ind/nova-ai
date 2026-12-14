@@ -1905,6 +1905,59 @@ function buildMessage(message, index, isLast) {
       }
       card.append(list);
     }
+    const sunoClips = Array.isArray(message.sunoClips) ? message.sunoClips : [];
+    if (sunoClips.length) {
+      const sList = document.createElement('div');
+      sList.className = 'chat-audio-list';
+      for (const clip of sunoClips) {
+        if (!clip?.songUrl) continue;
+        const sCard = document.createElement('div');
+        sCard.className = 'chat-audio-card';
+        const row = document.createElement('div');
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.gap = '10px';
+        if (clip.coverUrl) {
+          const thumb = document.createElement('img');
+          thumb.src = clip.coverUrl;
+          thumb.alt = clip.title || 'Suno Song';
+          thumb.style.width = '52px';
+          thumb.style.height = '52px';
+          thumb.style.borderRadius = '8px';
+          thumb.style.objectFit = 'cover';
+          row.append(thumb);
+        }
+        const metaCol = document.createElement('div');
+        metaCol.style.flex = '1';
+        const head = document.createElement('div');
+        head.className = 'chat-audio-head';
+        const durTxt = clip.duration ? ` · ${Math.round(Number(clip.duration))}s` : '';
+        head.textContent = `🎵 ${clip.title || 'Suno Song'}${durTxt} · NOVA AI Music`;
+        const sub = document.createElement('div');
+        sub.className = 'help';
+        sub.style.marginTop = '4px';
+        sub.textContent = clip.creditsRemaining === 0
+          ? 'Suno par generate ho gaya! Raw MP3 download credits = 0 hain aur Suno OAuth app raw stream allow nahi karta — neeche button se Suno.com par play/manage karein.'
+          : 'Suno par generate ho gaya — neeche Suno.com player me open karke sunein.';
+        metaCol.append(head, sub);
+        row.append(metaCol);
+        const actions = document.createElement('div');
+        actions.className = 'chat-audio-actions';
+        const openBtn = document.createElement('a');
+        openBtn.className = 'primary-btn';
+        openBtn.style.padding = '6px 12px';
+        openBtn.style.fontSize = '12px';
+        openBtn.style.textDecoration = 'none';
+        openBtn.href = clip.songUrl;
+        openBtn.target = '_blank';
+        openBtn.rel = 'noopener noreferrer';
+        openBtn.textContent = '▶ Open & Play on Suno.com';
+        actions.append(openBtn);
+        sCard.append(row, actions);
+        sList.append(sCard);
+      }
+      card.append(sList);
+    }
   }
 
   if (!message.pending && !message.streaming) card.append(messageActions(message, index, isLast));
@@ -3070,6 +3123,12 @@ async function runChat(chat) {
             assistant.agentAudios.push({ url: event.url, title: event.title || 'Suno Song.mp3', path: event.path || '' });
           }
           schedulePaint(chat, assistant);
+        } else if (event.type === 'suno_clip') {
+          assistant.sunoClips = assistant.sunoClips || [];
+          if (event.clip?.songUrl && !assistant.sunoClips.some((c) => c.songUrl === event.clip.songUrl)) {
+            assistant.sunoClips.push(event.clip);
+          }
+          schedulePaint(chat, assistant);
         } else if (event.type === 'error') {
           assistant.error = event.error || 'The model stopped unexpectedly.';
         } else if (event.type === 'done') {
@@ -3239,6 +3298,13 @@ async function runAgent(chat) {
             assistant.agentAudios = assistant.agentAudios || [];
             if (event.url && !assistant.agentAudios.some((a) => a.url === event.url)) {
               assistant.agentAudios.push({ url: event.url, title: event.title || 'Suno Song.mp3', path: event.path || '' });
+            }
+            schedulePaint(chat, assistant);
+            break;
+          case 'suno_clip':
+            assistant.sunoClips = assistant.sunoClips || [];
+            if (event.clip?.songUrl && !assistant.sunoClips.some((c) => c.songUrl === event.clip.songUrl)) {
+              assistant.sunoClips.push(event.clip);
             }
             schedulePaint(chat, assistant);
             break;

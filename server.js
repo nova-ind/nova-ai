@@ -15031,7 +15031,13 @@ async function runTool(name, args, root = WORKSPACE) {
       const savedLines = [];
       for (let i = 0; i < clipIds.length; i += 1) {
         const cid = clipIds[i];
-        const meta = finalClips.find((c) => c?.id === cid) || {};
+        let meta = finalClips.find((c) => c?.id === cid) || {};
+        if (!meta.song_url) {
+          try {
+            const ret = await callMcpJson('suno', 'audio-retrieve', { id: cid });
+            if (ret.data && typeof ret.data === 'object') meta = { ...meta, ...ret.data };
+          } catch { /* ignore */ }
+        }
         const hintUrl = meta.audio_url || meta.stream_url || '';
         const dl = await sunoFetchPlayableAudioBytes(cid, hintUrl);
         if (dl?.bytes) {
@@ -15039,8 +15045,18 @@ async function runTool(name, args, root = WORKSPACE) {
           await writeFile(outFile, dl.bytes);
           savedLines.push(`Track ${i + 1} saved (${(dl.bytes.length / (1024 * 1024)).toFixed(2)} MB)${meta.song_url ? ` · Suno: ${meta.song_url}` : ''}\nFILE:${outFile}`);
         } else {
-          const streamUrl = `https://api.suno.com/v0/audio/${encodeURIComponent(cid)}/stream`;
-          savedLines.push(`Track ${i + 1} ready (Clip ID: ${cid})${meta.song_url ? ` · Suno: ${meta.song_url}` : ''}\n${hintUrl ? `AUDIO_URL:${hintUrl}` : `AUDIO_URL:${streamUrl}`}`);
+          const songUrl = meta.song_url || `https://suno.com/song/${cid}`;
+          const coverUrl = meta.cover_image_url || meta.cover_image_large_url || '';
+          const clipPayload = {
+            id: cid,
+            title: meta.title || `${title} #${i + 1}`,
+            songUrl,
+            coverUrl,
+            duration: meta.metadata?.duration || meta.duration || null,
+            creditsRemaining: dl?.creditsRemaining ?? null,
+            reason: dl?.reason || 'stream_restricted',
+          };
+          savedLines.push(`Track ${i + 1} created on Suno (Workspace: NOVA AI Music) — Play on Suno: ${songUrl} (${dl?.message || 'Raw MP3 download credits = 0; Suno OAuth app raw stream restrict karta hai.'})\nSUNO_CLIP:${JSON.stringify(clipPayload)}`);
         }
       }
       return [
@@ -15056,7 +15072,15 @@ async function runTool(name, args, root = WORKSPACE) {
       const cid = String(args.clipId || '').trim();
       if (!cid) return 'Error: clipId zaroori hai.';
       const dl = await sunoFetchPlayableAudioBytes(cid);
-      if (!dl?.bytes) return `Error: Suno clip (${cid}) ki MP3 stream fetch nahi hui.`;
+      if (!dl?.bytes) {
+        let meta = {};
+        try {
+          const ret = await callMcpJson('suno', 'audio-retrieve', { id: cid });
+          if (ret.data && typeof ret.data === 'object') meta = ret.data;
+        } catch { /* ignore */ }
+        const songUrl = meta.song_url || `https://suno.com/song/${cid}`;
+        return `Raw MP3 download available nahi hai (${dl?.message || 'credits_remaining=0'}). Play on Suno: ${songUrl}\nSUNO_CLIP:${JSON.stringify({ id: cid, title: meta.title || args.title || 'Suno Song', songUrl, coverUrl: meta.cover_image_url || '', duration: meta.metadata?.duration || null, creditsRemaining: dl?.creditsRemaining ?? 0, reason: dl?.reason || 'requires_download_credit' })}`;
+      }
       const sunoDir = path.join(WORKSPACE, 'suno');
       await mkdir(sunoDir, { recursive: true });
       const safeSlug = String(args.title || 'suno-song').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'suno-song';
@@ -15666,9 +15690,15 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
           }
           for (const audMatch of result.matchAll(/(?:AUDIO|AUDIO_URL):(\S+)/gm)) {
             const audioHref = audMatch[1].trim();
-            if (audioHref) {
+            if (audioHref && !/api\.suno\.com\/v0\/audio\/[^/]+\/stream/i.test(audioHref)) {
               sse(res, { type: 'audio', url: audioHref, title: path.basename(audioHref.split('?')[0]) || 'Suno Song.mp3' });
             }
+          }
+          for (const clipMatch of result.matchAll(/SUNO_CLIP:(\{.+\})/gm)) {
+            try {
+              const clip = JSON.parse(clipMatch[1]);
+              if (clip?.songUrl) sse(res, { type: 'suno_clip', clip });
+            } catch { /* ignore malformed */ }
           }
           const openUrl = result.startsWith('OPEN:')
             ? result.slice(5).trim()
