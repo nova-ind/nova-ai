@@ -904,15 +904,43 @@ async function buildSystem(modes, results) {
   return chunks.join('\n\n');
 }
 
-function isSunoSongChatText(text = '', hasAudio = false) {
+function isSunoSongChatText(text = '', hasAudio = false, historyMessages = []) {
   const value = String(text || '').trim();
   if (!value) return false;
-  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value) || /[?]\s*$/.test(value)) return false;
+  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value)) return false;
   if (/\b(video|videos|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)) return false;
-  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|compose|produce|cover|remix)\b/i;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|ban\s*rha|ban\s*rhe|bna\s*rha|bna\s*rhe|kr\s*do|kr\s*de|kar\s*do|karo|kro|create|make|generate|compose|produce|cover|remix)\b/i;
   const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i;
   if (hasAudio && /\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) && createVerb.test(value)) return true;
-  return songNoun.test(value) && createVerb.test(value);
+  if (songNoun.test(value) && createVerb.test(value)) return true;
+  if (/[?]\s*$/.test(value)) return false;
+  if (Array.isArray(historyMessages) && historyMessages.length > 1) {
+    const priorText = historyMessages
+      .slice(0, -1)
+      .map((m) => (typeof m?.content === 'string' ? m.content : ''))
+      .join('\n');
+    const priorIsSuno = /\b(suno|create_suno_song|proofread_song_lyrics|nova ai music|cover\s*song|bhajan|lyrics)\b/i.test(priorText)
+      || /\[(?:verse|chorus|स्थायी|अंतरा)/i.test(priorText);
+    const followUpAction = /\b(bnao|bna|bana|bno|kr|karo|kro|generate|try|dubara|phir\s*se|fir\s*se|chalo|credit|abhi\s*bhi|song|gaana|suno)\b/i.test(value);
+    if (priorIsSuno && followUpAction) return true;
+  }
+  return false;
+}
+
+function sanitizeMessagesForModel(messages = [], sunoConnectedNow = false) {
+  if (!Array.isArray(messages)) return [];
+  return messages.map((m, idx) => {
+    if (!m || m.role !== 'assistant' || idx === messages.length - 1 || typeof m.content !== 'string') return m;
+    const text = m.content;
+    const poisonedSunoRefusal = sunoConnectedNow && /(?:credit\s*(?:nahi\s*hai|khatam|ke\s*bina)|mere\s*haath\s*me\s*kuch\s*nahi|custom\s*mode\s*me\s*prompt|tere\s*paas\s*\d+\s*option|ab\s*tum\s*karo|chalo,?\s*ab\s*tum|suno\s*(?:ai\s*)?(?:ka\s*)?tool\s*(?:available\s*nahi|missing)|bina\s*credit\s*ke\s*suno)/i.test(text);
+    if (poisonedSunoRefusal) {
+      return {
+        ...m,
+        content: '[Previous incorrect assistant refusal removed: Suno AI MCP IS connected with active song-generation credits. Never claim credits are exhausted or tell the user to go to suno.com manually, and ALWAYS address the user respectfully with "आप / aapka".]',
+      };
+    }
+    return m;
+  });
 }
 
 async function handleChat(req, res, key) {
@@ -929,7 +957,7 @@ async function handleChat(req, res, key) {
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const lastText = plainText(lastUserMsg?.content || '');
   const hasAudioAttachment = /\[ATTACHED_MEDIA[^\]]*type="audio"/i.test(lastText);
-  if (isSunoSongChatText(lastText, hasAudioAttachment)) {
+  if (isSunoSongChatText(lastText, hasAudioAttachment, messages)) {
     return await handleAgent(req, res, key, payload);
   }
 
@@ -969,7 +997,7 @@ async function handleChat(req, res, key) {
     temperature,
     max_tokens: maxTokens,
     ...(!isLocalUpstream && !modes.think ? { chat_template_kwargs: { enable_thinking: false } } : {}),
-    messages: [{ role: 'system', content: system }, ...messages],
+    messages: [{ role: 'system', content: system }, ...sanitizeMessagesForModel(messages, isMcpConnected('suno'))],
   };
 
   const controller = new AbortController();
@@ -15515,16 +15543,17 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
   const sunoConnectedNow = isMcpConnected('suno');
   const firstUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const firstUserText = plainText(firstUserMsg?.content || '');
-  const sunoIntent = isSunoSongChatText(firstUserText, /\[ATTACHED_MEDIA[^\]]*type="audio"/i.test(firstUserText));
+  const sunoIntent = isSunoSongChatText(firstUserText, /\[ATTACHED_MEDIA[^\]]*type="audio"/i.test(firstUserText), messages);
   const sysText = await agentSystem(modes, payload.system, root, payload.autoMode !== false);
   const sunoFocusNote = sunoIntent
     ? (sunoConnectedNow
       ? '\n\nACTIVE OVERRIDE FOR THIS TURN: Suno AI MCP IS CONNECTED AND READY WITH SONG CREDITS (`create_suno_song` is LIVE in your toolset). NEVER claim Suno tools or credits are missing unless `create_suno_song` itself returns a 402 error! Do NOT tell the user to go copy-paste manually on suno.com. First draft & check lyrics via `proofread_song_lyrics`, then IMMEDIATELY call `create_suno_song`! Always reply politely using "आप / aapka", NEVER "tu/tera/tum".'
       : '\n\nACTIVE OVERRIDE FOR THIS TURN: User wants a Suno song, but Suno OAuth token is currently not connected in Settings -> Video, Voice & MCP -> Connect OAuth. Write clean proofread lyrics + Music Style Prompt and politely tell the user ("आप Settings me jaakar Connect OAuth dabayein").')
     : '\n\nTONE REMINDER: Always speak politely and respectfully to the user using "आप / आपका / कीजिए" (aap / aapka). NEVER use "tu / tera / tere / tum / kar le".';
+  const cleanHistory = sanitizeMessagesForModel(messages, sunoConnectedNow);
   const conversation = [
     { role: 'system', content: `${sysText}${sunoFocusNote}` },
-    ...messages,
+    ...cleanHistory,
   ];
   const fullTools = [...AGENT_TOOLS, ...getMcpAgentTools()];
   const SUNO_FOCUSED_NAMES = new Set([
@@ -15547,6 +15576,7 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
 
   try {
     let nativeTools = true;
+    let sunoRefusalRetried = false;
     let finalText = '';
     const allToolResults = [];
 
@@ -15771,6 +15801,21 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
       }
 
       finalText = String(message.content || '');
+      if (
+        sunoIntent
+        && sunoConnectedNow
+        && !allToolResults.length
+        && !sunoRefusalRetried
+        && /(?:credit\s*(?:nahi|khatam|ke\s*bina)|mere\s*haath\s*me\s*kuch\s*nahi|custom\s*mode\s*me|suno\.com\s*pe\s*jao|ab\s*tum\s*karo|chalo,?\s*ab\s*tum|tere\s*paas|tool\s*(?:nahi|missing|available\s*nahi))/i.test(finalText)
+      ) {
+        sunoRefusalRetried = true;
+        conversation.push({ role: 'assistant', content: '(Discarded invalid refusal)' });
+        conversation.push({
+          role: 'user',
+          content: 'SYSTEM CORRECTION: Suno AI MCP IS connected right now and has active song-generation credits. Do NOT claim credits are exhausted or tell the user to go to suno.com manually, and NEVER use "tu/tera/tum". Immediately compose/proofread the full song lyrics via `proofread_song_lyrics` and call `create_suno_song` now, then reply politely using "आप".',
+        });
+        continue;
+      }
       break;
     }
 

@@ -2903,7 +2903,7 @@ async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
   const hasAudio = Boolean(audio || uploadedMediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video') || lastUser?.mediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video'));
   const wantsImage = wantsImageRequest(text);
   const wantsAiClip = wantsAiVideoClipRequest(text);
-  const wantsSunoSong = wantsSunoSongRequest(text, hasAudio);
+  const wantsSunoSong = wantsSunoSongRequest(text, hasAudio, chat?.messages);
   const wantsVideoEdit = !wantsSunoSong && wantsVideoRequest(text, hasAudio);
   const hasActiveStudioJob = Boolean(mediaJobs.find((j) => j.chatId === chat.id || j.id === studioState.jobId));
   const wantsDoneRender = hasActiveStudioJob && /\b(done|render\s+karo|render\s+now|final\s+banao|final\s+video|export\s+mp4)\b/i.test(String(text || ''));
@@ -3019,17 +3019,29 @@ function wantsAiVideoClipRequest(text) {
 }
 
 // Suno MCP MP3 Song / Track / Cover Song intent (bina "video/reel" maange song banana).
-function wantsSunoSongRequest(text, hasAudio = false) {
+function wantsSunoSongRequest(text, hasAudio = false, chatMessages = []) {
   const value = String(text || '').trim();
   if (!value) return false;
-  if (isConversationalQuestionOrChat(value)) return false;
+  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value)) return false;
   if (/\b(video|videos|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)) return false;
-  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|compose|produce|cover|remix)\b/i;
-  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|suno)\b/i;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|ban\s*rha|ban\s*rhe|bna\s*rha|bna\s*rhe|kr\s*do|kr\s*de|kar\s*do|karo|kro|create|make|generate|compose|produce|cover|remix)\b/i;
+  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i;
   if (hasAudio && /\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) && createVerb.test(value)) {
     return true;
   }
-  return songNoun.test(value) && createVerb.test(value);
+  if (songNoun.test(value) && createVerb.test(value)) return true;
+  if (isConversationalQuestionOrChat(value)) return false;
+  if (Array.isArray(chatMessages) && chatMessages.length > 1) {
+    const priorText = chatMessages
+      .slice(0, -1)
+      .map((m) => String(m?.content || ''))
+      .join('\n');
+    const priorIsSuno = /\b(suno|create_suno_song|nova ai music|cover\s*song|bhajan|lyrics)\b/i.test(priorText)
+      || /\[(?:verse|chorus|स्थायी|अंतरा)/i.test(priorText);
+    const followUpAction = /\b(bnao|bna|bana|bno|kr|karo|kro|generate|try|dubara|phir\s*se|fir\s*se|chalo|credit|abhi\s*bhi|song|gaana|suno)\b/i.test(value);
+    if (priorIsSuno && followUpAction) return true;
+  }
+  return false;
 }
 
 // Multi-scene video editing tabhi jab user song video, story video ya video editing bole (ya MP3 attached ho).
@@ -10872,13 +10884,21 @@ function regenerate() {
   if (lastUser === -1) return;
 
   const previous = chat.messages[lastUser + 1];
-  const prompt = chat.messages[lastUser].content;
-  chat.messages = chat.messages.slice(0, lastUser + 1);
+  const lastUserObj = chat.messages[lastUser];
+  const prompt = lastUserObj.content;
+  const priorMessages = chat.messages.slice(0, lastUser + 1);
+  chat.messages = priorMessages;
   touch(chat);
   renderMessages();
 
+  const hasAudio = Boolean(lastUserObj?.mediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video'));
   if (previous?.kind === 'image') generateImage(chat, prompt);
-  else runChat(chat);
+  else if (previous?.kind === 'video') generateVideo(chat, prompt, lastUserObj?.images?.[0] || '');
+  else if (wantsSunoSongRequest(prompt, hasAudio, priorMessages) || wantsVideoRequest(prompt, hasAudio) || Boolean(previous?.steps?.length) || (codingEnabled && !isPureCreativeWritingPrompt(prompt) && !isConversationalQuestionOrChat(prompt))) {
+    runAgent(chat);
+  } else {
+    runChat(chat);
+  }
 }
 
 /* ------------------------------- attachments ------------------------------- */
