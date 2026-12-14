@@ -12717,14 +12717,16 @@ $('localSetupOllamaBtn')?.addEventListener('click', async () => {
       await refreshLocalAiCard();
       return;
     }
-    if (d.downloadUrl) {
-      window.open(d.downloadUrl, '_blank', 'noopener,noreferrer');
+    const url = d.downloadUrl || ((r.status === 404 || r.status === 405) ? 'https://ollama.com/download/windows' : '');
+    if (url) {
+      window.open(url, '_blank', 'noopener,noreferrer');
       toast('Ollama download page khul gaya — install karke "Refresh Status" dabayein');
       return;
     }
     toast(`❌ ${d.error || 'Ollama start nahi hua'}`);
   } catch (err) {
-    toast(`❌ ${err.message}`);
+    window.open('https://ollama.com/download/windows', '_blank', 'noopener,noreferrer');
+    toast('Ollama download page khul gaya — install karke "Refresh Status" dabayein');
   }
 });
 $('localPullChatBtn')?.addEventListener('click', async () => {
