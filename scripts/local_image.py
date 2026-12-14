@@ -23,7 +23,13 @@ os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
 _PIPE_CACHE = {"repo": None, "pipe": None}
 
 
-def _target_dims(ratio: str):
+def _target_dims(ratio: str, cpu_only: bool = False):
+    if cpu_only:
+        if ratio == "9:16":
+            return (288, 512), (720, 1280)
+        if ratio == "1:1":
+            return (384, 384), (1024, 1024)
+        return (512, 288), (1280, 720)
     if ratio == "9:16":
         return (432, 768), (720, 1280)
     if ratio == "1:1":
@@ -172,11 +178,12 @@ def generate_image(
     from PIL import Image, ImageFilter
 
     pipe = _load_pipeline(repo_id, allow_download=allow_download)
-    (gen_w, gen_h), (out_w, out_h) = _target_dims(ratio)
+    cpu_only = pipe.device.type != "cuda"
+    (gen_w, gen_h), (out_w, out_h) = _target_dims(ratio, cpu_only=cpu_only)
 
     is_turbo = "turbo" in repo_id.lower()
-    use_steps = steps if steps > 0 else (2 if is_turbo else 10)
-    guidance = 0.0 if is_turbo else 5.5
+    use_steps = steps if steps > 0 else (2 if is_turbo else (4 if cpu_only else 10))
+    guidance = 0.0 if is_turbo else (4.5 if cpu_only else 5.5)
 
     gen = None
     if seed:
