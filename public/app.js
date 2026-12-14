@@ -10798,7 +10798,7 @@ function focusChatSearch() {
   });
 }
 
-function openSettings() {
+function openSettings(preferredTab = '') {
   els.providerSelect.value = settings.provider || 'nvidia';
   els.baseUrlInput.value = settings.baseUrl || PROVIDERS.nvidia.base;
   els.apiKeyProvider.textContent = String(settings.provider || 'nvidia').toUpperCase();
@@ -10858,9 +10858,28 @@ function openSettings() {
   renderModelList();
   void refreshLocalAiCard();
   void refreshMcpServers();
+  const initialTab = typeof preferredTab === 'string' && preferredTab
+    ? preferredTab
+    : (isLocalUpstreamSelected() ? 'local' : 'api');
+  switchSettingsTab(initialTab);
   els.modal.hidden = false;
-  els.apiKeyInput.focus();
+  if (initialTab === 'api') els.apiKeyInput?.focus();
 }
+
+let activeSettingsTab = 'api';
+function switchSettingsTab(tab = 'api') {
+  activeSettingsTab = tab || 'api';
+  for (const btn of document.querySelectorAll('#settingsTabs .settings-tab')) {
+    btn.classList.toggle('on', btn.dataset.stab === activeSettingsTab);
+  }
+  for (const pane of document.querySelectorAll('.settings-pane')) {
+    pane.hidden = pane.dataset.stab !== activeSettingsTab;
+  }
+}
+
+document.querySelectorAll('#settingsTabs .settings-tab').forEach((btn) => {
+  btn.addEventListener('click', () => switchSettingsTab(btn.dataset.stab || 'api'));
+});
 
 function isLocalUpstreamSelected() {
   if (settings.provider === 'local') return true;
@@ -12465,27 +12484,119 @@ els.videoModeSelect?.addEventListener('change', () => {
 async function refreshLocalAiCard() {
   const badge = $('localAiStatusBadge');
   const detail = $('localAiStatusDetail');
-  if (!badge || !detail) return;
+  const installedListEl = $('localInstalledList');
+  const imgBadge = $('localImageStatusBadge');
+  const imgDetail = $('localImageStatusDetail');
+  const localUrlInput = $('localOllamaUrlInput');
   try {
+    const rawLocalUrl = (localUrlInput?.value || '').trim();
+    const localBase = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/i.test(rawLocalUrl)
+      ? rawLocalUrl
+      : (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/i.test(settings.baseUrl || '') ? settings.baseUrl : 'http://127.0.0.1:11434/v1');
     const resp = await fetch('/api/local/status', {
-      headers: { 'x-upstream-base': settings.baseUrl || PROVIDERS.local.base },
+      headers: { 'x-upstream-base': localBase },
       signal: AbortSignal.timeout(4000),
     });
     const d = await resp.json();
-    const sdReady = (d.imageModels || []).some((m) => m.cached);
-    badge.textContent = `${d.totalRamGb || 12}GB RAM · Ollama: ${d.ollamaRunning ? 'ON' : (d.ollamaInstalled ? 'Stopped' : 'Not installed')} · 16:9 SD: ${sdReady ? 'Ready' : 'Needs 1x Download'}`;
-    const installedList = d.installedChatModels?.length ? d.installedChatModels.join(', ') : 'Koi Ollama model abhi pull nahi hai';
-    detail.textContent = `Installed Ollama models: ${installedList}. 16:9 SD-Turbo cached: ${sdReady ? 'Yes (100% offline ready)' : 'No ("Download 16:9 SD-Turbo" dabayein)'}.`;
+    const ollamaLabel = d.ollamaRunning ? 'Running' : (d.ollamaInstalled ? 'Stopped' : 'Not installed');
+    if (badge) badge.textContent = `${d.totalRamGb || 12}GB RAM · Ollama: ${ollamaLabel}`;
+    const modelsArr = Array.isArray(d.installedChatModels) ? d.installedChatModels : [];
+    if (detail) {
+      detail.textContent = modelsArr.length
+        ? `${modelsArr.length} local model(s) ready. Click any model below to activate it in Chat.`
+        : (d.ollamaInstalled
+          ? 'Ollama installed hai par abhi koi 7B model pull nahi hai — upar se "Pull Ollama Model" dabayein.'
+          : 'Ollama app PC par nahi mila — ollama.com se install karke "Refresh Status" dabayein.');
+    }
+    if (installedListEl) {
+      installedListEl.replaceChildren();
+      for (const m of modelsArr) {
+        const row = document.createElement('div');
+        row.className = `media-vault-item${settings.provider === 'local' && settings.customModel === m ? ' active' : ''}`;
+        const meta = document.createElement('div');
+        meta.className = 'media-vault-meta';
+        const nm = document.createElement('span');
+        nm.textContent = m;
+        meta.append(nm);
+        const actions = document.createElement('div');
+        actions.className = 'media-vault-actions';
+        const useBtn = document.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'ghost-btn';
+        useBtn.textContent = settings.provider === 'local' && settings.customModel === m ? '✓ Active' : 'Use';
+        useBtn.addEventListener('click', () => {
+          if ($('localChatPullSelect')) {
+            const exists = [...$('localChatPullSelect').options].some((o) => o.value === m);
+            if (!exists) {
+              const opt = document.createElement('option');
+              opt.value = m;
+              opt.textContent = m;
+              $('localChatPullSelect').append(opt);
+            }
+            $('localChatPullSelect').value = m;
+          }
+          $('localActivateChatBtn')?.click();
+        });
+        actions.append(useBtn);
+        row.append(meta, actions);
+        installedListEl.append(row);
+      }
+    }
+    const imgModels = Array.isArray(d.imageModels) ? d.imageModels : [];
+    const sdTurbo = imgModels.find((m) => m.id === 'local:sd-turbo-16x9');
+    const smallSd = imgModels.find((m) => m.id === 'local:small-sd-16x9');
+    const a1111 = imgModels.find((m) => m.id === 'local:a1111-16x9');
+    if (imgBadge) {
+      imgBadge.textContent = `${d.totalRamGb || 12}GB RAM · SD-Turbo: ${sdTurbo?.cached ? 'Ready (Offline)' : 'Not Downloaded'}`;
+    }
+    if (imgDetail) {
+      imgDetail.textContent = `SD-Turbo 16:9: ${sdTurbo?.cached ? 'Ready (100% offline)' : 'Needs 1x Download'} · Small-SD 16:9: ${smallSd?.cached ? 'Ready' : 'Not cached'} · Local WebUI SD (7860): ${a1111?.cached ? 'Running' : 'Off'}.`;
+    }
   } catch (err) {
-    badge.textContent = 'Check failed';
-    detail.textContent = err.message || 'Local AI status check nahi hua.';
+    if (badge) badge.textContent = 'Check failed';
+    if (detail) detail.textContent = err.message || 'Local AI status check nahi hua.';
   }
 }
 
 $('localStatusRefreshBtn')?.addEventListener('click', () => refreshLocalAiCard());
+$('localImageRefreshBtn')?.addEventListener('click', () => refreshLocalAiCard());
 $('localUnloadImageBtn')?.addEventListener('click', async () => {
   await fetch('/api/local/unload', { method: 'POST' }).catch(() => {});
   toast('Offline SD image worker RAM free kar di gayi');
+});
+$('localActivateChatBtn')?.addEventListener('click', async () => {
+  const model = $('localChatPullSelect')?.value || 'qwen2.5-coder:7b';
+  const baseUrl = ($('localOllamaUrlInput')?.value || 'http://127.0.0.1:11434/v1').trim();
+  settings.provider = 'local';
+  settings.baseUrl = baseUrl;
+  settings.customModel = model;
+  settings.tier = 'custom';
+  settings.providerModels.local = model;
+  if (els.providerSelect) els.providerSelect.value = 'local';
+  if (els.baseUrlInput) els.baseUrlInput.value = baseUrl;
+  if (els.modelInput) els.modelInput.value = model;
+  syncActiveKey();
+  syncActiveModel();
+  saveSettings();
+  await refreshKeyStatus();
+  renderTiers();
+  syncComposer();
+  await loadModels();
+  void refreshLocalAiCard();
+  toast(`✅ Offline Chat activated: ${model}`);
+});
+$('localActivateImageBtn')?.addEventListener('click', () => {
+  const model = $('localImageModelPullSelect')?.value || 'local:sd-turbo-16x9';
+  settings.imageProvider = 'local_sd';
+  settings.imageProviderManual = true;
+  settings.imageRatio = '16:9';
+  settings.mediaModels.image = model;
+  if (els.imageProviderSelect) els.imageProviderSelect.value = 'local_sd';
+  if (els.imageRatioSelect) els.imageRatioSelect.value = '16:9';
+  saveSettings();
+  syncAllImageModelSelects(model);
+  syncAllStudioProviderSelects('local_sd');
+  toast(`✅ 16:9 Offline Image activated: ${model}`);
 });
 $('localPullChatBtn')?.addEventListener('click', async () => {
   const model = $('localChatPullSelect')?.value || 'qwen2.5-coder:7b';
@@ -12510,23 +12621,27 @@ $('localPullChatBtn')?.addEventListener('click', async () => {
   }
 });
 $('localPullImageBtn')?.addEventListener('click', async () => {
+  const sel = $('localImageModelPullSelect')?.value || 'local:sd-turbo-16x9';
+  if (sel === 'local:a1111-16x9') {
+    return toast('Local WebUI (127.0.0.1:7860) ko alag se --api flag ke saath start karein.');
+  }
   const btn = $('localPullImageBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Downloading SD-Turbo…'; }
-  toast('Offline 16:9 SD-Turbo download shuru (~2.5 GB)…');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Downloading Model…'; }
+  toast(`Offline 16:9 image model download shuru (${sel})…`);
   try {
     const resp = await fetch('/api/local/pull', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ kind: 'image', model: 'stabilityai/sd-turbo' }),
+      body: JSON.stringify({ kind: 'image', model: sel }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error || 'Download failed');
-    toast('✅ 16:9 Offline SD-Turbo ready!');
+    toast(`✅ Offline 16:9 Image model ready: ${sel}`);
     await refreshLocalAiCard();
   } catch (err) {
     toast(`❌ ${err.message}`);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '⬇ Download 16:9 SD-Turbo'; }
+    if (btn) { btn.disabled = false; btn.textContent = '⬇ Download Selected Model'; }
   }
 });
 

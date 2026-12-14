@@ -2013,6 +2013,42 @@ video:-webkit-full-screen {
   letter-spacing: -0.01em;
 }
 
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-tab {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+
+.settings-tab:hover {
+  color: var(--text);
+  border-color: #454952;
+}
+
+.settings-tab.on {
+  background: #1a2822;
+  color: #8ce2b4;
+  border-color: #469b70;
+}
+
+.settings-pane[hidden] {
+  display: none !important;
+}
+
 .field {
   display: flex;
   flex-direction: column;

@@ -1256,363 +1256,401 @@
           </button>
         </div>
 
-        <div class="field">
-          <label for="providerSelect">Provider</label>
-          <select id="providerSelect">
-            <option value="nvidia">NVIDIA NIM (free)</option>
-            <option value="minimax">MiniMax</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="groq">Groq</option>
-            <option value="local">Offline Local AI · 12GB RAM (Ollama · No Key)</option>
-            <option value="custom">Custom / Ollama</option>
-          </select>
+        <div class="settings-tabs" id="settingsTabs" role="tablist">
+          <button type="button" class="settings-tab on" data-stab="api">💬 API Model</button>
+          <button type="button" class="settings-tab" data-stab="image">🖼️ Image Models</button>
+          <button type="button" class="settings-tab" data-stab="local">💻 Local Model</button>
+          <button type="button" class="settings-tab" data-stab="local_image">🎨 Local Image Model</button>
+          <button type="button" class="settings-tab" data-stab="studio">🎬 Video, Voice &amp; MCP</button>
         </div>
 
-        <div class="field">
-          <label for="baseUrlInput">API base URL</label>
-          <input id="baseUrlInput" type="text" spellcheck="false" placeholder="https://integrate.api.nvidia.com/v1" />
-        </div>
-
-        <div class="field">
-          <label for="apiKeyInput">API key <span class="value" id="apiKeyProvider">NVIDIA</span></label>
-          <input id="apiKeyInput" type="password" placeholder="Pehle provider chuno, phir key paste karein" spellcheck="false" />
-          <p class="help">Har provider ki apni key alag save hoti hai — Groq par switch karoge to Groq key dikhegi. Render Dashboard <code>GROQ_API_KEY</code> jaise env vars bhi automatic chalte hain (browser key na ho to wahi use hoti hai, models bhi dikhte hain). Free keys: <a href="https://build.nvidia.com" target="_blank" rel="noreferrer">NVIDIA</a> · <a href="https://console.groq.com" target="_blank" rel="noreferrer">Groq</a>.</p>
-        </div>
-
-        <div class="field-row">
+        <!-- TAB 1: API CHAT MODEL -->
+        <div class="settings-pane" data-stab="api">
           <div class="field">
-            <label for="imageProviderSelect">Image provider</label>
-            <select id="imageProviderSelect">
-              <option value="auto">Auto · best free first</option>
-              <option value="gemini">Gemini Imagen · Google AI</option>
-              <option value="agnes">Agnes.ai · free API (key chahiye)</option>
-              <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
-              <option value="openrouter">OpenRouter · API key</option>
-              <option value="together">Together AI · API key</option>
-              <option value="siliconflow">SiliconFlow · API key</option>
-              <option value="fireworks">Fireworks AI · API key</option>
-              <option value="openai">OpenAI · API key</option>
-              <option value="fal">Fal.ai · API key</option>
-              <option value="replicate">Replicate · API key</option>
-              <option value="stability">Stability AI · API key</option>
-              <option value="custom">Custom / Saved Vault API</option>
-              <option value="chatgpt">ChatGPT Go · Nova-AI chat (login)</option>
-              <option value="arena">Arena.ai · free image arena (login)</option>
-              <option value="bing">Bing Image Creator · free</option>
-              <option value="cloudflare">Cloudflare Flux · free</option>
-              <option value="huggingface">Hugging Face Flux · free</option>
-              <option value="local_sd">Offline 16:9 SD-Turbo · 12GB RAM (No Key)</option>
-              <option value="stock">Free stock images · copyright-free (CC0)</option>
-              <option value="puter">Puter AI · free (browser login)</option>
+            <label for="providerSelect">Provider</label>
+            <select id="providerSelect">
+              <option value="nvidia">NVIDIA NIM (free)</option>
+              <option value="minimax">MiniMax</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="groq">Groq</option>
+              <option value="local">Offline Local AI · 12GB RAM (Ollama · No Key)</option>
+              <option value="custom">Custom / Ollama</option>
             </select>
           </div>
-          <div class="field">
-            <label for="videoModeSelect">Video creation mode <span class="value">Chat se video banate waqt</span></label>
-            <select id="videoModeSelect">
-              <option value="images" selected>🖼️ Image mode · images se poori video</option>
-              <option value="ai">🤖 AI Video · har scene ka real AI clip (Gemini/Grok/LTX)</option>
-              <option value="edit">✂️ Video Editing · upload + timeline FX</option>
-            </select>
-            <p class="help">Chat me "15 मिनट की story" ya song ki length bolo — duration apne aap detect hoti hai, time select karne ki zarurat nahi. "AI video banao" bolein to real AI clips banenge.</p>
-          </div>
-          <div class="field">
-            <label for="videoProviderSelect">Video provider</label>
-            <select id="videoProviderSelect">
-              <option value="auto">Auto · LTX</option>
-              <option value="ltx">LTX-Video · GitHub/HF · free</option>
-              <option value="arena">Arena.ai · free video arena (login)</option>
-              <option value="agnes">Agnes.ai · free API (key chahiye)</option>
-              <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
-              <option value="gemini">Gemini Veo · aapki Google AI key</option>
-              <option value="grok">Grok Imagine · aapki xAI key</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="imageRatioSelect">Image ratio</label>
-            <select id="imageRatioSelect">
-              <option value="16:9">16:9 · wide</option>
-              <option value="1:1">1:1 · square</option>
-              <option value="9:16">9:16 · portrait</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="videoRatioSelect">Video ratio</label>
-            <select id="videoRatioSelect">
-              <option value="16:9">16:9 · normal video</option>
-              <option value="9:16">9:16 · reels / shorts</option>
-            </select>
-          </div>
-        </div>
-        <p class="help">Local Auto: NVIDIA FLUX.2 Klein 4B → Gemini → Agnes → Cloudflare → Hugging Face → Bing. <strong>Free stock images</strong> Openverse (CC0/public domain) se internet par se dhoondhi jaati hain. Keys browser localStorage me rehti hain.</p>
 
-        <div class="field-row">
           <div class="field">
-            <label for="cfAccountInput">Cloudflare Account ID</label>
-            <input id="cfAccountInput" type="text" placeholder="Free Cloudflare dashboard se" spellcheck="false" />
+            <label for="baseUrlInput">API base URL</label>
+            <input id="baseUrlInput" type="text" spellcheck="false" placeholder="https://integrate.api.nvidia.com/v1" />
+          </div>
+
+          <div class="field">
+            <label for="apiKeyInput">API key <span class="value" id="apiKeyProvider">NVIDIA</span></label>
+            <input id="apiKeyInput" type="password" placeholder="Pehle provider chuno, phir key paste karein" spellcheck="false" />
+            <p class="help">Har provider ki apni key alag save hoti hai — Groq par switch karoge to Groq key dikhegi. Render Dashboard <code>GROQ_API_KEY</code> jaise env vars bhi automatic chalte hain (browser key na ho to wahi use hoti hai, models bhi dikhte hain). Free keys: <a href="https://build.nvidia.com" target="_blank" rel="noreferrer">NVIDIA</a> · <a href="https://console.groq.com" target="_blank" rel="noreferrer">Groq</a>.</p>
+          </div>
+
+          <div class="field">
+            <label for="modelFilter">Available models <span class="value" id="modelCount">Loading…</span></label>
+            <input id="modelFilter" type="search" placeholder="Filter models by name…" autocomplete="off" />
+            <div class="model-list" id="modelList"><p class="help">Add a key to load your provider's model list.</p></div>
+          </div>
+
+          <div class="field">
+            <label for="modelInput">Selected model</label>
+            <input id="modelInput" type="text" list="modelOptions" placeholder="Pick from list or type a model ID" spellcheck="false" />
+            <datalist id="modelOptions"></datalist>
+            <p class="help">Overrides the Auto / Fast / Expert / Heavy tier.</p>
+          </div>
+
+          <div class="field">
+            <label for="tempInput">Creativity <span class="value" id="tempValue">0.7</span></label>
+            <input id="tempInput" type="range" min="0" max="1.5" step="0.1" value="0.7" />
+          </div>
+
+          <div class="field">
+            <label for="systemInput">Custom instructions</label>
+            <textarea id="systemInput" rows="3" placeholder="You are Nova, a helpful assistant…"></textarea>
+          </div>
+
+          <div class="field">
+            <label class="check-row"><input id="autoModeToggle" type="checkbox" checked /> Auto mode · OpenCode jaisi full permission (CMD, run/test app, git push)</label>
+            <p class="help">Isme agent chat se hi banayi hui app ko run/test karega, CMD commands chalayega, GitHub login karke <code>git commit/push</code> bhi karega. Destructive system commands block hain.</p>
           </div>
           <div class="field">
-            <label for="cfTokenInput">Cloudflare API token</label>
-            <input id="cfTokenInput" type="password" placeholder="Workers AI edit permission" spellcheck="false" />
+            <label class="check-row"><input id="soundToggle" type="checkbox" checked /> Task complete par audio notification bajayein (OpenCode-style chime)</label>
           </div>
         </div>
-        <p class="help">Cloudflare Workers AI ka free plan roz 10,000 neurons deta hai — Flux image ke liye kaafi. <a href="https://dash.cloudflare.com/?to=/:account/ai/workers-ai" target="_blank" rel="noreferrer">Dashboard</a></p>
-        <div class="inline-row">
-          <button class="ghost-btn" id="testCloudflareBtn" type="button">Test Cloudflare token</button>
-          <span class="help" id="cloudflareTestResult"></span>
-        </div>
 
-        <div class="field">
-          <label for="hfTokenInput">Hugging Face token <span class="value">Optional · 5 min/day free ZeroGPU</span></label>
-          <input id="hfTokenInput" type="password" placeholder="Free read token (chhod bhi sakte hain)" spellcheck="false" />
-          <p class="help">Free HF account ko ~5 min/day ya ~8 runs/day ZeroGPU quota milta hai. Quota khatam hone par app exact reset time batayegi (bar-bar retry nahi karegi). Token optional hai. <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer">Free token</a></p>
-        </div>
+        <!-- TAB 2: IMAGE MODELS & API KEYS -->
+        <div class="settings-pane" data-stab="image" hidden>
+          <div class="field-row">
+            <div class="field">
+              <label for="imageProviderSelect">Image provider</label>
+              <select id="imageProviderSelect">
+                <option value="auto">Auto · best free first</option>
+                <option value="gemini">Gemini Imagen · Google AI</option>
+                <option value="agnes">Agnes.ai · free API (key chahiye)</option>
+                <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
+                <option value="openrouter">OpenRouter · API key</option>
+                <option value="together">Together AI · API key</option>
+                <option value="siliconflow">SiliconFlow · API key</option>
+                <option value="fireworks">Fireworks AI · API key</option>
+                <option value="openai">OpenAI · API key</option>
+                <option value="fal">Fal.ai · API key</option>
+                <option value="replicate">Replicate · API key</option>
+                <option value="stability">Stability AI · API key</option>
+                <option value="custom">Custom / Saved Vault API</option>
+                <option value="chatgpt">ChatGPT Go · Nova-AI chat (login)</option>
+                <option value="arena">Arena.ai · free image arena (login)</option>
+                <option value="bing">Bing Image Creator · free</option>
+                <option value="cloudflare">Cloudflare Flux · free</option>
+                <option value="huggingface">Hugging Face Flux · free</option>
+                <option value="local_sd">Offline 16:9 SD-Turbo · 12GB RAM (No Key)</option>
+                <option value="stock">Free stock images · copyright-free (CC0)</option>
+                <option value="puter">Puter AI · free (browser login)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="imageRatioSelect">Image ratio</label>
+              <select id="imageRatioSelect">
+                <option value="16:9">16:9 · wide</option>
+                <option value="1:1">1:1 · square</option>
+                <option value="9:16">9:16 · portrait</option>
+              </select>
+            </div>
+          </div>
 
-        <div class="field">
-          <label for="geminiTokenInput">Gemini API key <span class="value">Optional · natural TTS voice</span></label>
-          <input id="geminiTokenInput" type="password" placeholder="Google AI Studio key" spellcheck="false" />
-          <p class="help">Optional: Google Gemini TTS (sabse natural) tabhi chalega jab yahan free Google AI Studio key doge. Bina key ke bhi story video Microsoft Edge neural Hindi voice (male/female/child) ke saath banegi. Key sirf is PC ke browser me rehti hai aur chat me kabhi nahi dikhti. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Free key</a></p>
-        </div>
-
-        <div class="field">
-          <label for="grokKeyInput">Grok / xAI API key <span class="value">Optional · AI video clips</span></label>
-          <input id="grokKeyInput" type="password" placeholder="xai-..." spellcheck="false" />
-          <p class="help">AI Video mode me Grok Imagine se real clip banane ke liye. Key sirf is browser me rehti hai aur har request ke header me jaati hai — chat me kabhi nahi dikhti. <a href="https://console.x.ai/" target="_blank" rel="noopener noreferrer">xAI console</a></p>
-        </div>
-
-        <div class="field-row">
           <div class="field">
-            <label for="agnesKeyInput">Agnes.ai API key <span class="value">Free · image + video</span></label>
-            <input id="agnesKeyInput" type="password" placeholder="Agnes API key" spellcheck="false" />
-            <p class="help">Free tier: <code>agnes-image-2.5-flash</code> (1K–4K) + <code>agnes-video-v2.5</code>. <a href="https://platform.agnes-ai.com/settings/apiKeys" target="_blank" rel="noreferrer">Key yahan se lo</a></p>
+            <label for="imageModelSelect">Free image model</label>
+            <select id="imageModelSelect"></select>
+            <p class="help">Advanced override. Bing, Cloudflare aur Hugging Face apne best free models khud use karte hain. Sirf <strong>FREE</strong> models dikhte hain (paid koi nahi). 🔒 wale models unlock karne ke liye un model ka build.nvidia.com page kholo → <strong>Get API Key</strong> → wahi key yahan paste karo: <a href="https://build.nvidia.com/qwen/qwen-image" target="_blank" rel="noreferrer">Qwen-Image</a> · <a href="https://build.nvidia.com/qwen/qwen-image-edit" target="_blank" rel="noreferrer">Qwen-Image-Edit</a> · <a href="https://build.nvidia.com/stabilityai/stable-diffusion-3_5-large" target="_blank" rel="noreferrer">SD 3.5 Large</a> · <a href="https://build.nvidia.com/nvidia/cosmos3-nano" target="_blank" rel="noreferrer">Cosmos 3 Nano</a>.</p>
+          </div>
+
+          <div class="field media-vault-card">
+            <label for="mediaVaultProvider">Image &amp; Video API Keys Vault <span class="value" id="mediaVaultCount">0 saved</span></label>
+            <p class="help">Kisi bhi provider (NVIDIA, Gemini, Agnes, OpenAI, OpenRouter, Together, SiliconFlow, Fireworks, Fal, Replicate, Stability, HF, Cloudflare ya Custom API) ki <strong>multiple API keys</strong> save karein — key save hote hi us API ke saare image/video models automatic list me aa jayenge.</p>
+            <div class="media-vault-form">
+              <select id="mediaVaultProvider" aria-label="Image or Video API provider">
+                <option value="nvidia">NVIDIA NIM · FLUX / Cosmos (nvapi-...)</option>
+                <option value="gemini">Gemini / Google AI · Imagen / Veo / TTS</option>
+                <option value="agnes">Agnes.ai · Image 2.5 &amp; Video v2.5</option>
+                <option value="openrouter">OpenRouter · Flux / Gemini / Image API</option>
+                <option value="together">Together AI · Flux / SDXL API</option>
+                <option value="siliconflow">SiliconFlow · Flux / Kolors API</option>
+                <option value="fireworks">Fireworks AI · Flux / SD API</option>
+                <option value="openai">OpenAI · GPT-Image / DALL-E</option>
+                <option value="fal">Fal.ai · Flux / Kling / Wan API</option>
+                <option value="replicate">Replicate · Image &amp; Video API (r8_...)</option>
+                <option value="stability">Stability AI · SD3.5 / Ultra</option>
+                <option value="huggingface">Hugging Face · ZeroGPU / Flux (hf_...)</option>
+                <option value="grok">Grok / xAI · AI Video (xai-...)</option>
+                <option value="cloudflare">Cloudflare Workers AI · accountId:token</option>
+                <option value="custom">Custom / Any Other Image-Video API</option>
+              </select>
+              <input id="mediaVaultLabel" type="text" placeholder="Naam / API name (e.g. Together / Account 2)" spellcheck="false" />
+              <input id="mediaVaultKey" type="password" placeholder="API key paste karein (Cloudflare: accountId:token)" spellcheck="false" />
+              <button class="ghost-btn" id="mediaVaultAddBtn" type="button">+ Save &amp; Fetch Models</button>
+            </div>
+            <div class="media-vault-form media-vault-form-extra">
+              <input id="mediaVaultBaseUrl" type="text" placeholder="Base URL (auto-filled, Custom/Proxy ke liye edit karein)" spellcheck="false" />
+              <input id="mediaVaultModels" type="text" placeholder="Model IDs (comma-separated, ya blank = auto detect)" spellcheck="false" />
+              <select id="mediaVaultKind" aria-label="Model type">
+                <option value="image" selected>Image models</option>
+                <option value="video">Video models</option>
+                <option value="both">Image + Video</option>
+              </select>
+              <button class="ghost-btn" id="mediaVaultScanBtn" type="button" title="Saved keys se models dubara fetch karein">↻ Scan Models</button>
+            </div>
+            <div class="media-vault-list" id="mediaVaultList"><p class="help">Abhi koi extra image/video key save nahi hai.</p></div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="cfAccountInput">Cloudflare Account ID</label>
+              <input id="cfAccountInput" type="text" placeholder="Free Cloudflare dashboard se" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="cfTokenInput">Cloudflare API token</label>
+              <input id="cfTokenInput" type="password" placeholder="Workers AI edit permission" spellcheck="false" />
+            </div>
+          </div>
+          <div class="inline-row" style="margin-bottom:14px;">
+            <button class="ghost-btn" id="testCloudflareBtn" type="button">Test Cloudflare token</button>
+            <span class="help" id="cloudflareTestResult"></span>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="hfTokenInput">Hugging Face token <span class="value">Optional</span></label>
+              <input id="hfTokenInput" type="password" placeholder="hf_..." spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="nvidiaTokenInput">NVIDIA NIM key <span class="value">Free credits</span></label>
+              <input id="nvidiaTokenInput" type="password" placeholder="nvapi-..." spellcheck="false" />
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="agnesKeyInput">Agnes.ai API key <span class="value">Free · image + video</span></label>
+              <input id="agnesKeyInput" type="password" placeholder="Agnes API key" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="geminiTokenInput">Gemini API key <span class="value">Imagen + Veo + TTS</span></label>
+              <input id="geminiTokenInput" type="password" placeholder="Google AI Studio key" spellcheck="false" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="grokKeyInput">Grok / xAI API key <span class="value">Optional · AI video clips</span></label>
+            <input id="grokKeyInput" type="password" placeholder="xai-..." spellcheck="false" />
+          </div>
+
+          <div class="field">
+            <label for="browserLoginBtn">Chrome login <span class="value">ek baar · phir hamesha saved</span></label>
+            <button class="ghost-btn" id="browserLoginBtn" type="button">Open login tabs in Chrome</button>
+            <p class="help">Bing/Microsoft account ek hi baar sign-in karein (hidden Chrome profile me saved rehta hai).</p>
+          </div>
+
+          <div class="field" id="chatGptLoginField">
+            <label for="chatGptLoginBtn">ChatGPT <span class="value">Nova-AI chat · image generation</span></label>
+            <button class="ghost-btn" id="chatGptLoginBtn" type="button">Open ChatGPT login in Chrome</button>
+            <p class="help" id="chatGptStatusText">ChatGPT Go account se images — persistent “Nova-AI” chat ke saath.</p>
+          </div>
+
+          <div class="field" id="bingSyncField">
+            <label for="bingSyncBtn">Live site par Bing <span class="value">localhost se ek baar sync</span></label>
+            <button class="ghost-btn" id="bingSyncBtn" type="button">Sync Bing login to live site</button>
+          </div>
+
+          <div class="field" id="puterLoginField">
+            <label for="puterLoginBtn">Puter AI <span class="value">free account · live fallback</span></label>
+            <button class="ghost-btn" id="puterLoginBtn" type="button">Enable free images</button>
+          </div>
+        </div>
+
+        <!-- TAB 3: LOCAL CHAT / CODING / REASONING MODEL -->
+        <div class="settings-pane" data-stab="local" hidden>
+          <div class="field media-vault-card" id="localOfflineCard">
+            <label>Offline Local Chat Model (12 GB RAM · No API Key) <span class="value" id="localAiStatusBadge">Checking…</span></label>
+            <p class="help">Bina internet aur bina API key ke 7B Chat, Coding, Step-by-Step Reasoning aur Uncensored Open-Weights models (Ollama <code>127.0.0.1:11434</code>) chalayein.</p>
+            <div class="field" style="margin-top:8px;margin-bottom:8px;">
+              <label for="localOllamaUrlInput">Local Ollama / llama.cpp Base URL</label>
+              <input id="localOllamaUrlInput" type="text" value="http://127.0.0.1:11434/v1" spellcheck="false" />
+            </div>
+            <div class="field" style="margin-bottom:8px;">
+              <label for="localChatPullSelect">Select Offline 7B Model (12 GB RAM Tuned)</label>
+              <select id="localChatPullSelect" aria-label="Offline 7B chat model">
+                <option value="qwen2.5-coder:7b">Qwen 2.5 Coder 7B · Coding + Chat (~4.7GB Q4)</option>
+                <option value="deepseek-r1:7b">DeepSeek-R1 7B · Step-by-Step Reasoning (~4.7GB Q4)</option>
+                <option value="dolphin-mistral:7b">Dolphin Mistral 7B · Uncensored Open 7B (~4.1GB Q4)</option>
+                <option value="dolphin-llama3:8b">Dolphin Llama 3 8B · Uncensored 8B (~4.7GB Q4)</option>
+                <option value="qwen2.5:7b">Qwen 2.5 7B · Hindi + General Chat (~4.7GB Q4)</option>
+                <option value="qwen2.5-coder:3b">Qwen 2.5 Coder 3B · Ultra-Fast CPU (~1.9GB Q4)</option>
+              </select>
+            </div>
+            <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
+              <button class="primary-btn" id="localActivateChatBtn" type="button">⚡ Use This Local Model in Chat</button>
+              <button class="ghost-btn" id="localPullChatBtn" type="button">⬇ Pull Ollama Model</button>
+              <button class="ghost-btn" id="localStatusRefreshBtn" type="button">↻ Refresh Status</button>
+            </div>
+            <p class="help" id="localAiStatusDetail" style="margin-top:8px;">Checking local Ollama status…</p>
+            <div class="media-vault-list" id="localInstalledList"></div>
+          </div>
+        </div>
+
+        <!-- TAB 4: LOCAL 16:9 OFFLINE IMAGE MODEL -->
+        <div class="settings-pane" data-stab="local_image" hidden>
+          <div class="field media-vault-card" id="localOfflineImageCard">
+            <label>Offline 16:9 Local Image Model (12 GB RAM · No API Key) <span class="value" id="localImageStatusBadge">Checking…</span></label>
+            <p class="help">100% offline 16:9 HD image generation — bina internet aur bina API key ke aapke PC par Python Diffusers (<code>stabilityai/sd-turbo</code> / <code>segmind/small-sd</code>) ya Local WebUI SD par chalta hai.</p>
+            <div class="field" style="margin-top:8px;margin-bottom:8px;">
+              <label for="localImageModelPullSelect">Offline Image Engine</label>
+              <select id="localImageModelPullSelect" aria-label="Offline 16:9 image model">
+                <option value="local:sd-turbo-16x9">SD-Turbo 16:9 · Fast 2-Step 1280x720 (~2.5GB Download)</option>
+                <option value="local:small-sd-16x9">Small-SD 16:9 · Ultra-Light Low-RAM (~1.9GB Download)</option>
+                <option value="local:a1111-16x9">Local Automatic1111 / Forge WebUI (127.0.0.1:7860)</option>
+              </select>
+            </div>
+            <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
+              <button class="primary-btn" id="localActivateImageBtn" type="button">⚡ Set Active 16:9 Offline Image</button>
+              <button class="ghost-btn" id="localPullImageBtn" type="button">⬇ Download Selected Model</button>
+              <button class="ghost-btn" id="localUnloadImageBtn" type="button" title="SD worker RAM free karein">🧹 Free RAM</button>
+              <button class="ghost-btn" id="localImageRefreshBtn" type="button">↻ Refresh</button>
+            </div>
+            <p class="help" id="localImageStatusDetail" style="margin-top:8px;">Checking local SD cache…</p>
+          </div>
+        </div>
+
+        <!-- TAB 5: VIDEO STUDIO, VOICE & MCP -->
+        <div class="settings-pane" data-stab="studio" hidden>
+          <div class="field-row">
+            <div class="field">
+              <label for="videoModeSelect">Video creation mode <span class="value">Chat se video banate waqt</span></label>
+              <select id="videoModeSelect">
+                <option value="images" selected>🖼️ Image mode · images se poori video</option>
+                <option value="ai">🤖 AI Video · har scene ka real AI clip (Gemini/Grok/LTX)</option>
+                <option value="edit">✂️ Video Editing · upload + timeline FX</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="videoProviderSelect">Video provider</label>
+              <select id="videoProviderSelect">
+                <option value="auto">Auto · LTX</option>
+                <option value="ltx">LTX-Video · GitHub/HF · free</option>
+                <option value="arena">Arena.ai · free video arena (login)</option>
+                <option value="agnes">Agnes.ai · free API (key chahiye)</option>
+                <option value="nvidia">NVIDIA NIM · free (key chahiye)</option>
+                <option value="gemini">Gemini Veo · aapki Google AI key</option>
+                <option value="grok">Grok Imagine · aapki xAI key</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="videoRatioSelect">Video ratio</label>
+              <select id="videoRatioSelect">
+                <option value="16:9">16:9 · normal video</option>
+                <option value="9:16">9:16 · reels / shorts</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="videoModelSelect">Free video model</label>
+            <select id="videoModelSelect"></select>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="videoDurationSelect">Scene length (small videos)</label>
+              <select id="videoDurationSelect">
+                <option value="3">3 seconds</option>
+                <option value="5" selected>5 seconds</option>
+                <option value="8">8 seconds</option>
+                <option value="10">10 seconds</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="videoLengthSelect">Target video length</label>
+              <select id="videoLengthSelect">
+                <option value="60">1 minute</option>
+                <option value="180">3 minutes</option>
+                <option value="300">5 minutes</option>
+                <option value="360" selected>6 minutes</option>
+                <option value="600">10 minutes</option>
+                <option value="900">15 minutes</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="sceneCountSelect">Scenes</label>
+              <select id="sceneCountSelect">
+                <option value="auto">Auto (length ke hisaab se)</option>
+                <option value="20">20 scenes</option>
+                <option value="30">30 scenes</option>
+                <option value="50">50 scenes</option>
+                <option value="60">60 scenes</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="voicePreset">Voice-over style</label>
+              <select id="voicePreset">
+                <option value="auto">Auto · natural narrator (Hindi)</option>
+                <optgroup label="👨 Men · 5 Hindi Voices">
+                  <option value="male_1">Aarav · Warm Storyteller (Male 1)</option>
+                  <option value="male_2">Raghav · Deep Kathavachak (Male 2)</option>
+                  <option value="male_3">Kabir · Energetic Youth (Male 3)</option>
+                  <option value="male_4">Vikram · Bold Dramatic (Male 4)</option>
+                  <option value="male_5">Maharaj Ji · Elder Sant (Male 5)</option>
+                </optgroup>
+                <optgroup label="👩 Women · 5 Hindi Voices">
+                  <option value="female_1">Ananya · Natural Narrator (Female 1)</option>
+                  <option value="female_2">Meera · Devotional Soft (Female 2)</option>
+                  <option value="female_3">Kavya · Bright Expressive (Female 3)</option>
+                  <option value="female_4">Nandini · Mature Dramatic (Female 4)</option>
+                  <option value="female_5">Dadi Maa · Warm Elder (Female 5)</option>
+                </optgroup>
+                <optgroup label="🧒 Children · 5 Hindi Voices">
+                  <option value="child_1">Chintu · Cute Boy (Child 1)</option>
+                  <option value="child_2">Pihu · Sweet Girl (Child 2)</option>
+                  <option value="child_3">Munna · Playful Kid (Child 3)</option>
+                  <option value="child_4">Tanu · Innocent Kid (Child 4)</option>
+                  <option value="child_5">Ladoo · Little Toddler (Child 5)</option>
+                </optgroup>
+                <option value="custom">Custom Windows voice</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="voiceInput">Custom voice name <span class="value">Sirf “Custom” par</span></label>
+              <input id="voiceInput" type="text" spellcheck="false" placeholder="Microsoft Hazel Desktop" />
+            </div>
           </div>
           <div class="field">
-            <label for="nvidiaTokenInput">NVIDIA NIM API key <span class="value">Free credits · no card</span></label>
-            <input id="nvidiaTokenInput" type="password" placeholder="nvapi-..." spellcheck="false" />
-            <p class="help">Live free image models: FLUX.1 Schnell · FLUX 3 Image Klein · FLUX.2 Klein 4B (FLUX.1 Dev slow). <a href="https://build.nvidia.com" target="_blank" rel="noreferrer">build.nvidia.com</a> → model kholo → “Get API Key”.</p>
-          </div>
-        </div>
-        <p class="help">Dono keys sirf is PC ke browser me rehti hain aur har request ke header me jaati hain — chat me kabhi nahi dikhti. Model dropdown me <strong>sirf FREE</strong> models dikhte hain (paid koi nahi).</p>
-
-        <div class="field media-vault-card">
-          <label for="mediaVaultProvider">Image &amp; Video API Keys Vault <span class="value" id="mediaVaultCount">0 saved</span></label>
-          <p class="help">Kisi bhi provider (NVIDIA, Gemini, Agnes, OpenAI, OpenRouter, Together, SiliconFlow, Fireworks, Fal, Replicate, Stability, HF, Cloudflare ya Custom API) ki <strong>multiple API keys</strong> save karein — key save hote hi us API ke saare image/video models automatic list me aa jayenge.</p>
-          <div class="media-vault-form">
-            <select id="mediaVaultProvider" aria-label="Image or Video API provider">
-              <option value="nvidia">NVIDIA NIM · FLUX / Cosmos (nvapi-...)</option>
-              <option value="gemini">Gemini / Google AI · Imagen / Veo / TTS</option>
-              <option value="agnes">Agnes.ai · Image 2.5 &amp; Video v2.5</option>
-              <option value="openrouter">OpenRouter · Flux / Gemini / Image API</option>
-              <option value="together">Together AI · Flux / SDXL API</option>
-              <option value="siliconflow">SiliconFlow · Flux / Kolors API</option>
-              <option value="fireworks">Fireworks AI · Flux / SD API</option>
-              <option value="openai">OpenAI · GPT-Image / DALL-E</option>
-              <option value="fal">Fal.ai · Flux / Kling / Wan API</option>
-              <option value="replicate">Replicate · Image &amp; Video API (r8_...)</option>
-              <option value="stability">Stability AI · SD3.5 / Ultra</option>
-              <option value="huggingface">Hugging Face · ZeroGPU / Flux (hf_...)</option>
-              <option value="grok">Grok / xAI · AI Video (xai-...)</option>
-              <option value="cloudflare">Cloudflare Workers AI · accountId:token</option>
-              <option value="custom">Custom / Any Other Image-Video API</option>
-            </select>
-            <input id="mediaVaultLabel" type="text" placeholder="Naam / API name (e.g. Together / Account 2)" spellcheck="false" />
-            <input id="mediaVaultKey" type="password" placeholder="API key paste karein (Cloudflare: accountId:token)" spellcheck="false" />
-            <button class="ghost-btn" id="mediaVaultAddBtn" type="button">+ Save &amp; Fetch Models</button>
-          </div>
-          <div class="media-vault-form media-vault-form-extra">
-            <input id="mediaVaultBaseUrl" type="text" placeholder="Base URL (auto-filled, Custom/Proxy ke liye edit karein)" spellcheck="false" />
-            <input id="mediaVaultModels" type="text" placeholder="Model IDs (comma-separated, ya blank = auto detect)" spellcheck="false" />
-            <select id="mediaVaultKind" aria-label="Model type">
-              <option value="image" selected>Image models</option>
-              <option value="video">Video models</option>
-              <option value="both">Image + Video</option>
-            </select>
-            <button class="ghost-btn" id="mediaVaultScanBtn" type="button" title="Saved keys se models dubara fetch karein">↻ Scan Models</button>
-          </div>
-          <div class="media-vault-list" id="mediaVaultList"><p class="help">Abhi koi extra image/video key save nahi hai.</p></div>
-        </div>
-
-        <div class="field media-vault-card" id="localOfflineCard">
-          <label>Offline Local AI (12 GB RAM · No Internet Required) <span class="value" id="localAiStatusBadge">Checking…</span></label>
-          <p class="help">12 GB RAM optimized 7B Chat, Coding, Step-by-Step Reasoning, Uncensored Open-Weights (Ollama) aur Offline 16:9 Image Generator (<code>stabilityai/sd-turbo</code>). Bina internet aur bina API key ke kaam karta hai.</p>
-          <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
-            <select id="localChatPullSelect" aria-label="Offline 7B chat model" style="flex:1;min-width:190px;height:34px;">
-              <option value="qwen2.5-coder:7b">Qwen 2.5 Coder 7B · Coding + Chat (~4.7GB)</option>
-              <option value="deepseek-r1:7b">DeepSeek-R1 7B · Reasoning + Logic (~4.7GB)</option>
-              <option value="dolphin-mistral:7b">Dolphin Mistral 7B · Uncensored (~4.1GB)</option>
-              <option value="dolphin-llama3:8b">Dolphin Llama 3 8B · Uncensored (~4.7GB)</option>
-              <option value="qwen2.5:7b">Qwen 2.5 7B · Hindi + General (~4.7GB)</option>
-              <option value="qwen2.5-coder:3b">Qwen 2.5 Coder 3B · Fast CPU (~1.9GB)</option>
-            </select>
-            <button class="ghost-btn" id="localPullChatBtn" type="button">⬇ Pull Ollama Model</button>
-            <button class="ghost-btn" id="localPullImageBtn" type="button">⬇ Download 16:9 SD-Turbo</button>
-            <button class="ghost-btn" id="localStatusRefreshBtn" type="button">↻ Refresh</button>
-            <button class="ghost-btn" id="localUnloadImageBtn" type="button" title="SD worker RAM free karein">🧹 Free RAM</button>
-          </div>
-          <p class="help" id="localAiStatusDetail" style="margin-top:6px;">Checking local Ollama &amp; Python 16:9 image engine…</p>
-        </div>
-
-        <div class="field media-vault-card" id="mcpServersCard">
-          <label>MCP Integrations · Suno AI &amp; Custom Tools <span class="value" id="mcpStatusBadge">Suno Ready</span></label>
-          <p class="help">Connect <code>https://api.suno.com/mcp</code> (ya koi bhi HTTP MCP server) — OAuth Login ya Bearer token se connect karne ke baad chat me Suno AI song/music tools direct chalenge.</p>
-          <div class="media-vault-list" id="mcpServersList"><p class="help">Loading MCP servers…</p></div>
-          <div class="media-vault-form media-vault-form-extra" style="margin-top:8px;">
-            <input id="mcpCustomName" type="text" placeholder="Server Name (e.g. Custom MCP)" spellcheck="false" />
-            <input id="mcpCustomUrl" type="text" placeholder="MCP URL (https://...)" spellcheck="false" />
-            <input id="mcpCustomToken" type="password" placeholder="Optional Bearer Token" spellcheck="false" />
-            <button class="ghost-btn" id="mcpAddServerBtn" type="button">+ Add MCP</button>
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="modelFilter">Available models <span class="value" id="modelCount">Loading…</span></label>
-          <input id="modelFilter" type="search" placeholder="Filter models by name…" autocomplete="off" />
-          <div class="model-list" id="modelList"><p class="help">Add a key to load your provider's model list.</p></div>
-        </div>
-
-        <div class="field">
-          <label for="modelInput">Selected model</label>
-          <input id="modelInput" type="text" list="modelOptions" placeholder="Pick from list or type a model ID" spellcheck="false" />
-          <datalist id="modelOptions"></datalist>
-          <p class="help">Overrides the Auto / Fast / Expert / Heavy tier.</p>
-        </div>
-
-        <div class="field">
-          <label for="imageModelSelect">Free image model</label>
-          <select id="imageModelSelect"></select>
-          <p class="help">Advanced override. Bing, Cloudflare aur Hugging Face apne best free models khud use karte hain. Sirf <strong>FREE</strong> models dikhte hain (paid koi nahi). 🔒 wale models unlock karne ke liye un model ka build.nvidia.com page kholo → <strong>Get API Key</strong> → wahi key yahan paste karo: <a href="https://build.nvidia.com/qwen/qwen-image" target="_blank" rel="noreferrer">Qwen-Image</a> · <a href="https://build.nvidia.com/qwen/qwen-image-edit" target="_blank" rel="noreferrer">Qwen-Image-Edit</a> · <a href="https://build.nvidia.com/stabilityai/stable-diffusion-3_5-large" target="_blank" rel="noreferrer">SD 3.5 Large</a> · <a href="https://build.nvidia.com/nvidia/cosmos3-nano" target="_blank" rel="noreferrer">Cosmos 3 Nano</a>.</p>
-        </div>
-
-        <div class="field">
-          <label for="videoModelSelect">Free video model</label>
-          <select id="videoModelSelect"></select>
-          <p class="help">Advanced override. LTX-Video apna free model khud use karta hai. Video ke locked models unlock karne ke liye: <a href="https://build.nvidia.com/nvidia/cosmos3-nano" target="_blank" rel="noreferrer">Cosmos 3 Nano</a> (text→video) aur <a href="https://build.nvidia.com/wan-ai/wan2.2-animate-2-14b" target="_blank" rel="noreferrer">Wan 2.2 Animate</a> (image→video) — dono ka page kholo → <strong>Get API Key</strong> dabao → wahi key NVIDIA NIM API key me daalo.</p>
-        </div>
-
-        <div class="field-row">
-          <div class="field">
-            <label for="videoDurationSelect">Scene length (small videos)</label>
-            <select id="videoDurationSelect">
-              <option value="3">3 seconds</option>
-              <option value="5" selected>5 seconds</option>
-              <option value="8">8 seconds</option>
-              <option value="10">10 seconds</option>
-            </select>
+            <label for="songPath">Song / audio file (optional)</label>
+            <div class="inline-row">
+              <input id="songPath" type="text" spellcheck="false" placeholder="D:\Songs\song.mp3" />
+              <button class="ghost-btn" id="chooseSongBtn">🎵 Choose</button>
+            </div>
           </div>
           <div class="field">
-            <label for="videoLengthSelect">Target video length</label>
-            <select id="videoLengthSelect">
-              <option value="60">1 minute</option>
-              <option value="180">3 minutes</option>
-              <option value="300">5 minutes</option>
-              <option value="360" selected>6 minutes</option>
-              <option value="600">10 minutes</option>
-              <option value="900">15 minutes</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="sceneCountSelect">Scenes</label>
-            <select id="sceneCountSelect">
-              <option value="auto">Auto (length ke hisaab se)</option>
-              <option value="20">20 scenes</option>
-              <option value="30">30 scenes</option>
-              <option value="50">50 scenes</option>
-              <option value="60">60 scenes</option>
-            </select>
+            <label for="lyricsInput">Lyrics (optional, ek line per scene)</label>
+            <textarea id="lyricsInput" rows="3" spellcheck="false" placeholder="Line 1&#10;Line 2&#10;Line 3"></textarea>
           </div>
           <div class="field">
-            <label for="voicePreset">Voice-over style</label>
-            <select id="voicePreset">
-              <option value="auto">Auto · natural narrator (Hindi)</option>
-              <optgroup label="👨 Men · 5 Hindi Voices">
-                <option value="male_1">Aarav · Warm Storyteller (Male 1)</option>
-                <option value="male_2">Raghav · Deep Kathavachak (Male 2)</option>
-                <option value="male_3">Kabir · Energetic Youth (Male 3)</option>
-                <option value="male_4">Vikram · Bold Dramatic (Male 4)</option>
-                <option value="male_5">Maharaj Ji · Elder Sant (Male 5)</option>
-              </optgroup>
-              <optgroup label="👩 Women · 5 Hindi Voices">
-                <option value="female_1">Ananya · Natural Narrator (Female 1)</option>
-                <option value="female_2">Meera · Devotional Soft (Female 2)</option>
-                <option value="female_3">Kavya · Bright Expressive (Female 3)</option>
-                <option value="female_4">Nandini · Mature Dramatic (Female 4)</option>
-                <option value="female_5">Dadi Maa · Warm Elder (Female 5)</option>
-              </optgroup>
-              <optgroup label="🧒 Children · 5 Hindi Voices">
-                <option value="child_1">Chintu · Cute Boy (Child 1)</option>
-                <option value="child_2">Pihu · Sweet Girl (Child 2)</option>
-                <option value="child_3">Munna · Playful Kid (Child 3)</option>
-                <option value="child_4">Tanu · Innocent Kid (Child 4)</option>
-                <option value="child_5">Ladoo · Little Toddler (Child 5)</option>
-              </optgroup>
-              <option value="custom">Custom Windows voice</option>
-            </select>
+            <label class="check-row"><input id="narrationToggle" type="checkbox" checked /> Story/topic videos me free offline voice-over add karein</label>
           </div>
-          <div class="field">
-            <label for="voiceInput">Custom voice name <span class="value">Sirf “Custom” par</span></label>
-            <input id="voiceInput" type="text" spellcheck="false" placeholder="Microsoft Hazel Desktop" />
+
+          <div class="field media-vault-card" id="mcpServersCard">
+            <label>MCP Integrations · Suno AI &amp; Custom Tools <span class="value" id="mcpStatusBadge">Suno Ready</span></label>
+            <p class="help">Connect <code>https://api.suno.com/mcp</code> (ya koi bhi HTTP MCP server) — OAuth Login ya Bearer token se connect karne ke baad chat me Suno AI song/music tools direct chalenge.</p>
+            <div class="media-vault-list" id="mcpServersList"><p class="help">Loading MCP servers…</p></div>
+            <div class="media-vault-form media-vault-form-extra" style="margin-top:8px;">
+              <input id="mcpCustomName" type="text" placeholder="Server Name (e.g. Custom MCP)" spellcheck="false" />
+              <input id="mcpCustomUrl" type="text" placeholder="MCP URL (https://...)" spellcheck="false" />
+              <input id="mcpCustomToken" type="password" placeholder="Optional Bearer Token" spellcheck="false" />
+              <button class="ghost-btn" id="mcpAddServerBtn" type="button">+ Add MCP</button>
+            </div>
           </div>
-        </div>
-        <div class="field">
-          <label for="songPath">Song / audio file (optional)</label>
-          <div class="inline-row">
-            <input id="songPath" type="text" spellcheck="false" placeholder="D:\Songs\song.mp3" />
-            <button class="ghost-btn" id="chooseSongBtn">🎵 Choose</button>
-          </div>
-          <p class="help">Uploaded MP3 ya yahan chosen song — server BPM, zones aur energy analyse karega. Video usi song ke tempo ke hisaab se cut hoga.</p>
-        </div>
-        <div class="field">
-          <label for="lyricsInput">Lyrics (optional, ek line per scene)</label>
-          <textarea id="lyricsInput" rows="3" spellcheck="false" placeholder="Line 1&#10;Line 2&#10;Line 3"></textarea>
-          <p class="help">Agar lyrics likho to har scene caption us line se banta hai — song ke sahi scene bante hain.</p>
-        </div>
-        <div class="field">
-          <label class="check-row"><input id="narrationToggle" type="checkbox" checked /> Story/topic videos me free offline voice-over add karein</label>
-        </div>
-        <div class="field">
-          <label class="check-row"><input id="autoModeToggle" type="checkbox" checked /> Auto mode · OpenCode jaisi full permission (CMD, run/test app, git push)</label>
-          <p class="help">Isme agent chat se hi banayi hui app ko run/test karega, CMD commands chalayega, GitHub login karke <code>git commit/push</code> bhi karega. Destructive system commands block hain.</p>
-        </div>
-        <div class="field">
-          <label class="check-row"><input id="soundToggle" type="checkbox" checked /> Task complete par audio notification bajayein (OpenCode-style chime)</label>
-        </div>
-        <p class="help">Video Studio ka flow ab: <strong>story likho → usi ki audio (AI voice, fallback film voice + ambient score) → images → FFmpeg final video</strong>. <strong>Sirf MP3 upload karke bhi Create video dabayein</strong> — video usi audio ki asli length ka banega aur uploaded track hi audio hoga. Song upload karoge to video ki length MP3 ki actual length hogi (3 min ka song = 3 min video) aur BPM/beat ke hisaab se 20/30/50+ scenes banenge. Bing ek baar me 4 images deta hai — sab valid images check karke alag-alag scenes me lagayi jaati hain, ek hi image baar baar nahi. Zoom/pan FX, xfade transitions aur sfx/voice mixing included hai. <strong>Free stock images</strong> chuno to CC0/public-domain photos milti hain — AI key ki zarurat nahi.</p>
-
-        <div class="field">
-          <label for="tempInput">Creativity <span class="value" id="tempValue">0.7</span></label>
-          <input id="tempInput" type="range" min="0" max="1.5" step="0.1" value="0.7" />
-        </div>
-
-        <div class="field">
-          <label for="systemInput">Custom instructions</label>
-          <textarea id="systemInput" rows="3" placeholder="You are Nova, a helpful assistant…"></textarea>
-        </div>
-
-        <div class="field">
-          <label for="browserLoginBtn">Chrome login <span class="value">ek baar · phir hamesha saved</span></label>
-          <button class="ghost-btn" id="browserLoginBtn" type="button">Open login tabs in Chrome</button>
-          <p class="help">Bing/Microsoft account ek hi baar sign-in karein. Ye tabs Nova ke apne Chrome profile (`workspace/.browser-profile`) me khulte hain — server restart ke baad bhi login rehta hai. Login complete karke tab band kar sakte hain.</p>
-        </div>
-
-        <div class="field" id="chatGptLoginField">
-          <label for="chatGptLoginBtn">ChatGPT <span class="value">Nova-AI chat · image generation</span></label>
-          <button class="ghost-btn" id="chatGptLoginBtn" type="button">Open ChatGPT login in Chrome</button>
-          <p class="help" id="chatGptStatusText">ChatGPT Go account se images — Nova ke apne Chrome profile me ek baar sign-in karein. Uske baad har image usi persistent “Nova-AI” chat me banti hai, character same rehta hai.</p>
-        </div>
-
-        <div class="field" id="bingSyncField">
-          <label for="bingSyncBtn">Live site par Bing <span class="value">localhost se ek baar sync</span></label>
-          <button class="ghost-btn" id="bingSyncBtn" type="button">Sync Bing login to live site</button>
-          <p class="help">Local Chrome me Microsoft login ho jane ke baad ye button Bing cookie <b>aur local PC image worker</b> dono ko live site par connect karta hai. Bing generation alag <b>hidden Chrome</b> me hoti hai — page screen par nahi dikhta. Ek baar me mili <b>4 images</b> app me grid me dikh jati hain. PC chalna chahiye.</p>
-        </div>
-
-        <div class="field" id="puterLoginField">
-          <label for="puterLoginBtn">Puter AI <span class="value">free account · live fallback</span></label>
-          <button class="ghost-btn" id="puterLoginBtn" type="button">Enable free images</button>
-          <p class="help">Live site par HF quota khatam ho to Puter se image ban sakti hai. Ek baar “Enable free images” dabayein aur Google/Microsoft/Apple ya email se free Puter account bana lein. API key copy karne ki zarurat nahi; session browser me saved rehta hai.</p>
         </div>
 
         <div class="modal-actions">
