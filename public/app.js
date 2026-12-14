@@ -2985,51 +2985,67 @@ function resolveVideoModelForMode(mode, provider) {
 function isPureCreativeWritingPrompt(text) {
   const value = String(text || '').trim();
   if (!value) return false;
-  if (/\b(video|reel|reels|shorts|image|photo|picture|code|coding|app|website|script\s*file|bug|cmd|terminal)\b/i.test(value)) return false;
-  return /\b(song|gaana|geet|lyrics|story|kahani|poem|shayari|essay|caption|captions|joke|dialogue|letter|email|blog|post)\b/i.test(value)
-    && /\b(likh|likho|likhiye|suna|sunao|batao|write|compose|suggest|give|do|de)\b/i.test(value);
+  if (/\b(video|vido|vidio|vedio|vdo|reel|reels|shorts|image|imge|imeg|photo|foto|picture|pic|pics|tasveer|tasvir|code|coding|app|website|script\s*file|bug|cmd|terminal)\b/i.test(value)
+    || /(?:वीडियो|विडियो|रील|इमेज|फ़ोटो|फोटो|तस्वीर|चित्र|पिक्चर|कोड|ऐप|वेबसाइट)/.test(value)) {
+    return false;
+  }
+  const hasTopic = /\b(song|gaana|geet|lyrics|story|kahani|poem|shayari|essay|caption|captions|joke|dialogue|letter|email|blog|post)\b/i.test(value)
+    || /(?:गाना|गीत|भजन|कहानी|कथा|कविता|शायरी|निबंध|चुटकुला|लिरिक्स|डायलॉग)/.test(value);
+  const hasWriteVerb = /\b(likh|likho|likhiye|suna|sunao|batao|write|compose|suggest|give|do|de)\b/i.test(value)
+    || /(?:लिखो|लिखिए|लिख\s*कर|लिखकर|सुनाओ|बताओ|दो)/.test(value);
+  return hasTopic && hasWriteVerb;
 }
 
 function isConversationalQuestionOrChat(text) {
   const value = String(text || '').trim();
   if (!value) return true;
-  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|don't\s+create|sirf\s+jawab|only\s+reply|only\s+chat)\b/i.test(value)) return true;
+  if (/\b(mat\s+banao|nahi\s+banana|mat\s+bana|don't\s+make|don't\s+create|sirf\s+jawab|only\s+reply|only\s+chat)\b/i.test(value)
+    || /(?:मत\s*बनाओ|नहीं\s*बनाना|मत\s*बना|सिर्फ\s*जवाब)/.test(value)) return true;
   if (isPureCreativeWritingPrompt(value)) return true;
-  if (/[?]\s*$/.test(value)) return true;
-  if (/\b(kya|kaise|kyun|kyu|kahan|kab|kaun|kitna|kitne|kaunsa|what|how\s+(?:to|do|can|does|is|are)|do\s+you\s+know|can\s+you\s+tell|why|which|who|where|when|explain|samjhao|batao|bataiye|batana|review|suggest|advice|recommend|summary|meaning)\b/i.test(value)) {
+  if (/[?？]\s*$/.test(value)) return true;
+  if (/\b(kya|kaise|kyun|kyu|kahan|kab|kaun|kitna|kitne|kaunsa|what|how\s+(?:to|do|can|does|is|are)|do\s+you\s+know|can\s+you\s+tell|why|which|who|where|when|explain|samjhao|batao|bataiye|batana|review|suggest|advice|recommend|summary|meaning)\b/i.test(value)
+    || /(?:^|[\s,।])(?:क्या|कैसे|क्यों|कहाँ|कब|कौन|कितना|कितने|बताओ|बताइए|समझाओ|मतलब)(?=$|[\s,।?!])/.test(value)) {
     return true;
   }
-  const explicitRenderVerb = /\b(render\s+karo|export\s+karo|video\s+bana\s*do|video\s+banao|ai\s+video\s+bana\s*do|ai\s+video\s+banao|image\s+banao|photo\s+banao|create\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image)|generate\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image)|make\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image))\b/i;
-  if (/\b(prompt|prompts|idea|ideas|caption|captions|script|lyrics|likh|likho|sunao)\b/i.test(value)) {
-    return !explicitRenderVerb.test(value);
+  const explicitRenderVerb = /\b(render\s+karo|export\s+karo|(?:video|vido|vidio|ai\s*video|image|imge|imeg|photo|tasveer)\s+(?:bana\s*do|bna\s*do|bana\s*de|bna\s*de|banao|bnao|bna)|create\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image)|generate\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image)|make\s+(?:an?\s+|this\s+)?(?:ai\s+)?(?:video|image))\b/i
+    .test(value) || /(?:वीडियो|विडियो|इमेज|फोटो|तस्वीर|चित्र).{0,40}(?:बनाओ|बना\s*दो|बना\s*दे|दिखाओ)/.test(value);
+  if (/\b(prompt|prompts|idea|ideas|caption|captions|script|lyrics|likh|likho|sunao)\b/i.test(value) || /(?:प्रॉम्प्ट|लिरिक्स|लिखो|सुनाओ)/.test(value)) {
+    return explicitRenderVerb ? false : true;
   }
   return false;
 }
 
-// "ai video banao", "ai se clip banao" -> seedha AI Video generate ho (editing studio nahi).
+// "ai video banao", "ai se clip banao", "शेर का वीडियो बनाओ" -> seedha AI Video generate ho.
 function wantsAiVideoClipRequest(text) {
   const value = String(text || '').trim();
   if (!value || isConversationalQuestionOrChat(value)) return false;
-  if (/\b(song|gaana|geet|music\s*video|story|kahani|katha|cartoon|documentary|comedy|meme|poem|shayari|visualizer|video\s*edit|editing|timeline|studio)\b/i.test(value)) {
+  if (/\b(song|gaana|geet|music\s*video|story|kahani|katha|cartoon|documentary|comedy|meme|poem|shayari|visualizer|video\s*edit|editing|timeline|studio)\b/i.test(value)
+    || /(?:गाना|गीत|भजन|कहानी|कथा|कार्टून|शायरी|कविता|स्टोरी)/.test(value)) {
     return false;
   }
-  const hasVideoNoun = /\b(ai\s*video|ai\s*se\b.*\bvideo|ai\s*clip|video\s*clip|short\s*clip|ai\s*animation|ltx|agnes|video|clip|animation)\b/i;
-  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|render)\b/i;
-  return hasVideoNoun.test(value) && createVerb.test(value);
+  const hasVideoNoun = /\b(ai\s*video|ai\s*se\b.*\b(?:video|vido|vidio)|ai\s*clip|video\s*clip|short\s*clip|ai\s*animation|ltx|agnes|video|videos|vido|vidio|vdio|vedio|vdo|clip|clips|animation)\b/i.test(value)
+    || /(?:वीडियो|विडियो|वीडीओ|क्लिप|एनिमेशन|एनीमेशन)/.test(value);
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bnado|bnade|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|tayar\s*kro|taiyar\s*karo|karo|kro|kr\s*do|kar\s*do|create|make|generate|render)\b/i.test(value)
+    || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाना|बना\s*के\s*दो|बनाकर\s*दो|तैयार\s*करो|दिखाओ|करो|कर\s*दो)/.test(value);
+  return hasVideoNoun && createVerb;
 }
 
 // Suno MCP MP3 Song / Track / Cover Song intent (bina "video/reel" maange song banana).
 function wantsSunoSongRequest(text, hasAudio = false, chatMessages = []) {
   const value = String(text || '').trim();
   if (!value) return false;
-  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value)) return false;
-  if (/\b(video|videos|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)) return false;
-  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|ban\s*rha|ban\s*rhe|bna\s*rha|bna\s*rhe|kr\s*do|kr\s*de|kar\s*do|karo|kro|create|make|generate|compose|produce|cover|remix)\b/i;
-  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i;
-  if (hasAudio && /\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) && createVerb.test(value)) {
+  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value)
+    || /(?:मत\s*बनाओ|नहीं\s*बनाना|सिर्फ\s*जवाब|कैसे\s*बनाते|क्या\s*है)/.test(value)) return false;
+  if (/\b(video|videos|vido|vidio|vdio|vedio|vdo|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)
+    || /(?:वीडियो|विडियो|वीडीओ|रील|क्लिप)/.test(value)) return false;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bnado|bnade|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|ban\s*rha|ban\s*rhe|bna\s*rha|bna\s*rhe|kr\s*do|kr\s*de|kar\s*do|karo|kro|create|make|generate|compose|produce|cover|remix)\b/i.test(value)
+    || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बना\s*के\s*दो|बनाकर\s*दो|तैयार\s*करो|करो|कर\s*दो)/.test(value);
+  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i.test(value)
+    || /(?:गाना|गीत|भजन|रैप|संगीत|ट्रैक|सुनो)/.test(value);
+  if (hasAudio && (/\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) || /(?:कवर|रीमिक्स|गाना|सुनो)/.test(value)) && createVerb) {
     return true;
   }
-  if (songNoun.test(value) && createVerb.test(value)) return true;
+  if (songNoun && createVerb) return true;
   if (isConversationalQuestionOrChat(value)) return false;
   if (Array.isArray(chatMessages) && chatMessages.length > 1) {
     const priorText = chatMessages
@@ -3038,7 +3054,8 @@ function wantsSunoSongRequest(text, hasAudio = false, chatMessages = []) {
       .join('\n');
     const priorIsSuno = /\b(suno|create_suno_song|nova ai music|cover\s*song|bhajan|lyrics)\b/i.test(priorText)
       || /\[(?:verse|chorus|स्थायी|अंतरा)/i.test(priorText);
-    const followUpAction = /\b(bnao|bna|bana|bno|kr|karo|kro|generate|try|dubara|phir\s*se|fir\s*se|chalo|credit|abhi\s*bhi|song|gaana|suno)\b/i.test(value);
+    const followUpAction = /\b(bnao|bna|bana|bno|kr|karo|kro|generate|try|dubara|phir\s*se|fir\s*se|chalo|credit|abhi\s*bhi|song|gaana|suno)\b/i.test(value)
+      || /(?:बनाओ|बना\s*दो|करो|फिर\s*से)/.test(value);
     if (priorIsSuno && followUpAction) return true;
   }
   return false;
@@ -3051,21 +3068,29 @@ function wantsVideoRequest(text, hasAudio = false) {
   if (isConversationalQuestionOrChat(value)) return false;
   if (wantsAiVideoClipRequest(value)) return false;
   if (wantsSunoSongRequest(value, hasAudio)) return false;
-  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|render|edit|editing)\b/i;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bnado|bnade|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|tayar\s*kro|taiyar\s*karo|karo|kro|kr\s*do|kar\s*do|create|make|generate|render|edit|editing)\b/i.test(value)
+    || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाना|बना\s*के\s*दो|बनाकर\s*दो|तैयार\s*करो|एडिट|रेंडर|करो|कर\s*दो)/.test(value);
+  const hasVideoWord = /\b(video|videos|vido|vidio|vdio|vedio|vdo|reel|reels|shorts|movie|visualizer)\b/i.test(value)
+    || /(?:वीडियो|विडियो|वीडीओ|रील|शॉर्ट्स|मूवी|फिल्म)/.test(value);
   if (hasAudio) {
-    return /\b(video|reel|reels|shorts|song|gaana|geet|visualizer|edit)\b/i.test(value) && createVerb.test(value);
+    return (hasVideoWord || /\b(song|gaana|geet|edit)\b/i.test(value)) && createVerb;
   }
-  const storyOrSongVideo = /\b(?:(?:song|gaana|geet|music|mp3|story|kahani|katha|bhakti|cartoon|documentary|comedy|meme|poem|shayari|visualizer)\b.*\b(?:video|videos|reel|reels|shorts|movie)|music\s*video|story\s*video|visualizer\s*video|video\s*(?:edit|editing)|edit\s+(?:this\s+|my\s+)?video)\b/i;
-  return storyOrSongVideo.test(value) && createVerb.test(value);
+  const hasStoryOrSongCue = /\b(song|gaana|gana|geet|music|mp3|story|kahani|katha|bhakti|bhajan|dharmik|devotional|cartoon|documentary|comedy|meme|poem|shayari|visualizer|timeline|studio)\b/i.test(value)
+    || /(?:गाना|गीत|भजन|कहानी|कथा|भक्ति|धार्मिक|कार्टून|शायरी|कविता|स्टोरी)/.test(value);
+  const explicitStudioPhrase = /\b(music\s*video|story\s*video|visualizer\s*video|video\s*(?:edit|editing)|edit\s+(?:this\s+|my\s+)?video)\b/i.test(value)
+    || /(?:वीडियो\s*एडिट|एडिट\s*वीडियो|स्टोरी\s*वीडियो|कहानी\s*(?:का\s*)?वीडियो)/.test(value);
+  return ((hasVideoWord && hasStoryOrSongCue) || explicitStudioPhrase) && createVerb;
 }
 
-// "ek photo banao", "draw a cat", "poster banao" — seedha image (simple chat par nahi).
+// "ek photo banao", "तस्वीर बनाओ", "bholenath ki imeg bna do" — seedha image (simple chat par nahi).
 function wantsImageRequest(text) {
   const value = String(text || '').trim();
   if (!value || isConversationalQuestionOrChat(value)) return false;
-  const noun = /\b(image|images|photo|photos|photograph|picture|pictures|wallpaper|poster|logo|drawing|painting|portrait|thumbnail|banner|avatar|illustration|artwork)\b/i;
-  const verb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|draw|paint|dikhao)\b/i;
-  return noun.test(value) && verb.test(value);
+  const hasImageNoun = /\b(image|images|imge|imeg|imej|imaj|img|photo|photos|foto|photograph|picture|pictures|pic|pics|wallpaper|poster|logo|drawing|painting|portrait|thumbnail|banner|avatar|illustration|artwork|tasveer|tasvir|tasweer|chitra|chitr)\b/i.test(value)
+    || /(?:इमेज|फ़ोटो|फोटो|तस्वीर|तसवीर|चित्र|पिक्चर|पिक|वॉलपेपर|पोस्टर|लोगो|पेंटिंग|ड्राइंग|स्केच)/.test(value);
+  const hasImageVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bnado|bnade|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|tayar\s*kro|taiyar\s*karo|karo|kro|kr\s*do|kar\s*do|create|make|generate|draw|paint|dikhao|dikha|nikalo|nkl)\b/i.test(value)
+    || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाना|बना\s*के\s*दो|बनाकर\s*दो|दिखाओ|दिखा\s*दो|निकालो|तैयार\s*करो|करो|कर\s*दो)/.test(value);
+  return hasImageNoun && hasImageVerb;
 }
 
 // Chhota direct clip (seconds / clip / animation) — full story pipeline nahi, seedha API.

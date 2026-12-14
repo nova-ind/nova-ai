@@ -16,6 +16,7 @@ from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 _PIPE_CACHE = {"repo": None, "pipe": None}
 
@@ -46,8 +47,7 @@ def download_model(repo_id: str) -> str:
     except Exception:
         files = []
 
-    has_fp16_safetensors = any("fp16.safetensors" in f for f in files)
-    has_any_safetensors = any(f.endswith(".safetensors") for f in files)
+    has_non_fp16_safetensors = any(f.endswith(".safetensors") and "fp16" not in f for f in files)
     ignore = [
         "*.ckpt",
         "*.msgpack",
@@ -59,13 +59,13 @@ def download_model(repo_id: str) -> str:
         "sd_xl*",
         "v1-5*",
     ]
-    if has_any_safetensors:
+    if has_non_fp16_safetensors:
+        ignore.extend(["*.bin", "*.fp16.safetensors"])
+    elif any(f.endswith(".safetensors") for f in files):
         ignore.append("*.bin")
-    variant = "fp16" if has_fp16_safetensors else None
     local_dir = snapshot_download(
         repo_id=repo_id,
         ignore_patterns=ignore,
-        resume_download=True,
     )
     return str(local_dir)
 

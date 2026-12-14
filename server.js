@@ -907,13 +907,17 @@ async function buildSystem(modes, results) {
 function isSunoSongChatText(text = '', hasAudio = false, historyMessages = []) {
   const value = String(text || '').trim();
   if (!value) return false;
-  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value)) return false;
-  if (/\b(video|videos|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)) return false;
-  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|ban\s*rha|ban\s*rhe|bna\s*rha|bna\s*rhe|kr\s*do|kr\s*de|kar\s*do|karo|kro|create|make|generate|compose|produce|cover|remix)\b/i;
-  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i;
-  if (hasAudio && /\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) && createVerb.test(value)) return true;
-  if (songNoun.test(value) && createVerb.test(value)) return true;
-  if (/[?]\s*$/.test(value)) return false;
+  if (/\b(mat\s+banao|nahi\s+banana|don't\s+make|sirf\s+jawab|kaise\s+banate|kya\s+hai|explain)\b/i.test(value)
+    || /(?:मत\s*बनाओ|नहीं\s*बनाना|सिर्फ\s*जवाब|कैसे\s*बनाते|क्या\s*है)/.test(value)) return false;
+  if (/\b(video|videos|vido|vidio|vdio|vedio|vdo|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)
+    || /(?:वीडियो|विडियो|वीडीओ|रील|क्लिप)/.test(value)) return false;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|bna\s*do|bna\s*de|bna\s*dein|bnado|bnade|bna\s*ke\s*do|bana\s*ke\s*do|banao|bnao|bno|bna|banayein|banaye|ban\s*rha|ban\s*rhe|bna\s*rha|bna\s*rhe|kr\s*do|kr\s*de|kar\s*do|karo|kro|create|make|generate|compose|produce|cover|remix)\b/i.test(value)
+    || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बना\s*के\s*दो|बनाकर\s*दो|तैयार\s*करो|करो|कर\s*दो)/.test(value);
+  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|instrumental|suno)\b/i.test(value)
+    || /(?:गाना|गीत|भजन|रैप|संगीत|ट्रैक|सुनो)/.test(value);
+  if (hasAudio && (/\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) || /(?:कवर|रीमिक्स|गाना|सुनो)/.test(value)) && createVerb) return true;
+  if (songNoun && createVerb) return true;
+  if (/[?？]\s*$/.test(value)) return false;
   if (Array.isArray(historyMessages) && historyMessages.length > 1) {
     const priorText = historyMessages
       .slice(0, -1)
@@ -921,7 +925,8 @@ function isSunoSongChatText(text = '', hasAudio = false, historyMessages = []) {
       .join('\n');
     const priorIsSuno = /\b(suno|create_suno_song|proofread_song_lyrics|nova ai music|cover\s*song|bhajan|lyrics)\b/i.test(priorText)
       || /\[(?:verse|chorus|स्थायी|अंतरा)/i.test(priorText);
-    const followUpAction = /\b(bnao|bna|bana|bno|kr|karo|kro|generate|try|dubara|phir\s*se|fir\s*se|chalo|credit|abhi\s*bhi|song|gaana|suno)\b/i.test(value);
+    const followUpAction = /\b(bnao|bna|bana|bno|kr|karo|kro|generate|try|dubara|phir\s*se|fir\s*se|chalo|credit|abhi\s*bhi|song|gaana|suno)\b/i.test(value)
+      || /(?:बनाओ|बना\s*दो|करो|फिर\s*से)/.test(value);
     if (priorIsSuno && followUpAction) return true;
   }
   return false;
@@ -1192,12 +1197,51 @@ const MEDIA_MODEL_CATALOG = {
   video: FREE_MEDIA_MODELS.video,
 };
 
+async function polishImagePrompt(rawPrompt, keys = {}) {
+  const clean = String(rawPrompt || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const hasNonAscii = /[^\x20-\x7E]/.test(clean);
+  const hasHinglish = /\b(ek|banao|bnao|bna|bnado|tasveer|tasvir|foto|imge|imeg|dikhao|nikalo|ki\s+photo|ka\s+photo|ki\s+image|ladka|ladki|gaon|mandir|sher|jungle|barish|bhagwan|bholenath|mahadev|kahani)\b/i.test(clean);
+  if (!hasNonAscii && !hasHinglish) return clean;
+  const key = String(keys.nvidiaKey || keys.nvidiaKeys?.[0] || mediaKeyVault.nvidia?.[0] || nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim();
+  let enriched = clean;
+  if (key) {
+    try {
+      const resp = await fetchModelCompletionWithRetry(
+        `${UPSTREAM_BASE}/chat/completions`,
+        key,
+        {
+          model: DEFAULT_MODEL || 'minimaxai/minimax-m3.1-flash',
+          messages: [
+            {
+              role: 'system',
+              content: 'Translate/rewrite the Hindi or Hinglish image request into ONE vivid, photorealistic English image generation prompt (20-45 words). Strip command verbs like "photo banao / तस्वीर बनाओ / create image", preserve all subject details, Indian cultural features/attire/setting when implied, and describe crisp lighting & composition. Reply ONLY with the plain English prompt.',
+            },
+            { role: 'user', content: clean },
+          ],
+          temperature: 0.35,
+          max_tokens: 140,
+          chat_template_kwargs: { enable_thinking: false },
+        },
+        12_000,
+        1,
+      );
+      const out = String(resp?.choices?.[0]?.message?.content || '').trim().replace(/^["']|["']$/g, '');
+      if (out && out.length >= 12 && !/[\u0900-\u097F]/.test(out)) enriched = out;
+    } catch { /* fallback below */ }
+  }
+  return enforceFamilySafePrompt(enforceIndianSceneDetail(enriched, { type: 'story', prompt: clean }));
+}
+
 async function handleImagine(req, res, url) {
-  const prompt = (url.searchParams.get('prompt') || '').trim().slice(0, 700);
-  if (!prompt) return sendJson(res, 400, { error: 'Prompt is required.' });
-  if (isUnsafePromptRequest(prompt)) {
+  const rawInputPrompt = (url.searchParams.get('prompt') || '').trim().slice(0, 700);
+  if (!rawInputPrompt) return sendJson(res, 400, { error: 'Prompt is required.' });
+  if (isUnsafePromptRequest(rawInputPrompt)) {
     return sendJson(res, 400, { error: 'Adult ya vulgar image generation allowed nahi hai — clean prompt likhein.' });
   }
+
+  const keys = providerKeysFrom(req);
+  const prompt = (await polishImagePrompt(rawInputPrompt, keys)).slice(0, 700) || rawInputPrompt;
 
   const style = IMAGE_STYLES[url.searchParams.get('style')] ?? '';
   const model = (url.searchParams.get('model') || DEFAULT_IMAGE_MODEL).trim().slice(0, 120);
@@ -1224,8 +1268,6 @@ async function handleImagine(req, res, url) {
   const faceRefUrl = bholenathLock ? '' : sourceUrl;
   // exact=1 → sirf selected model try karo, fallback se doosra model na laga do.
   const exactModel = url.searchParams.get('exact') === '1';
-  // Settings me diya Agnes/NVIDIA key header se aati hai.
-  const keys = providerKeysFrom(req);
 
   // Arena.ai / ChatGPT slow hain — job bana ke app ko polling karwao
   // (lamba HTTP request app ke fetch ko tod deta tha).
@@ -15664,9 +15706,12 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
         );
         const isCoverAudioReq = Boolean(attachedAudioMatch) && !/\b(video|reel|reels|shorts|visualizer|movie)\b/i.test(lastUserText) && /\b(cover|remix|suno|mp3|song|gaana)\b/i.test(lastUserText);
         const explicitVideoIntent = isDoneRenderConfirm || Boolean(attachedVideoMatch) || (Boolean(attachedAudioMatch) && !isCoverAudioReq) || (
-          /\b(video|reel|reels|shorts|clip|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video)\b/i.test(lastUserText)
-          && /\b(ban|bana|bnao|banao|bna|bno|create|make|generate|render|edit|editing|lagao|laga|add|apply|dikha|bata)\b/i.test(lastUserText)
-          && !/\b(mat\s+banao|nahi\s+banana|don't|kaise\s+banate|kya\s+hai)\b/i.test(lastUserText)
+          (/\b(video|videos|vido|vidio|vdio|vedio|vdo|reel|reels|shorts|clip|clips|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video)\b/i.test(lastUserText)
+            || /(?:वीडियो|विडियो|वीडीओ|रील|रील्स|शॉर्ट्स|क्लिप|एनिमेशन|मूवी|स्टूडियो|कहानी|कथा)/.test(lastUserText))
+          && (/\b(ban|bana|bnao|banao|bna|bno|bnado|bnade|kr\s*do|kar\s*do|karo|kro|taiyar|tayar|create|make|generate|render|edit|editing|lagao|laga|add|apply|dikha|bata)\b/i.test(lastUserText)
+            || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाना|तैयार|रेंडर|एडिट|दिखाओ|करो|कर\s*दो)/.test(lastUserText))
+          && !(/\b(mat\s+banao|nahi\s+banana|don't|kaise\s+banate|kya\s+hai)\b/i.test(lastUserText)
+            || /(?:मत\s*बनाओ|नहीं\s*बनाना|कैसे\s*बनाते|क्या\s*है)/.test(lastUserText))
         );
         const results = [];
         for (const call of calls) {
