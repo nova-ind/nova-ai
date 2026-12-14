@@ -60,6 +60,7 @@ def download_model(repo_id: str) -> str:
         "*.tflite",
         "sd_xl*",
         "v1-5*",
+        "sd_turbo.safetensors",
     ]
     if has_non_fp16_safetensors:
         ignore.extend(["*.bin", "*.fp16.safetensors"])
