@@ -1154,7 +1154,52 @@ function metaRow(message, isLast) {
     badge.textContent = 'Fun';
     meta.append(badge);
   }
+  const isWorking = Boolean(message.pending || message.streaming);
+  const elapsedSec = message.ts
+    ? Math.max(0, Math.round(((message.finishedTs || Date.now()) - message.ts) / 1000))
+    : 0;
+  if (isWorking) {
+    const pill = document.createElement('span');
+    pill.className = 'nova-work-pill working';
+    const dot = document.createElement('span');
+    dot.className = 'nova-work-dot';
+    const txt = document.createElement('span');
+    txt.textContent = `Working… · ${elapsedSec}s`;
+    pill.append(dot, txt);
+    meta.append(pill);
+  } else if (message.error) {
+    const pill = document.createElement('span');
+    pill.className = 'nova-work-pill stopped';
+    pill.textContent = '✕ Stopped / Error';
+    meta.append(pill);
+  } else if (message.modes?.agent || message.tools?.length || message.steps?.length || message.sunoClips?.length || message.agentAudios?.length) {
+    const pill = document.createElement('span');
+    pill.className = 'nova-work-pill done';
+    pill.textContent = elapsedSec ? `✓ Done (${elapsedSec}s)` : '✓ Done';
+    meta.append(pill);
+  }
   return meta;
+}
+
+function workStatusBannerEl(message) {
+  if (!message.pending && !message.streaming) return null;
+  const runningTool = [...(message.tools || [])].reverse().find((t) => t.status === 'running');
+  const lastStep = message.steps?.length ? message.steps[message.steps.length - 1] : '';
+  const statusText = runningTool?.label || runningTool?.name || lastStep || (message.pending ? 'Soch raha hai & shuru kar raha hai…' : 'Jawab likh raha hai…');
+  const elapsedSec = message.ts ? Math.max(0, Math.round((Date.now() - message.ts) / 1000)) : 0;
+
+  const box = document.createElement('div');
+  box.className = 'nova-work-banner';
+  const dot = document.createElement('span');
+  dot.className = 'nova-work-dot';
+  const label = document.createElement('span');
+  label.className = 'nova-work-banner-text';
+  label.textContent = statusText;
+  const tm = document.createElement('span');
+  tm.className = 'nova-work-banner-time';
+  tm.textContent = `${elapsedSec}s`;
+  box.append(dot, label, tm);
+  return box;
 }
 
 function sourcesEl(sources) {
@@ -1821,6 +1866,9 @@ function buildMessage(message, index, isLast) {
   }
 
   card.append(metaRow(message, isLast));
+
+  const workBanner = workStatusBannerEl(message);
+  if (workBanner) card.append(workBanner);
 
   if (message.sources?.length) card.append(sourcesEl(message.sources));
   if (message.reasoning) card.append(reasoningEl(message.reasoning, Boolean(message.streaming)));
@@ -3056,6 +3104,15 @@ async function runChat(chat) {
     body.model = PROVIDERS[settings.provider].model;
   }
 
+  let workTicker = null;
+  const startWorkTicker = () => {
+    if (workTicker) return;
+    workTicker = setInterval(() => {
+      if (!assistant.pending && !assistant.streaming) return;
+      patchAssistant(chat, assistant);
+    }, 1000);
+  };
+  startWorkTicker();
   try {
     const response = await fetch('/api/chat', {
       method: 'POST',
@@ -3148,6 +3205,8 @@ async function runChat(chat) {
       if (/api key|401|unauthor/i.test(assistant.error)) refreshKeyStatus();
     }
   } finally {
+    if (workTicker) clearInterval(workTicker);
+    assistant.finishedTs = Date.now();
     assistant.pending = false;
     assistant.streaming = false;
     stream = null;
@@ -3208,6 +3267,11 @@ async function runAgent(chat) {
   }
 
   let aborted = false;
+  let workTicker = null;
+  workTicker = setInterval(() => {
+    if (!assistant.pending && !assistant.streaming) return;
+    patchAssistant(chat, assistant);
+  }, 1000);
   try {
     const response = await fetch('/api/agent', {
       method: 'POST',
@@ -3347,7 +3411,7 @@ async function runAgent(chat) {
       }
     }
 
-    if (!assistant.content && !assistant.error && !assistant.agentFiles.length && !assistant.agentImages.length) {
+    if (!assistant.content && !assistant.error && !assistant.agentFiles.length && !assistant.agentImages.length && !(assistant.sunoClips?.length) && !(assistant.agentAudios?.length)) {
       assistant.error = 'The agent finished without a reply. Try again or switch models.';
     }
   } catch (err) {
@@ -3361,6 +3425,8 @@ async function runAgent(chat) {
       if (/api key|401|unauthor/i.test(assistant.error)) refreshKeyStatus();
     }
   } finally {
+    if (workTicker) clearInterval(workTicker);
+    assistant.finishedTs = Date.now();
     if (!aborted) playCompletionSound(assistant.error ? 'error' : 'done');
     assistant.pending = false;
     assistant.streaming = false;
@@ -10716,6 +10782,21 @@ function patchAssistant(chat, assistant) {
 
   const node = els.messages.querySelector(`.msg.ai[data-index="${index}"]`);
   if (!node) return;
+
+  const oldMeta = node.querySelector('.msg-meta');
+  if (oldMeta) oldMeta.replaceWith(metaRow(assistant, index === chat.messages.length - 1));
+
+  const oldBanner = node.querySelector('.nova-work-banner');
+  const newBanner = workStatusBannerEl(assistant);
+  if (newBanner) {
+    if (oldBanner) oldBanner.replaceWith(newBanner);
+    else {
+      const mRow = node.querySelector('.msg-meta');
+      if (mRow) mRow.insertAdjacentElement('afterend', newBanner);
+    }
+  } else if (oldBanner) {
+    oldBanner.remove();
+  }
 
   if (assistant.sources?.length && !node.querySelector('.sources')) {
     const meta = node.querySelector('.msg-meta');

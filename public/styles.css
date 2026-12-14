@@ -978,6 +978,75 @@ svg {
   background: var(--panel-2);
 }
 
+.nova-work-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  margin-left: auto;
+}
+
+.nova-work-pill.working {
+  background: #132c1f;
+  color: #7ee7a8;
+  border: 1px solid #2b6e4a;
+}
+
+.nova-work-pill.done {
+  background: #14221b;
+  color: #7ecba1;
+  border: 1px solid #254b37;
+}
+
+.nova-work-pill.stopped {
+  background: #2b1416;
+  color: #f39a9a;
+  border: 1px solid #6b2b30;
+}
+
+.nova-work-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4ce38d;
+  animation: novaPulseDot 1.1s infinite ease-in-out;
+}
+
+@keyframes novaPulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+.nova-work-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  margin: 0 0 10px;
+  border: 1px solid #27593e;
+  border-radius: 10px;
+  background: #101d16;
+  color: #c5f3d7;
+  font-size: 12.5px;
+}
+
+.nova-work-banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nova-work-banner-time {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #82d9a6;
+}
+
 .agent-tool.running .tool-label {
   color: #d8b45a;
 }

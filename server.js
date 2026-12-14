@@ -14974,7 +14974,14 @@ async function runTool(name, args, root = WORKSPACE) {
         return 'Error: pehle complete lyrics [Verse 1], [Chorus] tags ke saath likho aur check karo.';
       }
 
+      const notifyStep = (label) => {
+        if (typeof args.__onStep === 'function' && label) args.__onStep(String(label));
+      };
+      notifyStep('Suno workspace "NOVA AI Music" ready kar raha hun…');
+      const workspaceId = await ensureSunoNovaWorkspace('NOVA AI Music').catch(() => '');
+
       if (coverAudioPath && !targetClipId) {
+        notifyStep('Uploaded song Suno Cover ke liye upload ho raha hai…');
         const info = await analyzeStudioMedia(coverAudioPath);
         const abs = resolveJobAudioPath(info.path || coverAudioPath);
         if (!abs || !existsSync(abs)) {
@@ -14986,8 +14993,7 @@ async function runTool(name, args, root = WORKSPACE) {
         targetClipId = await sunoUploadAudioForCover(rawBytes, path.basename(abs), mime);
       }
 
-      const workspaceId = await ensureSunoNovaWorkspace('NOVA AI Music').catch(() => '');
-
+      notifyStep(targetClipId ? 'Suno par Cover Song request bhej raha hun…' : 'Suno AI par naya song generate kar raha hun…');
       let createRes;
       if (targetClipId) {
         createRes = await callMcpJson('suno', 'audio-covers-create', {
@@ -15031,7 +15037,8 @@ async function runTool(name, args, root = WORKSPACE) {
       }
 
       let finalClips = [];
-      for (let round = 0; round < 4; round += 1) {
+      for (let round = 0; round < 6; round += 1) {
+        notifyStep(`Suno song render wait (check ${round + 1}/6)…`);
         const waitRes = await callMcpJson('suno', 'audio-wait', { ids: clipIds, until: 'complete' });
         const rawClips = Array.isArray(waitRes.data?.clips) ? waitRes.data.clips : (Array.isArray(waitRes.data) ? waitRes.data : []);
         if (rawClips.length) finalClips = rawClips;
@@ -15039,6 +15046,7 @@ async function runTool(name, args, root = WORKSPACE) {
         if (allDone) break;
         if (/complete/i.test(waitRes.text) && !/pending|submitted|queued/i.test(waitRes.text)) break;
       }
+      notifyStep('Suno track finalize & Chat link prepare kar raha hun…');
 
       const sunoDir = path.join(WORKSPACE, 'suno');
       await mkdir(sunoDir, { recursive: true });
@@ -15452,22 +15460,22 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
 
 async function agentFetch(url, options, res, step) {
   let lastErr = null;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
       const response = await fetch(url, options);
-      if (![429, 502, 503, 504].includes(response.status) || attempt === 3) return response;
+      if (![408, 429, 500, 502, 503, 504, 520, 522, 524].includes(response.status) || attempt === 4) return response;
       const detail = await response.text().catch(() => '');
       const match = /try again in ([\d.]+)\s*s/i.exec(detail);
       const wait = Math.min(20, Math.max(2, Math.ceil(Number(match?.[1]) || (attempt + 1) * 3)));
-      sse(res, { type: 'step', step, label: `Provider busy (${response.status}) — ${wait}s baad retry…` });
+      sse(res, { type: 'step', step, label: `Provider busy (${response.status}) — retry ${attempt + 1}/5 (${wait}s)…` });
       await sleep(wait * 1000);
     } catch (err) {
       lastErr = err;
       const msg = String(err?.message || err);
-      const retryable = /fetch failed|ECONNRESET|ETIMEDOUT|TimeoutError|network|socket/i.test(msg);
-      if (!retryable || attempt === 3) throw err;
-      const wait = Math.min(6, attempt + 1);
-      sse(res, { type: 'step', step, label: `Connection drop — ${wait}s baad dobara try…` });
+      const retryable = /fetch failed|ECONNRESET|ETIMEDOUT|TimeoutError|network|socket|aborted/i.test(msg);
+      if (!retryable || attempt === 4) throw err;
+      const wait = Math.min(8, (attempt + 1) * 2);
+      sse(res, { type: 'step', step, label: `Connection drop — retry ${attempt + 1}/5 (${wait}s)…` });
       await sleep(wait * 1000);
     }
   }
@@ -15540,9 +15548,10 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
   try {
     let nativeTools = true;
     let finalText = '';
+    const allToolResults = [];
 
-    for (let step = 1; step <= 16; step += 1) {
-      sse(res, { type: 'step', step, label: step === 1 ? 'Planning…' : `Working (step ${step})…` });
+    for (let step = 1; step <= 28; step += 1) {
+      sse(res, { type: 'step', step, label: step === 1 ? 'Kaam shuru ho raha hai…' : `Working (step ${step})…` });
 
       const requestBody = {
         model,
@@ -15660,6 +15669,9 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
               sse(res, { type: 'media_job', job: snap });
             }
           };
+          const onStepLabel = (lbl) => {
+            if (lbl && !res.writableEnded) sse(res, { type: 'step', step, label: String(lbl) });
+          };
           const toolArgs = needsChatContext
             ? {
                 ...call.args,
@@ -15667,15 +15679,23 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
                 ...(!call.args.chatId && payload.chatId ? { chatId: payload.chatId } : {}),
                 __renderApproved: isDoneRenderConfirm,
                 __onMediaJob: onMediaJobProgress,
+                __onStep: onStepLabel,
                 __agentCreds: { key, baseUrl: base, providerKeys: providerKeysFrom(req) },
               }
-            : { ...call.args, ...autoMediaArgs };
+            : { ...call.args, ...autoMediaArgs, __onStep: onStepLabel };
           const isVideoTool = ['generate_video', 'create_media_job', 'create_video_studio_project', 'render_video_job'].includes(call.name);
           const allowsVideoTool = !isVideoTool || explicitVideoIntent || (Boolean(call.args?.audioPath) && !isCoverAudioReq);
           let toolHeartbeat = null;
+          let tickCount = 0;
           if (!res.writableEnded) {
             toolHeartbeat = setInterval(() => {
-              if (!res.writableEnded) res.write(': ping\n\n');
+              tickCount += 1;
+              if (!res.writableEnded) {
+                res.write(': ping\n\n');
+                if (tickCount % 2 === 0) {
+                  sse(res, { type: 'step', step, label: `Still working (${TOOL_LABELS[call.name] || call.name} · ${tickCount * 15}s)…` });
+                }
+              }
             }, 15_000);
             toolHeartbeat.unref?.();
           }
@@ -15688,6 +15708,7 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
             if (toolHeartbeat) clearInterval(toolHeartbeat);
           }
           results.push(`${call.name}: ${result}`);
+          allToolResults.push(`${call.name}: ${result}`);
           for (const fileMatch of result.matchAll(/FILE:(.+)$/gm)) {
             const fullPath = fileMatch[1].trim();
             try {
@@ -15754,8 +15775,12 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
     }
 
     if (!finalText) {
-      sse(res, { type: 'error', error: 'The agent reached its step limit before finishing. Try a smaller request.' });
-      return res.end();
+      if (allToolResults.length) {
+        finalText = `Kaam ke steps complete ho gaye:\n\n${allToolResults.slice(-3).join('\n\n').slice(0, 3000)}`;
+      } else {
+        sse(res, { type: 'error', error: 'Agent jawab bina finish kiye ruk gaya — dubara try karein.' });
+        return res.end();
+      }
     }
 
     for (let i = 0; i < finalText.length; i += 36) {
