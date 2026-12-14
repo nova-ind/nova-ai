@@ -12500,6 +12500,11 @@ async function refreshLocalAiCard() {
     const d = await resp.json();
     const ollamaLabel = d.ollamaRunning ? 'Running' : (d.ollamaInstalled ? 'Stopped' : 'Not installed');
     if (badge) badge.textContent = `${d.totalRamGb || 12}GB RAM · Ollama: ${ollamaLabel}`;
+    const setupBtn = $('localSetupOllamaBtn');
+    if (setupBtn) {
+      setupBtn.hidden = Boolean(d.ollamaRunning);
+      setupBtn.textContent = d.ollamaInstalled ? '▶ Start Ollama' : '⬇ Download Ollama';
+    }
     const modelsArr = Array.isArray(d.installedChatModels) ? d.installedChatModels : [];
     if (detail) {
       detail.textContent = modelsArr.length
@@ -12598,15 +12603,38 @@ $('localActivateImageBtn')?.addEventListener('click', () => {
   syncAllStudioProviderSelects('local_sd');
   toast(`✅ 16:9 Offline Image activated: ${model}`);
 });
+$('localSetupOllamaBtn')?.addEventListener('click', async () => {
+  try {
+    const r = await fetch('/api/local/ollama-start', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.running) {
+      toast('✅ Ollama start ho gaya!');
+      await refreshLocalAiCard();
+      return;
+    }
+    if (d.downloadUrl) {
+      window.open(d.downloadUrl, '_blank', 'noopener,noreferrer');
+      toast('Ollama download page khul gaya — install karke "Refresh Status" dabayein');
+      return;
+    }
+    toast(`❌ ${d.error || 'Ollama start nahi hua'}`);
+  } catch (err) {
+    toast(`❌ ${err.message}`);
+  }
+});
 $('localPullChatBtn')?.addEventListener('click', async () => {
   const model = $('localChatPullSelect')?.value || 'qwen2.5-coder:7b';
+  const rawLocalUrl = ($('localOllamaUrlInput')?.value || '').trim();
+  const localBase = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/i.test(rawLocalUrl)
+    ? rawLocalUrl
+    : 'http://127.0.0.1:11434/v1';
   const btn = $('localPullChatBtn');
   if (btn) { btn.disabled = true; btn.textContent = `⏳ Pulling ${model}…`; }
   toast(`Ollama model download shuru: ${model} (thoda time lag sakta hai)…`);
   try {
     const resp = await fetch('/api/local/pull', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-upstream-base': localBase },
       body: JSON.stringify({ kind: 'chat', model }),
     });
     const data = await resp.json().catch(() => ({}));

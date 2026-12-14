@@ -69,6 +69,7 @@ import {
   getLocalAiStatus,
   callPythonWorker,
   pullOllamaModelCli,
+  startInstalledOllama,
   hfCacheDir,
 } from './lib/local-ai.js';
 import {
@@ -18389,8 +18390,9 @@ const server = http.createServer(async (req, res) => {
           const out = await callPythonWorker(__dirname, { action: 'download', repo }, 1800_000);
           return sendJson(res, 200, { ok: true, kind: 'image', repo, path: out.path });
         }
-        const status = await detectOllamaModels(baseUrlFrom(req));
-        if (status.running) {
+        const localTarget = isLocalProviderBase(baseUrlFrom(req)) ? baseUrlFrom(req) : 'http://127.0.0.1:11434/v1';
+        const status = await detectOllamaModels(localTarget);
+        if (status.running && status.isOllama) {
           const pullResp = await fetch(`${status.host}/api/pull`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -18408,6 +18410,11 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         return sendJson(res, 502, { error: err.message || 'Offline model download failed.' });
       }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local/ollama-start') {
+      const result = await startInstalledOllama();
+      return sendJson(res, result.ok ? 200 : 400, result);
     }
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/servers') {
