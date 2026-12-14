@@ -1791,6 +1791,30 @@ function buildMessage(message, index, isLast) {
       names.textContent = message.files.map((f) => `📎 ${f.name}`).join('  ·  ');
       bubble.append(names);
     }
+    if (message.mediaFiles?.length) {
+      for (const m of message.mediaFiles) {
+        if (m.kind === 'audio' && m.path) {
+          const cardWrap = document.createElement('div');
+          cardWrap.className = 'chat-audio-card';
+          cardWrap.style.marginTop = '8px';
+          const hdr = document.createElement('div');
+          hdr.className = 'chat-audio-head';
+          hdr.textContent = `🎵 Uploaded Track · ${m.name || m.path}`;
+          const aud = document.createElement('audio');
+          aud.controls = true;
+          aud.preload = 'metadata';
+          aud.src = `/api/file?path=${encodeURIComponent(m.path)}`;
+          cardWrap.append(hdr, aud);
+          bubble.append(cardWrap);
+        } else {
+          const names = document.createElement('div');
+          names.className = 'msg-meta';
+          names.style.marginTop = '6px';
+          names.textContent = `📎 ${m.name || m.path}`;
+          bubble.append(names);
+        }
+      }
+    }
     card.append(bubble);
     if (!message.pending) card.append(messageActions(message, index, isLast, true));
     return wrap;
@@ -1824,6 +1848,63 @@ function buildMessage(message, index, isLast) {
       body.innerHTML = renderMarkdown(message.content || '');
     }
     card.append(body);
+    const playAudios = [];
+    const seenAudioUrl = new Set();
+    const pushAudioItem = (url, title, pathVal = '') => {
+      const cleanUrl = String(url || '').trim();
+      if (!cleanUrl) return;
+      const dedupKey = cleanUrl.toLowerCase();
+      if (seenAudioUrl.has(dedupKey)) return;
+      seenAudioUrl.add(dedupKey);
+      playAudios.push({ url: cleanUrl, title: title || 'Suno Song.mp3', path: pathVal });
+    };
+    for (const f of message.agentFiles || []) {
+      if (/\.(mp3|wav|m4a|ogg|aac)$/i.test(String(f?.path || ''))) {
+        pushAudioItem(f.url, String(f.path).split('/').pop(), f.path);
+      }
+    }
+    for (const a of message.agentAudios || []) {
+      pushAudioItem(a?.url, a?.title, a?.path);
+    }
+    if (playAudios.length) {
+      const list = document.createElement('div');
+      list.className = 'chat-audio-list';
+      for (const item of playAudios) {
+        const aCard = document.createElement('div');
+        aCard.className = 'chat-audio-card';
+        const head = document.createElement('div');
+        head.className = 'chat-audio-head';
+        head.textContent = `🎵 ${item.title}`;
+        const aud = document.createElement('audio');
+        aud.controls = true;
+        aud.preload = 'metadata';
+        aud.src = item.url;
+        const actions = document.createElement('div');
+        actions.className = 'chat-audio-actions';
+        const dl = document.createElement('a');
+        dl.className = 'ghost-btn';
+        dl.href = `${item.url}${item.url.includes('?') ? '&' : '?'}download=1`;
+        dl.download = item.title || 'suno-song.mp3';
+        dl.textContent = '⬇ Download MP3';
+        actions.append(dl);
+        const studioShortcut = document.createElement('button');
+        studioShortcut.type = 'button';
+        studioShortcut.className = 'ghost-btn';
+        studioShortcut.textContent = '🎬 Video Studio me kholo';
+        studioShortcut.addEventListener('click', () => {
+          const songPath = item.path || item.url;
+          settings.songPath = songPath;
+          if (els.songPath) els.songPath.value = songPath;
+          saveSettings();
+          openStudio();
+          toast('Song Video Studio me load ho gaya!');
+        });
+        actions.append(studioShortcut);
+        aCard.append(head, aud, actions);
+        list.append(aCard);
+      }
+      card.append(list);
+    }
   }
 
   if (!message.pending && !message.streaming) card.append(messageActions(message, index, isLast));
@@ -2721,7 +2802,8 @@ async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
   const hasAudio = Boolean(audio || uploadedMediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video') || lastUser?.mediaFiles?.some((m) => m.kind === 'audio' || m.kind === 'video'));
   const wantsImage = wantsImageRequest(text);
   const wantsAiClip = wantsAiVideoClipRequest(text);
-  const wantsVideoEdit = wantsVideoRequest(text, hasAudio);
+  const wantsSunoSong = wantsSunoSongRequest(text, hasAudio);
+  const wantsVideoEdit = !wantsSunoSong && wantsVideoRequest(text, hasAudio);
   const hasActiveStudioJob = Boolean(mediaJobs.find((j) => j.chatId === chat.id || j.id === studioState.jobId));
   const wantsDoneRender = hasActiveStudioJob && /\b(done|render\s+karo|render\s+now|final\s+banao|final\s+video|export\s+mp4)\b/i.test(String(text || ''));
   const wantsEditorAction = /\b(b-?roll|caption|captions|template|templates|timeline|video\s+studio)\b/i.test(String(text || ''))
@@ -2729,19 +2811,19 @@ async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
   const wantsCoding = wantsCodingRequest(text) || wantsAgentOpsRequest(text);
 
   // Image prompt ("photo banao", "image banao") — directly generate image in the same chat.
-  if (wantsImage && !wantsAiClip && !wantsVideoEdit) {
+  if (wantsImage && !wantsAiClip && !wantsVideoEdit && !wantsSunoSong) {
     await generateImage(chat, text);
     return;
   }
 
   // "ai video banao" -> seedha AI video generate kare (story/song video editing start NA kare).
-  if (wantsAiClip && !wantsVideoEdit) {
+  if (wantsAiClip && !wantsVideoEdit && !wantsSunoSong) {
     await generateVideo(chat, text, lastUser?.images?.[0] || '');
     return;
   }
 
-  // Antigravity Real-Tool Video Editing: MP3 Song Video, Story Video, Templates, B-Roll, Captions & Done Render!
-  if (wantsVideoEdit || wantsDoneRender || wantsEditorAction) {
+  // Suno MCP MP3 Song / Cover Song OR Antigravity Pro Video Editing -> always route to runAgent (even when Coding is OFF).
+  if (wantsSunoSong || wantsVideoEdit || wantsDoneRender || wantsEditorAction) {
     await runAgent(chat);
     return;
   }
@@ -2835,12 +2917,27 @@ function wantsAiVideoClipRequest(text) {
   return hasVideoNoun.test(value) && createVerb.test(value);
 }
 
+// Suno MCP MP3 Song / Track / Cover Song intent (bina "video/reel" maange song banana).
+function wantsSunoSongRequest(text, hasAudio = false) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (isConversationalQuestionOrChat(value)) return false;
+  if (/\b(video|videos|reel|reels|shorts|movie|visualizer|timeline|clip|clips)\b/i.test(value)) return false;
+  const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|compose|produce|cover|remix)\b/i;
+  const songNoun = /\b(mp3|song|siong|gaana|gana|geet|track|music|bhajan|rap|lofi|qawwali|ghazal|anthem|cover\s*song|suno)\b/i;
+  if (hasAudio && /\b(cover|remix|remake|song|gaana|mp3|track|suno)\b/i.test(value) && createVerb.test(value)) {
+    return true;
+  }
+  return songNoun.test(value) && createVerb.test(value);
+}
+
 // Multi-scene video editing tabhi jab user song video, story video ya video editing bole (ya MP3 attached ho).
 function wantsVideoRequest(text, hasAudio = false) {
   const value = String(text || '').trim();
   if (!value && !hasAudio) return false;
   if (isConversationalQuestionOrChat(value)) return false;
   if (wantsAiVideoClipRequest(value)) return false;
+  if (wantsSunoSongRequest(value, hasAudio)) return false;
   const createVerb = /\b(bana\s*do|bana\s*de|bana\s*dein|banao|bnao|bno|banayein|banaye|create|make|generate|render|edit|editing)\b/i;
   if (hasAudio) {
     return /\b(video|reel|reels|shorts|song|gaana|geet|visualizer|edit)\b/i.test(value) && createVerb.test(value);
@@ -3012,6 +3109,7 @@ async function runAgent(chat) {
     steps: [],
     tools: [],
     agentFiles: [],
+    agentAudios: [],
     agentImages: [],
     modes,
     pending: true,
@@ -3125,6 +3223,13 @@ async function runAgent(chat) {
           }
           case 'file':
             assistant.agentFiles.push({ path: event.path, url: event.url });
+            schedulePaint(chat, assistant);
+            break;
+          case 'audio':
+            assistant.agentAudios = assistant.agentAudios || [];
+            if (event.url && !assistant.agentAudios.some((a) => a.url === event.url)) {
+              assistant.agentAudios.push({ url: event.url, title: event.title || 'Suno Song.mp3', path: event.path || '' });
+            }
             schedulePaint(chat, assistant);
             break;
           case 'image':

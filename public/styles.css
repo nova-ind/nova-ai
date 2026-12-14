@@ -2049,6 +2049,51 @@ video:-webkit-full-screen {
   display: none !important;
 }
 
+.chat-audio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.chat-audio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #2b323d;
+  border-radius: 12px;
+  background: #12161d;
+}
+
+.chat-audio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e6edf5;
+}
+
+.chat-audio-card audio {
+  width: 100%;
+  height: 36px;
+}
+
+.chat-audio-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chat-audio-actions .ghost-btn,
+.chat-audio-actions a.ghost-btn {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  text-decoration: none;
+}
+
 .field {
   display: flex;
   flex-direction: column;
