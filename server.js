@@ -64,6 +64,7 @@ import {
   LOCAL_CHAT_MODELS,
   LOCAL_IMAGE_MODELS,
   isLocalProviderBase,
+  ollamaRootFromBase,
   detectOllamaModels,
   generateLocalOfflineImages,
   getLocalAiStatus,
@@ -870,7 +871,16 @@ async function memoryContext() {
   return chunks.join('\n\n');
 }
 
-async function buildSystem(modes, results) {
+async function buildSystem(modes, results, localCompact = false) {
+  if (localCompact && !modes.search) {
+    const chunks = [
+      BASE_PERSONA,
+      `Current date: ${new Date().toISOString().slice(0, 10)}.`,
+    ];
+    if (modes.fun) chunks.push('Personality: warm, polite and cheerful — always address the user with "आप / aap".');
+    if (modes.think) chunks.push('Think step by step concisely, then give the final answer.');
+    return chunks.join('\n\n');
+  }
   const chunks = [
     BASE_PERSONA,
     `Current date: ${new Date().toISOString().slice(0, 10)}.`,
@@ -987,47 +997,101 @@ async function handleChat(req, res, key) {
     if (query) results = await webSearch(query);
   }
 
-  const builtSystem = await buildSystem(modes, results);
+  const base = baseUrlFrom(req);
+  const isLocalUpstream = isLocalProviderBase(base);
+  const effectiveKey = key || (isLocalUpstream ? 'ollama' : '');
+  const wantsSongsPrompt = /\b(song|lyrics|bhajan|gaana|geet|shayari|poem|gaane)\b|[\u0900-\u097F]*(?:गाना|गीत|भजन|लिरिक्स|शायरी)/.test(lastText);
+
+  const builtSystem = await buildSystem(modes, results, isLocalUpstream && !wantsSongsPrompt);
   const system = typeof payload.system === 'string' && payload.system.trim()
     ? `${payload.system.trim()}\n\n${builtSystem}`
     : builtSystem;
 
-  const base = baseUrlFrom(req);
-  const isLocalUpstream = isLocalProviderBase(base);
-  const effectiveKey = key || (isLocalUpstream ? 'ollama' : '');
-
+  const cleanHistory = sanitizeMessagesForModel(messages, isMcpConnected('suno'));
+  const outboundMessages = [{ role: 'system', content: system }, ...cleanHistory];
   const upstreamBody = {
     model,
     stream: true,
     temperature,
-    max_tokens: maxTokens,
+    max_tokens: isLocalUpstream ? Math.min(1536, maxTokens) : maxTokens,
     ...(!isLocalUpstream && !modes.think ? { chat_template_kwargs: { enable_thinking: false } } : {}),
-    messages: [{ role: 'system', content: system }, ...sanitizeMessagesForModel(messages, isMcpConnected('suno'))],
+    messages: outboundMessages,
   };
+
+  if (isLocalUpstream) {
+    // Free SD-Turbo / Small-SD RAM so 12 GB PC never crashes WebView2 when loading Ollama.
+    callPythonWorker(__dirname, { action: 'unload' }, 2500).catch(() => {});
+  }
 
   const controller = new AbortController();
   req.on('close', () => controller.abort());
 
   let upstream;
+  let usedOllamaNative = false;
   let lastFetchErr = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      upstream = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-          authorization: `Bearer ${effectiveKey}`,
+  const ollamaRoot = isLocalUpstream ? ollamaRootFromBase(base) : '';
+  if (isLocalUpstream && ollamaRoot) {
+    await unloadOllamaModels(model, ollamaRoot);
+    const callNativeOllama = async () => fetch(`${ollamaRoot}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        stream: true,
+        keep_alive: '15m',
+        options: {
+          num_ctx: 4096,
+          num_gpu: 0,
+          num_predict: Math.min(1536, maxTokens),
+          temperature,
         },
-        body: JSON.stringify(upstreamBody),
-        signal: controller.signal,
-      });
-      lastFetchErr = null;
-      break;
+        messages: outboundMessages.map((m) => ({
+          role: m.role,
+          content: typeof m.content === 'string' ? m.content : plainText(m.content || ''),
+        })),
+      }),
+      signal: controller.signal,
+    });
+    try {
+      let nativeResp;
+      try {
+        nativeResp = await callNativeOllama();
+      } catch (firstErr) {
+        if (controller.signal.aborted) return;
+        const started = await startInstalledOllama().catch(() => ({ ok: false }));
+        if (started?.ok) nativeResp = await callNativeOllama();
+        else throw firstErr;
+      }
+      if (nativeResp && nativeResp.status !== 404 && nativeResp.status !== 405) {
+        upstream = nativeResp;
+        usedOllamaNative = true;
+      }
     } catch (err) {
-      lastFetchErr = err;
       if (controller.signal.aborted) return;
-      if (attempt === 0) await sleep(350);
+      lastFetchErr = err;
+    }
+  }
+
+  if (!upstream) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        upstream = await fetch(`${base}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'text/event-stream',
+            authorization: `Bearer ${effectiveKey}`,
+          },
+          body: JSON.stringify(upstreamBody),
+          signal: controller.signal,
+        });
+        lastFetchErr = null;
+        break;
+      } catch (err) {
+        lastFetchErr = err;
+        if (controller.signal.aborted) return;
+        if (attempt === 0) await sleep(350);
+      }
     }
   }
   if (lastFetchErr) {
@@ -1071,6 +1135,30 @@ async function handleChat(req, res, key) {
       while ((newline = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
+        if (!line) continue;
+
+        if (usedOllamaNative) {
+          let json;
+          try {
+            json = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (json.error) {
+            sse(res, { type: 'error', error: String(json.error) });
+            finished = true;
+            break;
+          }
+          const content = typeof json?.message?.content === 'string' ? json.message.content : '';
+          const reasoning = typeof json?.message?.thinking === 'string' ? json.message.thinking : '';
+          if (content || reasoning) sse(res, { type: 'delta', content, reasoning });
+          if (json.done) {
+            finished = true;
+            sse(res, { type: 'done', finishReason: json.done_reason || 'stop' });
+          }
+          continue;
+        }
+
         if (!line.startsWith('data:')) continue;
 
         const data = line.slice(5).trim();
@@ -1197,7 +1285,7 @@ const MEDIA_MODEL_CATALOG = {
   video: FREE_MEDIA_MODELS.video,
 };
 
-async function polishImagePrompt(rawPrompt, keys = {}) {
+async function polishImagePrompt(rawPrompt, keys = {}, options = {}) {
   const clean = String(rawPrompt || '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const hasNonAscii = /[^\x20-\x7E]/.test(clean);
@@ -1223,8 +1311,8 @@ async function polishImagePrompt(rawPrompt, keys = {}) {
           max_tokens: 140,
           chat_template_kwargs: { enable_thinking: false },
         },
-        12_000,
-        1,
+        options.provider === 'local_sd' ? 5_000 : 12_000,
+        options.provider === 'local_sd' ? 0 : 1,
       );
       const out = String(resp?.choices?.[0]?.message?.content || '').trim().replace(/^["']|["']$/g, '');
       if (out && out.length >= 12 && !/[\u0900-\u097F]/.test(out)) enriched = out;
@@ -1241,11 +1329,13 @@ async function handleImagine(req, res, url) {
   }
 
   const keys = providerKeysFrom(req);
-  const prompt = (await polishImagePrompt(rawInputPrompt, keys)).slice(0, 700) || rawInputPrompt;
-
   const style = IMAGE_STYLES[url.searchParams.get('style')] ?? '';
   const model = (url.searchParams.get('model') || DEFAULT_IMAGE_MODEL).trim().slice(0, 120);
-  const provider = (url.searchParams.get('provider') || DEFAULT_IMAGE_PROVIDER).trim().slice(0, 40);
+  const rawProv = (url.searchParams.get('provider') || DEFAULT_IMAGE_PROVIDER).trim().slice(0, 40);
+  const inferredProv = inferImageProviderFromModel(model);
+  const provider = (!rawProv || rawProv === 'auto') && inferredProv === 'local_sd' ? 'local_sd' : rawProv;
+  const prompt = (await polishImagePrompt(rawInputPrompt, keys, { provider })).slice(0, 700) || rawInputPrompt;
+
   const ratio = url.searchParams.get('ratio') === '9:16' || url.searchParams.get('ratio') === '1:1'
     ? url.searchParams.get('ratio')
     : '16:9';
@@ -1341,7 +1431,26 @@ function imageContentType(bytes) {
  * ------------------------------------------------------------------------- */
 const IMAGINE_JOBS_FILE = path.join(WORKSPACE, 'imagine-jobs.json');
 const imagineJobs = new Map();
-const SLOW_IMAGE_PROVIDERS = new Set(['arena', 'chatgpt']);
+const SLOW_IMAGE_PROVIDERS = new Set(['arena', 'chatgpt', 'local_sd']);
+
+async function unloadOllamaModels(exceptModel = '', ollamaRoot = 'http://127.0.0.1:11434') {
+  try {
+    const psResp = await fetch(`${ollamaRoot}/api/ps`, { signal: AbortSignal.timeout(1200) });
+    if (!psResp.ok) return;
+    const ps = await psResp.json().catch(() => ({}));
+    const keep = String(exceptModel || '').trim().toLowerCase();
+    for (const m of Array.isArray(ps?.models) ? ps.models : []) {
+      const name = String(m?.name || m?.model || '').trim();
+      if (!name || (keep && name.toLowerCase() === keep)) continue;
+      await fetch(`${ollamaRoot}/api/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: name, keep_alive: 0 }),
+        signal: AbortSignal.timeout(2500),
+      }).catch(() => {});
+    }
+  } catch { /* ignore when ollama off */ }
+}
 
 function imagineJobView(job) {
   return {
@@ -1391,7 +1500,12 @@ async function updateImagineJob(id, patch) {
 
 async function runImagineJob(job) {
   try {
-    await updateImagineJob(job.id, { status: 'assets', step: 'Processing your images…', error: '' });
+    if (job.provider === 'local_sd') {
+      await updateImagineJob(job.id, { status: 'assets', step: `Offline ${job.model || 'SD'} 16:9 image bana raha hai (CPU par ~1–3 min)…`, error: '' });
+      await unloadOllamaModels('');
+    } else {
+      await updateImagineJob(job.id, { status: 'assets', step: 'Processing your images…', error: '' });
+    }
     const { images = [] } = await generateImageSmart(job.prompt, {
       provider: job.provider,
       model: job.model,

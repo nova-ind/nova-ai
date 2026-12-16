@@ -2930,7 +2930,9 @@ async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
   }
 
   // Jab Coding toggle ON ho tabhi coding agent / workspace tools chalenge (off ho to sirf chat).
-  if (codingEnabled && !isPureCreativeWritingPrompt(text) && (wantsCoding || Boolean(lastUser?.files?.length) || !isConversationalQuestionOrChat(text))) {
+  // Local Ollama 12GB PC par normal chat ko heavy 45-tool Agent loop me mat bhejo.
+  const isLocalChat = isLocalUpstreamSelected();
+  if (codingEnabled && !isPureCreativeWritingPrompt(text) && (wantsCoding || Boolean(lastUser?.files?.length) || (!isLocalChat && !isConversationalQuestionOrChat(text)))) {
     await runAgent(chat);
   } else {
     await runChat(chat);
