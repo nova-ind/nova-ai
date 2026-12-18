@@ -348,6 +348,17 @@ const els = {
   studioVizGrid: $('studioVizGrid'),
   studioVizRenderBtn: $('studioVizRenderBtn'),
   studioVizState: $('studioVizState'),
+  studioCppState: $('studioCppState'),
+  studioCppPreset: $('studioCppPreset'),
+  studioCppRes: $('studioCppRes'),
+  studioCppFps: $('studioCppFps'),
+  studioCppDuration: $('studioCppDuration'),
+  studioCppCode: $('studioCppCode'),
+  studioCppRenderBtn: $('studioCppRenderBtn'),
+  studioCppTimelineBtn: $('studioCppTimelineBtn'),
+  studioCppNote: $('studioCppNote'),
+  studioCppResultBox: $('studioCppResultBox'),
+  studioCppPreview: $('studioCppPreview'),
   studioLayoutBtn: $('studioLayoutBtn'),
   studioLayoutMenu: $('studioLayoutMenu'),
   studioTogglePanel: $('studioTogglePanel'),
@@ -1953,6 +1964,66 @@ function buildMessage(message, index, isLast) {
       }
       card.append(list);
     }
+    const playVideos = [];
+    for (const f of message.agentFiles || []) {
+      if (/\.(mp4|webm|mov)$/i.test(String(f?.path || '')) && f?.url) {
+        playVideos.push({ url: f.url, title: String(f.path).split('/').pop(), path: f.path });
+      }
+    }
+    if (playVideos.length) {
+      const vList = document.createElement('div');
+      vList.className = 'chat-audio-list';
+      for (const item of playVideos) {
+        const vCard = document.createElement('div');
+        vCard.className = 'chat-audio-card';
+        const head = document.createElement('div');
+        head.className = 'chat-audio-head';
+        head.textContent = `🎬 ${item.title}`;
+        const vid = document.createElement('video');
+        vid.controls = true;
+        vid.preload = 'metadata';
+        vid.src = item.url;
+        vid.style.cssText = 'width:100%;max-height:300px;border-radius:10px;background:#000;margin-top:6px;';
+        const actions = document.createElement('div');
+        actions.className = 'chat-audio-actions';
+        const dl = document.createElement('a');
+        dl.className = 'ghost-btn';
+        dl.href = `${item.url}${item.url.includes('?') ? '&' : '?'}download=1`;
+        dl.download = item.title || 'nova-video.mp4';
+        dl.textContent = '⬇ Download MP4';
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'ghost-btn';
+        editBtn.textContent = '✨ Studio me Edit / FX lagayein';
+        editBtn.addEventListener('click', async () => {
+          try {
+            const resp = await fetch('/api/video-studio/draft', {
+              method: 'POST',
+              headers: apiHeaders(),
+              body: JSON.stringify({
+                prompt: `Edit: ${item.title}`,
+                type: 'story',
+                studio: true,
+                sourceAssets: [{ kind: 'video', path: item.path, name: item.title }],
+              }),
+            });
+            const created = await resp.json().catch(() => ({}));
+            if (!resp.ok || !created.id) throw new Error(created.error || 'Studio project nahi bana');
+            studioState.jobId = created.id;
+            await loadMediaJobs();
+            openStudio();
+            renderStudioDashboard();
+            toast('Video Timeline me load ho gaya — Bounce/Flicker/FX lagakar Export karein!');
+          } catch (err) {
+            toast(err?.message || 'Studio load fail');
+          }
+        });
+        actions.append(dl, editBtn);
+        vCard.append(head, vid, actions);
+        vList.append(vCard);
+      }
+      card.append(vList);
+    }
     const sunoClips = Array.isArray(message.sunoClips) ? message.sunoClips : [];
     if (sunoClips.length) {
       const sList = document.createElement('div');
@@ -2911,20 +2982,21 @@ async function handleUserTurn(chat, text, audio, uploadedMediaFiles = []) {
     && !/\b(kya\s+hai|explain)\b/i.test(String(text || ''));
   const wantsCoding = wantsCodingRequest(text) || wantsAgentOpsRequest(text);
 
+  const wantsCppVideo = /\b(c\+\+|cpp|nova_gfx)\b/i.test(text) && (wantsAiClip || wantsVideoEdit || /\b(video|vido|vidio|animation|cartoon|loop|render|bana|bna|create|make)\b/i.test(text));
   // Image prompt ("photo banao", "image banao") — directly generate image in the same chat.
-  if (wantsImage && !wantsAiClip && !wantsVideoEdit && !wantsSunoSong) {
+  if (wantsImage && !wantsAiClip && !wantsVideoEdit && !wantsSunoSong && !wantsCppVideo) {
     await generateImage(chat, text);
     return;
   }
 
   // "ai video banao" -> seedha AI video generate kare (story/song video editing start NA kare).
-  if (wantsAiClip && !wantsVideoEdit && !wantsSunoSong) {
+  if (wantsAiClip && !wantsVideoEdit && !wantsSunoSong && !wantsCppVideo) {
     await generateVideo(chat, text, lastUser?.images?.[0] || '');
     return;
   }
 
-  // Suno MCP MP3 Song / Cover Song OR Antigravity Pro Video Editing -> always route to runAgent (even when Coding is OFF).
-  if (wantsSunoSong || wantsVideoEdit || wantsDoneRender || wantsEditorAction) {
+  // Suno MCP MP3 Song / Cover Song OR Antigravity Pro Video Editing OR C++ Video -> always route to runAgent (even when Coding is OFF).
+  if (wantsSunoSong || wantsVideoEdit || wantsDoneRender || wantsEditorAction || wantsCppVideo) {
     await runAgent(chat);
     return;
   }
@@ -4734,11 +4806,12 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   const hasFinalMode = Boolean(job?.outputUrl && els.studioPreview?.dataset?.mode === 'final');
   const onlyUnbaked = options?.onlyUnbaked !== undefined ? Boolean(options.onlyUnbaked) : hasFinalMode;
   const fxTrackInactive = Boolean(job && typeof studioTrackList === 'function' && studioTrackList(job).some((t) => t.type === 'fx' && t.muted));
+  const bakedFx = new Set(Array.isArray(job?.renderedFx) ? job.renderedFx.map((x) => String(x).toLowerCase()) : []);
   const renderedFx = new Set(Array.isArray(job?.fx) ? job.fx.map((x) => String(x).toLowerCase()) : []);
   const fxIds = new Set();
   if (!fxTrackInactive) {
     const sourceGlobal = onlyUnbaked
-      ? [...studioState.fx].map((x) => String(x).toLowerCase()).filter((x) => !renderedFx.has(x))
+      ? [...studioState.fx].map((x) => String(x).toLowerCase()).filter((x) => !bakedFx.has(x))
       : (studioState.fx.size ? [...studioState.fx] : [...renderedFx]);
     for (const gid of sourceGlobal) {
       if (gid) fxIds.add(String(gid).toLowerCase());
@@ -4768,27 +4841,34 @@ function syncStudioLiveEffectsPreview(currentTime = 0, activeScene = null, optio
   const vizEnabled = Boolean(activeVizCfg?.enabled);
   const hasMusicAudio = Boolean(studioAudioSelection().mainAudio?.path || job?.audioPath);
   const jobIsStoryLike = ['story', 'cartoon', 'meme'].includes(String(job?.type || ''));
-  const allowsBeatViz = vizEnabled || (job ? (['song', 'visualizer'].includes(String(job.type || '')) || (Boolean(job.audioPath) && !jobIsStoryLike)) : hasMusicAudio);
+  const hasExplicitBeatSel = Boolean(
+    visSet.has('bounce') || visSet.has('shake') || visSet.has('flicker')
+    || visSet.has('pulse') || visSet.has('glowpulse') || visSet.has('chroma')
+    || fxIds.has('shake') || fxIds.has('flicker') || /beat_/i.test(motionId)
+  );
+  const allowsBeatViz = vizEnabled || hasExplicitBeatSel || (job ? (['song', 'visualizer'].includes(String(job.type || '')) || (Boolean(job.audioPath) && !jobIsStoryLike)) : hasMusicAudio);
 
   const moodSrc = [job?.songGenre, job?.mood, job?.songProfile?.visualStyle, job?.prompt, job?.audioName].filter(Boolean).join(' ').toLowerCase();
   const isCalmSong = /\b(bhakti|bhajan|aarti|kirtan|chalisa|mantra|devotional|shiva|mahadev|krishna|radha|ram|hanuman|sufi|qawwali|classical|raag|lofi|sad|emotional|romantic|meditation|peaceful|nature|story)\b/i.test(moodSrc)
     && !/\b(drill|trap|rap|hip[- ]?hop|phonk|bhangra|edm|club|party|shake|808|flicker)\b/i.test(moodSrc);
 
   let kickMode = vizEnabled
-    ? String(activeVizCfg?.kickMode || (isCalmSong ? 'none' : 'bounce_flicker'))
+    ? String(activeVizCfg?.kickMode || (isCalmSong && !hasExplicitBeatSel ? 'none' : 'bounce_flicker'))
     : !allowsBeatViz
       ? 'none'
-      : String(job?.visualizerConfig?.kickMode || (
+      : String(
         (fxIds.has('shake') || visSet.has('shake') || /kick_shake|drill|jitter|drop|tandav/i.test(motionId))
           ? 'shake_flicker'
-          : (visSet.has('bounce')
-            ? (visSet.has('flicker') ? 'bounce_flicker' : 'bounce')
-            : (isCalmSong ? 'none' : (/drill|trap|rap|phonk|edm|club|bhangra/i.test(moodSrc) ? 'shake_flicker' : 'none')))
-      ));
+          : (visSet.has('bounce') || visSet.has('pulse')
+            ? ((visSet.has('flicker') || visSet.has('glowpulse') || fxIds.has('flicker')) ? 'bounce_flicker' : 'bounce')
+            : (visSet.has('flicker') || visSet.has('glowpulse') || fxIds.has('flicker')
+              ? 'flicker'
+              : (job?.visualizerConfig?.kickMode || (isCalmSong ? 'none' : (/drill|trap|rap|phonk|edm|club|bhangra/i.test(moodSrc) ? 'shake_flicker' : 'none')))))
+      );
 
   const wantsShake = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'shake' || fxIds.has('shake') || visSet.has('shake'));
-  const wantsBounce = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || visSet.has('bounce'));
-  const wantsFlicker = allowsBeatViz && (/flicker/i.test(kickMode) || visSet.has('flicker') || fxIds.has('flicker') || visSet.has('glowpulse') || visSet.has('pulse'));
+  const wantsBounce = allowsBeatViz && (kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || visSet.has('bounce') || visSet.has('pulse'));
+  const wantsFlicker = allowsBeatViz && (/flicker/i.test(kickMode) || visSet.has('flicker') || fxIds.has('flicker') || visSet.has('glowpulse'));
   const chromaOn = allowsBeatViz && (visSet.has('chroma') || visSet.has('glitch'));
 
   let punch = 0;
@@ -5228,9 +5308,8 @@ async function exportStudioMedia() {
     bgmPath: extraBgm?.path || undefined,
     fx: [...studioState.fx],
     transitions: [...studioState.transitions],
-    visualizers: (job.type === 'song' || job.type === 'visualizer' || job.visualizerConfig?.enabled || studioState.vizConfig?.enabled)
-      ? [...studioState.visualizers]
-      : [...studioState.visualizers].filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v)),
+    visualizers: [...studioState.visualizers],
+    visualizerConfig: studioState.vizConfig ? { ...studioState.vizConfig } : undefined,
     audioFx: [...studioState.audioFx],
     motionFx: [...studioState.motionFx],
     textOverlays: [...studioState.textOverlays],
@@ -6069,8 +6148,16 @@ function studioChips(container, values, selectedSet, group) {
         if (els.studioAudioFxCount) els.studioAudioFxCount.textContent = `${selectedSet.size} active`;
         syncActiveJobEffectsPatch({ audioFx: [...selectedSet] });
       } else if (group === 'visualizers') {
+        const kickSel = [];
+        if (selectedSet.has('shake')) kickSel.push('shake');
+        else if (selectedSet.has('bounce') || selectedSet.has('pulse')) kickSel.push('bounce');
+        if (selectedSet.has('flicker') || selectedSet.has('glowpulse')) kickSel.push('flicker');
+        if (studioState.vizConfig) {
+          studioState.vizConfig.kickMode = kickSel.join('_') || (studioState.vizConfig.enabled ? 'bounce_flicker' : 'none');
+          studioState.vizConfig.flicker = selectedSet.has('flicker') || selectedSet.has('glowpulse');
+        }
         syncStudioLiveEffectsPreview(studioPlayheadTime());
-        syncActiveJobEffectsPatch({ visualizers: [...selectedSet] });
+        syncActiveJobEffectsPatch({ visualizers: [...selectedSet], visualizerConfig: studioState.vizConfig ? { ...studioState.vizConfig } : undefined });
       }
     });
     container.append(chip);
@@ -8126,9 +8213,8 @@ function studioPayload() {
     bgmPath: extraBgm?.path || null,
     fx: [...studioState.fx],
     transitions: [...studioState.transitions],
-    visualizers: (type === 'song' || type === 'visualizer' || studioState.vizConfig?.enabled)
-      ? [...studioState.visualizers]
-      : [...studioState.visualizers].filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v)),
+    visualizers: [...studioState.visualizers],
+    visualizerConfig: studioState.vizConfig ? { ...studioState.vizConfig } : undefined,
     audioFx: [...studioState.audioFx],
     motionFx: [...studioState.motionFx],
     textOverlays: [...studioState.textOverlays],
@@ -8172,9 +8258,8 @@ async function renderStudioVideo() {
       bgmPath: extraBgm?.path || null,
       fx: [...studioState.fx],
       transitions: [...studioState.transitions],
-      visualizers: (reuse.type === 'song' || reuse.type === 'visualizer' || reuse.visualizerConfig?.enabled || studioState.vizConfig?.enabled)
-        ? [...studioState.visualizers]
-        : [...studioState.visualizers].filter((v) => !['bounce', 'shake', 'flicker', 'eqbars', 'wavelength'].includes(v)),
+      visualizers: [...studioState.visualizers],
+      visualizerConfig: studioState.vizConfig ? { ...studioState.vizConfig } : undefined,
       audioFx: [...studioState.audioFx],
       motionFx: [...studioState.motionFx],
       textOverlays: [...studioState.textOverlays],
@@ -12658,6 +12743,99 @@ els.studioVizPreviewBtn?.addEventListener('click', () => {
   if (!studioState.playing) toggleStudioPlayback();
 });
 els.studioVizRenderBtn?.addEventListener('click', createVisualizerVideoJob);
+
+let cppPresetsCache = [];
+async function initCppStudioPane() {
+  if (!els.studioCppPreset) return;
+  try {
+    const resp = await fetch('/api/cpp-video/status');
+    const data = await resp.json().catch(() => ({}));
+    if (els.studioCppState) {
+      els.studioCppState.textContent = data.available ? `✓ ${data.kind || 'g++'} ready` : 'Compiler missing';
+    }
+    cppPresetsCache = Array.isArray(data.presets) ? data.presets : [];
+    if (els.studioCppPreset && cppPresetsCache.length && !els.studioCppPreset.options.length) {
+      for (const p of cppPresetsCache) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.label;
+        els.studioCppPreset.append(opt);
+      }
+      const first = cppPresetsCache[0];
+      if (els.studioCppCode && !els.studioCppCode.value.trim()) els.studioCppCode.value = first.code || '';
+      if (els.studioCppDuration && first.defaultDuration) els.studioCppDuration.value = String(first.defaultDuration);
+      if (els.studioCppNote && first.desc) els.studioCppNote.textContent = first.desc;
+    }
+  } catch { /* offline ignore */ }
+}
+
+els.studioCppPreset?.addEventListener('change', () => {
+  const p = cppPresetsCache.find((x) => x.id === els.studioCppPreset.value);
+  if (!p) return;
+  if (els.studioCppCode) els.studioCppCode.value = p.code || '';
+  if (els.studioCppDuration && p.defaultDuration) els.studioCppDuration.value = String(p.defaultDuration);
+  if (els.studioCppFps && p.defaultFps) els.studioCppFps.value = String(p.defaultFps);
+  if (els.studioCppNote && p.desc) els.studioCppNote.textContent = p.desc;
+});
+
+async function runCppStudioRender(addToStudio = false) {
+  const btn = addToStudio ? els.studioCppTimelineBtn : els.studioCppRenderBtn;
+  const origText = btn?.textContent || '';
+  const [wStr, hStr] = String(els.studioCppRes?.value || '1280x720').split('x');
+  const width = Number(wStr) || 1280;
+  const height = Number(hStr) || 720;
+  const fps = Number(els.studioCppFps?.value) || 30;
+  const durationSeconds = Math.max(1, Math.min(30, Number(els.studioCppDuration?.value) || 3));
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⚙ Compiling C++ & Rendering…';
+  }
+  if (els.studioCppState) els.studioCppState.textContent = 'Compiling…';
+  try {
+    const resp = await fetch('/api/cpp-video/render', {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        presetId: els.studioCppPreset?.value || 'lambo_cartoon_loop',
+        code: els.studioCppCode?.value || '',
+        width,
+        height,
+        fps,
+        durationSeconds,
+        addToStudio,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) throw new Error(data.error || 'C++ render fail ho gaya');
+    if (els.studioCppState) els.studioCppState.textContent = `✓ ${data.width}x${data.height} MP4 ready`;
+    if (els.studioCppNote) els.studioCppNote.textContent = `C++ video ready (${Math.round((data.size || 0) / 1024)} KB, ${data.durationSeconds}s · ${data.compiler}).`;
+    if (els.studioCppPreview && data.outputUrl) {
+      els.studioCppPreview.src = `${data.outputUrl}&t=${Date.now()}`;
+      if (els.studioCppResultBox) els.studioCppResultBox.hidden = false;
+    }
+    if (addToStudio && data.job?.id) {
+      studioState.jobId = data.job.id;
+      await loadMediaJobs();
+      renderStudioDashboard();
+      toast('✓ C++ video Timeline me add ho gaya — ab FX / Bounce / Flicker lagayein!');
+    } else {
+      toast('✓ C++ MP4 render complete!');
+    }
+  } catch (err) {
+    if (els.studioCppState) els.studioCppState.textContent = 'Error';
+    if (els.studioCppNote) els.studioCppNote.textContent = err?.message || 'C++ compile/render error';
+    toast(err?.message || 'C++ render fail');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
+els.studioCppRenderBtn?.addEventListener('click', () => runCppStudioRender(false));
+els.studioCppTimelineBtn?.addEventListener('click', () => runCppStudioRender(true));
+initCppStudioPane();
 for (const sel of [els.studioSongGenre, els.studioImportSongGenre]) {
   sel?.addEventListener('change', () => syncStudioStyleValues({ songGenre: sel.value }));
 }

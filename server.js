@@ -20,6 +20,7 @@ import {
   STUDIO_AUDIO_FX_CATALOG,
   resolveXfadeTransition,
   buildMotionZoompanExpr,
+  buildVideoMotionExpr,
   buildExtendedAudioFxChain,
   ensureFxSpriteAsset,
   buildExtendedFxFilters,
@@ -44,6 +45,12 @@ import {
   resolveVisualizerColor,
   ensureVisualizerElementSprite,
 } from './lib/studio-visualizer.js';
+import {
+  CPP_VIDEO_PRESETS,
+  getCppVideoPreset,
+  findCppCompiler,
+  compileAndRenderCppVideo,
+} from './lib/cpp-video.js';
 import {
   buildGoogleAuthUrl,
   clearSessionCookie,
@@ -3547,7 +3554,7 @@ async function loadMediaJobs() {
       if (Array.isArray(parsed)) {
         mediaJobs = parsed.map((item) => ({
           ...item,
-          visualizers: normalizeVisualizersForJob(item?.visualizers, item?.type, item?.visualizerConfig),
+          visualizers: normalizeVisualizersForJob(item?.visualizers, item?.type, item?.visualizerConfig, Boolean(item?.studio)),
         }));
         return;
       }
@@ -3889,9 +3896,21 @@ async function applyStudioTimelinePayload(job, payload = {}) {
     if (Array.isArray(payload[key])) {
       const vals = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
       patch[key] = key === 'visualizers'
-        ? normalizeVisualizersForJob(vals, job.type, job.visualizerConfig)
+        ? normalizeVisualizersForJob(vals, job.type, payload.visualizerConfig || job.visualizerConfig, true)
         : vals;
     }
+  }
+  if (payload.visualizerConfig && typeof payload.visualizerConfig === 'object') {
+    patch.visualizerConfig = {
+      enabled: Boolean(payload.visualizerConfig.enabled),
+      styleId: String(payload.visualizerConfig.styleId || 'ncs_circle_cyan').slice(0, 60),
+      kickMode: String(payload.visualizerConfig.kickMode || 'bounce_flicker').slice(0, 30),
+      flicker: payload.visualizerConfig.flicker !== false,
+      sensitivity: Math.max(0.15, Math.min(0.9, Number(payload.visualizerConfig.sensitivity) || 0.42)),
+      colorTheme: String(payload.visualizerConfig.colorTheme || 'auto').slice(0, 30),
+      loopMode: String(payload.visualizerConfig.loopMode || 'single').slice(0, 30),
+      loopSec: Math.max(0.15, Math.min(10, Number(payload.visualizerConfig.loopSec) || 2)),
+    };
   }
   if (Array.isArray(payload.textOverlays)) patch.textOverlays = payload.textOverlays.slice(0, 24);
   if (payload.templateId) {
@@ -6015,24 +6034,153 @@ async function fetchMediaBytesWithRetry(job, kind, prompt, model, duration, prov
   throw new Error('Media provider unavailable.');
 }
 
-const STUDIO_BEAT_VISUALIZERS = new Set(['bounce', 'shake', 'flicker', 'eqbars', 'wavelength']);
+const STUDIO_BEAT_VISUALIZERS = new Set(['bounce', 'shake', 'flicker', 'eqbars', 'wavelength', 'pulse', 'glowpulse']);
+
+function hasExplicitBeatControls(job = {}) {
+  const vis = Array.isArray(job?.visualizers) ? job.visualizers.map((v) => String(v || '').toLowerCase()) : [];
+  if (vis.some((v) => STUDIO_BEAT_VISUALIZERS.has(v))) return true;
+  const fx = Array.isArray(job?.fx) ? job.fx.map((f) => String(f || '').toLowerCase()) : [];
+  if (fx.some((f) => f === 'shake' || f === 'flicker')) return true;
+  const motions = Array.isArray(job?.motionFx) ? job.motionFx.map((m) => String(m || '').toLowerCase()) : [];
+  if (motions.some((m) => /^beat_/.test(m))) return true;
+  const kick = String(job?.visualizerConfig?.kickMode || '').trim().toLowerCase();
+  if (kick && kick !== 'none') return true;
+  return false;
+}
 
 function isBeatEligibleMediaJob(job = {}) {
   const t = String(job?.type || '').toLowerCase();
   return ['song', 'visualizer'].includes(t)
     || Boolean(job?.visualizerConfig?.enabled)
+    || hasExplicitBeatControls(job)
     || (Boolean(job?.audioPath) && !['story', 'cartoon', 'meme'].includes(t));
 }
 
-function normalizeVisualizersForJob(visualizers, type = 'story', visualizerConfig = null) {
+function normalizeVisualizersForJob(visualizers, type = 'story', visualizerConfig = null, allowExplicitBeat = false) {
   const list = (Array.isArray(visualizers) ? visualizers : String(visualizers || '').split(','))
     .map((item) => String(item || '').trim().toLowerCase())
     .filter(Boolean)
     .slice(0, 12);
-  if (['song', 'visualizer'].includes(String(type || '')) || visualizerConfig?.enabled) {
+  if (allowExplicitBeat || ['song', 'visualizer'].includes(String(type || '')) || visualizerConfig?.enabled) {
     return list;
   }
   return list.filter((id) => !STUDIO_BEAT_VISUALIZERS.has(id));
+}
+
+function computeJobRenderSignature(job = {}) {
+  const payload = {
+    type: job.type || '',
+    ratio: job.ratio || '16:9',
+    durationSeconds: Number(job.durationSeconds) || 0,
+    audioPath: job.audioPath || null,
+    narrationPath: job.narrationPath || null,
+    ambientPath: job.ambientPath || null,
+    bgmPath: job.bgmPath || null,
+    fx: Array.isArray(job.fx) ? job.fx : [],
+    transitions: Array.isArray(job.transitions) ? job.transitions : [],
+    visualizers: Array.isArray(job.visualizers) ? job.visualizers : [],
+    motionFx: Array.isArray(job.motionFx) ? job.motionFx : [],
+    audioFx: Array.isArray(job.audioFx) ? job.audioFx : [],
+    visualizerConfig: job.visualizerConfig || null,
+    templateId: job.templateId || null,
+    captionStyle: job.captionStyle || '',
+    brollMode: job.brollMode || '',
+    textOverlays: Array.isArray(job.textOverlays) ? job.textOverlays : [],
+    captions: Array.isArray(job.captions) ? job.captions : [],
+    scenes: (job.scenes || []).map((s) => ({
+      image: s.image || null,
+      video: s.video || null,
+      fx: s.fx || [],
+      motionFx: s.motionFx || null,
+      motionDisabled: Boolean(s.motionDisabled),
+      transition: s.transition || null,
+      transitionDisabled: Boolean(s.transitionDisabled),
+    })),
+    tracks: (job.trackList || []).map((t) => ({
+      id: t.id,
+      type: t.type,
+      muted: Boolean(t.muted),
+      hidden: Boolean(t.hidden),
+      clips: (t.clips || []).map((c) => `${c.path || ''}:${c.start}:${c.duration}:${c.muted ? 1 : 0}:${(c.fx || []).join(',')}:${c.transition || ''}`),
+    })),
+  };
+  return createHash('sha1').update(JSON.stringify(payload)).digest('hex');
+}
+
+function syncMainTrackClipsToScenes(job) {
+  if (!job) return false;
+  const tracks = ensureStudioTrackList(job);
+  const currentScenes = Array.isArray(job.scenes) ? job.scenes : [];
+  const mainClips = tracks
+    .filter((t) => !t.hidden && (t.type === 'video' || t.type === 'image'))
+    .flatMap((t) => (t.clips || []).map((clip) => ({ track: t, clip })))
+    .filter(({ clip }) => clip?.path && (clip.kind === 'video' || clip.kind === 'image'))
+    .sort((a, b) => (Number(a.clip.start) || 0) - (Number(b.clip.start) || 0));
+  if (!mainClips.length) return false;
+  const existingValid = currentScenes.filter((s) => s.image || s.video);
+  const existingPaths = new Set(existingValid.map((s) => String(s.video || s.image || '').replace(/\\/g, '/')));
+  const unlinked = mainClips.filter(({ clip }) => {
+    if (clip.sceneIndex !== null && clip.sceneIndex !== undefined) return false;
+    const norm = String(clip.path || '').replace(/\\/g, '/');
+    return norm && !existingPaths.has(norm);
+  });
+  if (!existingValid.length) {
+    job.scenes = mainClips.map(({ track, clip }, idx) => {
+      const cleanPath = String(clip.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      const isVid = clip.kind === 'video' || track.type === 'video' || /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(cleanPath);
+      clip.sceneIndex = idx;
+      return {
+        index: idx + 1,
+        caption: clip.label || `Scene ${idx + 1}`,
+        image: isVid ? null : cleanPath,
+        video: isVid ? cleanPath : null,
+        kind: isVid ? 'video' : 'image',
+        duration: Math.max(0.5, Number(clip.duration) || 5),
+        fx: Array.isArray(clip.fx) ? [...clip.fx] : [],
+        transition: clip.transition || null,
+        status: 'ready',
+      };
+    });
+    job.visualBeats = job.scenes.map((sc, idx) => ({
+      lineIndex: idx,
+      prompt: sc.caption,
+      start: mainClips[idx]?.clip.start || (idx * sc.duration),
+      end: (mainClips[idx]?.clip.start || (idx * sc.duration)) + sc.duration,
+      customTiming: true,
+    }));
+    const totalDur = mainClips.reduce((m, { clip }) => Math.max(m, (Number(clip.start) || 0) + (Number(clip.duration) || 5)), 0);
+    if (totalDur > 0) job.durationSeconds = Math.min(1200, Math.max(2, Math.round(totalDur)));
+    job.sceneCount = job.scenes.length;
+    job.completedScenes = job.scenes.length;
+    return true;
+  }
+  if (unlinked.length) {
+    for (const { track, clip } of unlinked) {
+      const cleanPath = String(clip.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      const isVid = clip.kind === 'video' || track.type === 'video' || /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(cleanPath);
+      const idx = job.scenes.length;
+      clip.sceneIndex = idx;
+      const dur = Math.max(0.5, Number(clip.duration) || 5);
+      const lastEnd = (job.visualBeats?.[idx - 1]?.end) || Number(clip.start) || 0;
+      job.scenes.push({
+        index: idx + 1,
+        caption: clip.label || `Scene ${idx + 1}`,
+        image: isVid ? null : cleanPath,
+        video: isVid ? cleanPath : null,
+        kind: isVid ? 'video' : 'image',
+        duration: dur,
+        fx: Array.isArray(clip.fx) ? [...clip.fx] : [],
+        transition: clip.transition || null,
+        status: 'ready',
+      });
+      if (!Array.isArray(job.visualBeats)) job.visualBeats = [];
+      job.visualBeats.push({ lineIndex: idx, prompt: clip.label || `Scene ${idx + 1}`, start: lastEnd, end: lastEnd + dur, customTiming: true });
+    }
+    job.sceneCount = job.scenes.length;
+    job.completedScenes = job.scenes.filter((s) => s.image || s.video).length;
+    return true;
+  }
+  return false;
 }
 
 async function createMediaJob(payload = {}) {
@@ -6059,7 +6207,7 @@ async function createMediaJob(payload = {}) {
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
     .slice(0, limitFx);
-  const visualizers = normalizeVisualizersForJob(payload.visualizers, type, payload.visualizerConfig);
+  const visualizers = normalizeVisualizersForJob(payload.visualizers, type, payload.visualizerConfig, studio);
   const audioFx = (Array.isArray(payload.audioFx) ? payload.audioFx : String(payload.audioFx || '').split(','))
     .map((item) => String(item).trim().toLowerCase())
     .filter(Boolean)
@@ -7385,6 +7533,7 @@ async function importStudioProject(payload = {}) {
 
 // Saved images se final render — naya job nahi, wahi images aur audio.
 async function renderExistingStudioJob(job, options = {}) {
+  syncMainTrackClipsToScenes(job);
   const bin = await ffmpegExecutable('ffmpeg');
   if (!bin) {
     await updateMediaJob(job, {
@@ -10269,6 +10418,25 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'render_cpp_video',
+      description: 'Compile and render a 2D cartoon / vector / procedural animation MP4 video directly from C++20 code using bundled nova_gfx.hpp (#include "nova_gfx.hpp", Canvas, fillPolygon, fillCircle, drawLine, strokePolygon, drawRadialGlow, writeFrame) piped natively to FFmpeg. Supports presets (lambo_cartoon_loop, neon_beat_visualizer, anime_speedlines_loop) OR custom complete C++20 main() code.',
+      parameters: {
+        type: 'object',
+        properties: {
+          presetId: { type: 'string', enum: ['lambo_cartoon_loop', 'neon_beat_visualizer', 'anime_speedlines_loop'] },
+          code: { type: 'string', description: 'Complete C++20 program using #include "nova_gfx.hpp" that parses W H FPS DUR from argv and writes RGB24 frames via cv.writeFrame(). Omit to use presetId.' },
+          width: { type: 'number', description: '1280 for 720p, 1920 for 1080p' },
+          height: { type: 'number', description: '720 for 720p, 1080 for 1080p' },
+          fps: { type: 'number', description: '24, 30, or 60' },
+          durationSeconds: { type: 'number', description: 'Duration in seconds (1 to 30)' },
+          name: { type: 'string', description: 'Short output filename slug' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'create_suno_song',
       description: 'ALL-IN-ONE tool to generate a real Suno AI song or Cover Song via Suno MCP, wait for completion, and save playable/downloadable MP3 files directly into Chat Box! Always write & proofread lyrics first before calling this.',
       parameters: {
@@ -10372,6 +10540,7 @@ const TOOL_LABELS = {
   generate_pro_captions: 'Generating Pro Captions track…',
   edit_timeline_clip: 'Editing clip on timeline…',
   render_video_job: 'Rendering final MP4 via FFmpeg…',
+  render_cpp_video: 'Compiling C++20 & rendering MP4 frames…',
   run_command: 'Running CMD command…',
   start_app: 'Starting the built app…',
   test_app: 'Testing the built app…',
@@ -14975,6 +15144,28 @@ async function runTool(name, args, root = WORKSPACE) {
       return `FINAL RENDER IN PROGRESS — job ${job.id} (${job.status}: ${job.step}).`;
     }
 
+    if (name === 'render_cpp_video') {
+      const ffmpegBin = await ffmpegExecutable('ffmpeg');
+      if (!ffmpegBin) return 'Error: FFmpeg executable missing.';
+      const cppDir = path.join(WORKSPACE, 'cpp-videos');
+      const videoCodecArgs = await ffmpegVideoCodecArgs(ffmpegBin, 19, '6M');
+      const res = await compileAndRenderCppVideo({
+        code: args.code || '',
+        presetId: args.presetId || 'lambo_cartoon_loop',
+        width: Number(args.width) || 1280,
+        height: Number(args.height) || 720,
+        fps: Number(args.fps) || 30,
+        durationSeconds: Number(args.durationSeconds) || 3,
+        ffmpegBin,
+        videoCodecArgs,
+        appRoot: __dirname,
+        outputDir: cppDir,
+        name: String(args.name || args.presetId || 'cpp-video'),
+      });
+      const relOut = path.relative(WORKSPACE, res.output).replace(/\\/g, '/');
+      return `C++ VIDEO RENDERED (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationSeconds}s, compiler: ${res.compiler}, ${Math.round(res.size / 1024)} KB)!\nOutput URL: /api/file?path=${encodeURIComponent(res.output)}\nRelative Path: ${relOut}\nFILE:${res.output}`;
+    }
+
     if (name === 'create_folder') {
       const dir = safeWorkspacePath(args.path || 'new-folder', root);
       await mkdir(dir, { recursive: true });
@@ -15624,7 +15815,7 @@ async function agentSystem(modes, customSystem = '', root = WORKSPACE, autoMode 
     'You are an AGENT. Complete the user\'s request end-to-end instead of only explaining how. Use tools whenever the task needs fresh information, files, code execution, or generated images, and keep using them until the task is actually done.',
     'CODE RULE: For any request to create/fix an app, website, code file, script or project, ALWAYS call write_file (and create_folder when needed). Write real complete files into the allowed folder. If the folder is empty, scaffold the whole project. Never only describe or paste code in chat without saving it.',
     'IMAGE RULE: For any image request call generate_image. Prefer provider auto (Bing first, then Cloudflare Flux, then Hugging Face Flux). Never use Pollinations — the user disabled it because of poor quality.',
-    'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
+    'CHAT & VIDEO RULE: NEVER call generate_video, create_media_job, or create_video_studio_project for normal conversation, questions, explanations, jokes, song lyrics writing ("song likho"), story writing ("story likho"), or coding tasks. Answer those in plain Markdown text. When user explicitly asks to create a C++ procedural/cartoon/vector animation video ("C++ se video banao", "C++ code se animation", "nova_gfx.hpp"), call `render_cpp_video` with either a preset (`lambo_cartoon_loop`, `neon_beat_visualizer`, `anime_speedlines_loop`) or custom C++20 code (`#include "nova_gfx.hpp"`, using Canvas primitives and `cv.writeFrame()`). ONLY call generate_video when the user explicitly says to generate/create a direct AI video/clip. ONLY call create_media_job or create_video_studio_project when the user explicitly asks to make/edit a song video, story video, multi-scene video, or Video Studio project — convert requested length into durationSeconds (15 min = 900, 10 min = 600, 6 min = 360, 5 min = 300, 3 min = 180), set voice accurately if requested ("male", "female", "child", or Hindi voice IDs male_1..male_5 / female_1..female_5 / child_1..child_5 or character name like Aarav/Raghav/Ananya/Kavya/Chintu/Pihu), set ratio 9:16 for reels/shorts or 16:9 for normal video, pass audioPath if MP3 attached, and default video provider is ltx (never Pollinations).',
     'ANTIGRAVITY PRO VIDEO EDITOR RULE: Execute the EXACT step-by-step Antigravity sequence in chat using real tools — NEVER fake-promise background work! For ANY MP3 Song Video or Story Video request: (1) If [ATTACHED_MEDIA ...] exists, ALWAYS call `analyze_media` FIRST to probe exact duration, BPM, kick beat timestamps (`peaks`), and energy zones; (2) Pick/apply the best clean look from the 120 templates via `list_editing_templates` (or match mood directly); (3) Call `create_video_studio_project` (with `templateId`, `audioPath` if MP3 given, `storyText` if story written, `renderNow: false`, `wait: true`) — this ACTUALLY generates all 10-12 crisp song scenes (or story voice + scenes) live on Timeline and returns real verified scene statuses (`awaiting-render`); (4) Review the generated scenes/timeline returned by `create_video_studio_project`: if user wants edits, B-Roll (`add_broll_clip`), Pro Captions (stories/lyrics only via `generate_pro_captions`), beat shake/flicker (`edit_timeline_clip` / `apply_editing_template`), or replacing a specific scene (`regenerate_scene`), execute those real tools directly; NEVER add messy sprite/box overlays unless user explicitly asks; (5) Summarize the REAL verified Timeline (completed scenes count, BPM/duration, template, B-Roll/captions) and STOP at `awaiting-render` — tell the user to inspect Timeline and reply `"done"` to render; ONLY call `render_video_job` AFTER user explicitly confirms `"done"` or `"render karo"` (which synchronously runs FFmpeg and returns the final playable `final.mp4`).',
     'CHARACTER COUNTRY RULE (SONG vs STORY): For SONG / MUSIC / VISUALIZER videos, characters and faces MUST ONLY belong to these 7 allowed regions matching the song vibe: Indian (default for Hindi/Indian songs), American (US), British (UK), French, Mexican, Brazilian, or African — NEVER generate Chinese, Japanese, Korean, Arabic, Russian, or Pakistani characters/faces in song videos. For STORY / HISTORY / DOCUMENTARY videos, DO NOT restrict countries — always match the authentic nationality and ethnicity of the story or historical region (e.g. Chinese characters for Chinese history, Arabic characters for Arabian stories, Japanese for Japan, Russian for Russia, Indian for Indian stories).',
     'SUNO MCP SONG & COVER SONG RULE: Whenever the user asks to create/compose/remake an MP3 SONG, TRACK, BHAJAN, RAP, or COVER SONG (without asking for a video): (1) First compose complete original lyrics in the exact requested language with AT LEAST 3 full verses/pehrons ([स्थायी / Chorus], [अंतरा 1 / Verse 1], [अंतरा 2 / Verse 2], [अंतरा 3 / Verse 3], [Outro]) unless instrumental — EVERY line must be meaningful (NO hollow filler rhymes or bakwas words), and for Hindi/Shuddh Hindi/Bhakti/Bholenath songs use ONLY pure Shuddh Hindi (ZERO Urdu words like इश्क़/दिल/दुनिया/ज़िन्दगी/दर्द/ख़ुदा/नज़र); (2) Carefully read every single word & line to fix any spelling mistake, typo, or meaningless phrase, craft a rich Music Style Prompt (genre, tempo/BPM, vocal timbre, instruments, mood), AND call `proofread_song_lyrics` to verify cleanliness; (3) Then call the all-in-one tool `create_suno_song` (pass `title`, proofread `lyrics`, `style`, and `coverAudioPath` automatically if [ATTACHED_MEDIA type="audio" ...] was uploaded — `create_suno_song` handles uploading the reference track, calling Suno MCP `audio-create` or `audio-covers-create` in workspace `NOVA AI Music`, waiting via `audio-wait`, and delivering audio/Suno card directly into Chat Box!); (4) If user asks to download/play an earlier Suno song from their library, find it via `mcp_suno__library-search` / `mcp_suno__library-list` and call `download_suno_song`; (5) If Suno MCP is not connected yet, do NOT fake audio — show the proofread Lyrics + Music Style Prompt cleanly and guide user to Settings -> Video, Voice & MCP -> "Connect OAuth".',
@@ -15820,7 +16011,7 @@ async function handleAgent(req, res, key, preParsedPayload = null) {
         );
         const isCoverAudioReq = Boolean(attachedAudioMatch) && !/\b(video|reel|reels|shorts|visualizer|movie)\b/i.test(lastUserText) && /\b(cover|remix|suno|mp3|song|gaana)\b/i.test(lastUserText);
         const explicitVideoIntent = isDoneRenderConfirm || Boolean(attachedVideoMatch) || (Boolean(attachedAudioMatch) && !isCoverAudioReq) || (
-          (/\b(video|videos|vido|vidio|vdio|vedio|vdo|reel|reels|shorts|clip|clips|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video)\b/i.test(lastUserText)
+          (/\b(video|videos|vido|vidio|vdio|vedio|vdo|reel|reels|shorts|clip|clips|animation|movie|studio|timeline|render|b-?roll|caption|template|story\s+video|song\s+video|c\+\+|cpp)\b/i.test(lastUserText)
             || /(?:वीडियो|विडियो|वीडीओ|रील|रील्स|शॉर्ट्स|क्लिप|एनिमेशन|मूवी|स्टूडियो|कहानी|कथा)/.test(lastUserText))
           && (/\b(ban|bana|bnao|banao|bna|bno|bnado|bnade|kr\s*do|kar\s*do|karo|kro|taiyar|tayar|create|make|generate|render|edit|editing|lagao|laga|add|apply|dikha|bata)\b/i.test(lastUserText)
             || /(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाना|तैयार|रेंडर|एडिट|दिखाओ|करो|कर\s*दो)/.test(lastUserText))
@@ -16296,11 +16487,12 @@ async function buildPreviewMediaProxy(target, maxH = 480, kind = 'image', mtimeM
         const bin = await ffmpegExecutable('ffmpeg');
         if (!bin) return null;
         const tmpPath = `${outPath}.tmp${ext}`;
+        const proxyCodec = kind === 'video' ? await ffmpegVideoCodecArgs(bin, 29, '900k') : [];
         const args = kind === 'video'
           ? [
               '-y', '-i', target,
               '-vf', `scale=-2:min(ih\\,${capH}),fps=24`,
-              '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '29',
+              ...proxyCodec,
               '-c:a', 'copy', '-movflags', '+faststart',
               tmpPath,
             ]
@@ -17898,7 +18090,7 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   if (fx.has('sharpen')) apply('unsharp=5:5:0.7');
   if (fx.has('softblur')) apply('gblur=sigma=1.6');
   if (fx.has('filmgrain') || fx.has('vhs')) apply('noise=alls=4:allf=t+u');
-  if (fx.has('pixelate')) apply('pixelize=pix=32');
+  if (fx.has('pixelate')) apply('pixelize=w=32:h=32');
   if (fx.has('vignette')) apply('vignette=PI/4.5');
   if (fx.has('fade')) apply('colorlevels=romin=0.06:bomin=0.06');
   if (fx.has('glitch')) {
@@ -17967,27 +18159,32 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
   const beatEligible = isBeatEligibleMediaJob(job);
   if (!beatEligible) return { filters, current: startLabel, count: 0 };
   const rawIds = Array.isArray(job.visualizers) ? job.visualizers : [];
-  const ids = new Set(rawIds);
+  const ids = new Set(rawIds.map((v) => String(v || '').toLowerCase()));
+  const fxLower = Array.isArray(job.fx) ? job.fx.map((f) => String(f || '').toLowerCase()) : [];
+  const hasExplicitIds = ids.has('bounce') || ids.has('shake') || ids.has('flicker') || ids.has('pulse') || ids.has('glowpulse') || ids.has('chroma')
+    || fxLower.some((f) => f === 'shake' || f === 'flicker');
   const vcfg = job.visualizerConfig || {};
   const explicitKick = String(vcfg.kickMode || '').toLowerCase();
-  if (explicitKick === 'none') return { filters, current: startLabel, count: 0 };
+  if (explicitKick === 'none' && !hasExplicitIds) return { filters, current: startLabel, count: 0 };
 
   const hasShakeCue = Boolean(
     explicitKick === 'shake_flicker'
     || explicitKick === 'shake'
     || ids.has('shake')
-    || (Array.isArray(job.fx) && job.fx.some((f) => /shake/i.test(String(f))))
+    || fxLower.some((f) => /shake/i.test(f))
     || (Array.isArray(job.motionFx) && job.motionFx.some((m) => /kick_shake|drill|jitter|drop|tandav/i.test(String(m))))
   );
   // Calm/Devotional/Bhajan/Sufi/Romantic/Sad songs flow peacefully with ZERO shake/flicker unless explicitly requested!
   const calmSong = isCalmNonShakeSong(job);
-  if (calmSong && !explicitKick && !ids.has('shake') && !ids.has('bounce') && !ids.has('flicker')) {
+  if (calmSong && !explicitKick && !hasExplicitIds) {
     return { filters, current: startLabel, count: 0 };
   }
-  const kickMode = explicitKick || (calmSong ? 'none' : (hasShakeCue ? 'shake_flicker' : (isHighEnergyBeatSong(job) ? 'bounce_flicker' : 'none')));
-  const explicitBounce = kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || ids.has('bounce');
-  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || ids.has('shake') || hasShakeCue;
-  const explicitFlicker = /flicker/i.test(kickMode) || ids.has('flicker') || ids.has('glowpulse') || (Array.isArray(job.fx) && job.fx.some((f) => /flicker/i.test(String(f))));
+  const kickMode = (explicitKick && explicitKick !== 'none')
+    ? explicitKick
+    : (hasExplicitIds ? '' : (calmSong ? 'none' : (hasShakeCue ? 'shake_flicker' : (isHighEnergyBeatSong(job) ? 'bounce_flicker' : 'none'))));
+  const explicitBounce = kickMode === 'shake_flicker' || kickMode === 'bounce_flicker' || kickMode === 'bounce' || ids.has('bounce') || ids.has('pulse');
+  const explicitShake = kickMode === 'shake_flicker' || kickMode === 'shake' || ids.has('shake') || fxLower.includes('shake') || (hasShakeCue && !explicitBounce);
+  const explicitFlicker = /flicker/i.test(kickMode) || ids.has('flicker') || ids.has('glowpulse') || fxLower.some((f) => /flicker/i.test(f));
 
   if (!explicitBounce && !explicitShake && !explicitFlicker && !ids.has('chroma')) {
     return { filters, current: startLabel, count: 0 };
@@ -18040,9 +18237,20 @@ function studioAudioFx(fxList = []) {
   return buildExtendedAudioFxChain(fxList);
 }
 
+async function probeHasAudioStream(ffprobeBin, filePath) {
+  if (!ffprobeBin || !filePath) return false;
+  try {
+    const res = await runCommand(ffprobeBin, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', filePath], 8_000);
+    return Boolean(String(res.out || '').trim());
+  } catch {
+    return false;
+  }
+}
+
 async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const bin = await ffmpegExecutable('ffmpeg');
   if (!bin) throw new Error('FFmpeg available nahi hai — installer reinstall karein.');
+  const probeBin = await ffmpegExecutable('ffprobe');
   // Fallback levels: full FX → simple (no visualizers/zoompan) → plain concat.
   // Har level me wahi saved scene images/audio use hote hain — koi regeneration nahi.
   const simple = Boolean(options.simple);
@@ -18174,7 +18382,29 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const bgmPath = await usableAudio(job.bgmPath ? resolveJobAudioPath(job.bgmPath) : null);
   const bgmIndex = bgmPath ? audioIndex++ : null;
   if (bgmPath) args.push('-stream_loop', '-1', '-i', bgmPath);
-  const silenceIndex = songIndex === null && voiceIndex === null && ambientIndex === null && bgmIndex === null
+
+  // Uploaded scene video audio fallback: preserve embedded soundtrack & beat-analyze it when no separate MP3 was attached!
+  const videoTrackMuted = Boolean(timelineTracks.some((t) => t?.type === 'video' && t.muted));
+  const sceneVideoAudioStreams = [];
+  if (songIndex === null && voiceIndex === null && !videoTrackMuted) {
+    for (let index = 0; index < count; index += 1) {
+      if (!scenes[index].video || scenes[index].muted) continue;
+      const absolute = path.resolve(WORKSPACE, String(scenes[index].video).replace(/\\/g, '/'));
+      if (await probeHasAudioStream(probeBin, absolute)) {
+        sceneVideoAudioStreams.push({ sceneIndex: index, absPath: absolute });
+      }
+    }
+    if (sceneVideoAudioStreams.length && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 3)) {
+      const freshVidAudio = await analyzeSongAudio(sceneVideoAudioStreams[0].absPath).catch(() => null);
+      if (freshVidAudio?.available) {
+        analyzedAudioCache.set(sceneVideoAudioStreams[0].absPath, freshVidAudio);
+        job.analysis = freshVidAudio;
+        job.bpm = freshVidAudio.bpm || job.bpm;
+      }
+    }
+  }
+
+  const silenceIndex = songIndex === null && voiceIndex === null && ambientIndex === null && bgmIndex === null && sceneVideoAudioStreams.length === 0
     ? audioIndex++ : null;
   if (silenceIndex !== null) args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
 
@@ -18333,10 +18563,12 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     const baseChain = `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,`
       + `crop=${width}:${height},setsar=1`;
     if (scenes[index].video || plain) {
-      filters.push(
-        `${baseChain},fps=${fps},trim=duration=${inputDuration.toFixed(3)},`
-        + `setpts=PTS-STARTPTS[${label}]`,
-      );
+      let vidChain = `${baseChain},fps=${fps},trim=duration=${inputDuration.toFixed(3)},setpts=PTS-STARTPTS`;
+      if (scenes[index].video && !simple && !plain && !scenes[index].motionDisabled) {
+        const videoMotionFilter = buildVideoMotionExpr(motionId, index, inputDuration, bounceFrames, bounceOn, width, height, fps);
+        if (videoMotionFilter) vidChain += `,${videoMotionFilter}`;
+      }
+      filters.push(`${vidChain}[${label}]`);
     } else if (simple) {
       filters.push(
         `${baseChain},fps=${fps},trim=duration=${inputDuration.toFixed(3)},`
@@ -18351,11 +18583,21 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     }
     // Apply per-scene sample-accurate Beat Bounce + Kick Shake + Light Flicker synced to exact MP3 kicks at sceneTimelineStarts[index]!
     let finalSceneLabel = label;
-    if (allowsBeatEffects && !simple && !plain && vKickMode !== 'none') {
+    if (allowsBeatEffects && !simple && !plain && (vKickMode !== 'none' || hasExplicitBeatControls(job))) {
       const beatRes = studioVisualizerFilters(job, index, label, bpm, width, height, sceneTimelineStarts[index], inputDuration);
       if (beatRes.filters.length) {
         filters.push(...beatRes.filters);
         finalSceneLabel = beatRes.current;
+      }
+    }
+    // Apply any clip/scene-specific FX that are not already in global job.fx
+    if (!fxTrackInactive && !simple && !plain && Array.isArray(scenes[index].fx) && scenes[index].fx.length) {
+      const globalFxSet = new Set((job.fx || []).map((f) => String(f).toLowerCase()));
+      const extraSceneFx = scenes[index].fx.map((f) => String(f).toLowerCase()).filter((f) => f && !globalFxSet.has(f));
+      if (extraSceneFx.length) {
+        const scFxRes = studioFxFilters({ ...job, fx: extraSceneFx }, `sc${index}`, finalSceneLabel, width, height, fps);
+        filters.push(...scFxRes.filters);
+        finalSceneLabel = scFxRes.current;
       }
     }
     scenes[index].renderLabel = finalSceneLabel;
@@ -18556,6 +18798,18 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     );
     extraAudioLabels.push(`[${label}]`);
   });
+  const sceneVideoAudioLabels = [];
+  sceneVideoAudioStreams.forEach((va, position) => {
+    const label = `sva${position}`;
+    const vaDur = Math.max(0.2, Number(durations[va.sceneIndex]) || 5);
+    const vaStart = Math.max(0, Number(sceneTimelineStarts[va.sceneIndex]) || 0);
+    audioStreams.push(
+      `[${va.sceneIndex}:a]${audioFx}aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,`
+      + `atrim=0:${vaDur.toFixed(3)},asetpts=PTS-STARTPTS,`
+      + `adelay=${Math.round(vaStart * 1000)}:all=1,volume=1.0[${label}]`,
+    );
+    sceneVideoAudioLabels.push(`[${label}]`);
+  });
   if (silenceIndex !== null) {
     audioStreams.push(`[${silenceIndex}:a]atrim=0:${target.toFixed(3)}[silence]`);
   }
@@ -18564,7 +18818,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   if (voiceIndex !== null) audioLabels.push('[voice]');
   if (ambientIndex !== null) audioLabels.push('[ambient]');
   if (bgmIndex !== null) audioLabels.push('[bgm]');
-  audioLabels.push(...extraAudioLabels);
+  audioLabels.push(...sceneVideoAudioLabels, ...extraAudioLabels);
   if (silenceIndex !== null) audioLabels.push('[silence]');
   if (audioStreams.length) filters.push(audioStreams.join(';'));
   if (audioLabels.length > 1) {
@@ -18636,6 +18890,9 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     step: 'Ready · autosaved',
     output: path.relative(WORKSPACE, output).replace(/\\/g, '/'),
     outputUrl: `/api/file?path=${encodeURIComponent(output)}`,
+    renderedSignature: computeJobRenderSignature(job),
+    renderedFx: [...(job.fx || [])],
+    renderedVisualizers: [...(job.visualizers || [])],
     error: null,
     resumeOnStart: false,
   });
@@ -19760,6 +20017,7 @@ const server = http.createServer(async (req, res) => {
           }
           track.clips.push(clip);
           extendJobDurationForClip(job, clip);
+          syncMainTrackClipsToScenes(job);
         } else if (action === 'remove-clip') {
           const track = tracks.find((item) => item.id === String(payload.trackId || ''));
           if (!track) return sendJson(res, 404, { error: 'Track not found.' });
@@ -20140,6 +20398,69 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/cpp-video/status') {
+      const compiler = await findCppCompiler(__dirname);
+      return sendJson(res, 200, {
+        ok: true,
+        ...compiler,
+        presets: CPP_VIDEO_PRESETS,
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/cpp-video/render') {
+      let payload;
+      try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { error: 'Invalid JSON body.' }); }
+      try {
+        const ffmpegBin = await ffmpegExecutable('ffmpeg');
+        if (!ffmpegBin) throw new Error('FFmpeg available nahi hai.');
+        const cppDir = path.join(WORKSPACE, 'cpp-videos');
+        const videoCodecArgs = await ffmpegVideoCodecArgs(ffmpegBin, 19, '6M');
+        const resCpp = await compileAndRenderCppVideo({
+          code: payload.code || '',
+          presetId: payload.presetId || 'lambo_cartoon_loop',
+          width: Number(payload.width) || 1280,
+          height: Number(payload.height) || 720,
+          fps: Number(payload.fps) || 30,
+          durationSeconds: Number(payload.durationSeconds) || 3,
+          ffmpegBin,
+          videoCodecArgs,
+          appRoot: __dirname,
+          outputDir: cppDir,
+          name: String(payload.name || payload.presetId || 'cpp-video'),
+        });
+        const relOut = path.relative(WORKSPACE, resCpp.output).replace(/\\/g, '/');
+        const outputUrl = `/api/file?path=${encodeURIComponent(resCpp.output)}`;
+        let job = null;
+        if (payload.addToStudio) {
+          job = await createMediaJob({
+            prompt: `C++ Render: ${getCppVideoPreset(payload.presetId).label}`,
+            type: 'story',
+            ratio: resCpp.height > resCpp.width ? '9:16' : '16:9',
+            studio: true,
+            draft: true,
+            durationSeconds: Math.max(2, Math.round(resCpp.durationSeconds)),
+            sourceAssets: [{
+              kind: 'video',
+              path: relOut,
+              name: path.basename(resCpp.output),
+              duration: resCpp.durationSeconds,
+            }],
+          });
+          job.step = 'C++ video ready in Timeline — ab FX/Bounce/Flicker lagayein aur Export karein';
+          await updateMediaJob(job, { step: job.step, status: 'awaiting-render' });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          ...resCpp,
+          path: relOut,
+          outputUrl,
+          job: job ? serializeMediaJob(job) : null,
+        });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'C++ video compile/render fail hua.' });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/video-studio/draft') {
       let payload;
       try {
@@ -20307,15 +20628,28 @@ const server = http.createServer(async (req, res) => {
         const size = VIDEO_STUDIO_EXPORT_SIZES[resolution];
         const preset = VIDEO_STUDIO_EXPORT_QUALITY[quality];
         if (!size || !preset) throw new Error('Resolution ya quality support nahi hai.');
+        if (format === 'video') {
+          await applyStudioTimelinePayload(job, payload);
+          syncMainTrackClipsToScenes(job);
+        }
         const source = format === 'mp3'
           ? (job.output || job.narrationPath || job.audioPath || job.ambientPath)
           : job.output;
-        if (!source) {
+        let sourceAbs = source ? resolveJobAudioPath(source) : null;
+        const sourceUsable = sourceAbs ? await fileUsable(sourceAbs, 1024) : false;
+        const currentSig = format === 'video' ? computeJobRenderSignature(job) : null;
+        const needsFreshRender = format === 'video' && (
+          !sourceUsable
+          || Boolean(payload.forceRender)
+          || !job.renderedSignature
+          || job.renderedSignature !== currentSig
+          || Boolean(job.fallbackUsed)
+        );
+        if (!source || needsFreshRender) {
           const readyScenes = (job.scenes || []).filter((scene) => scene.image || scene.video);
           if (format === 'video' && readyScenes.length) {
             if (job.status !== 'rendering') {
-              await applyStudioTimelinePayload(job, payload);
-              await renderExistingStudioJob(job);
+              await renderExistingStudioJob(job, { force: true });
             }
             return sendJson(res, 202, {
               ok: true,
@@ -20330,7 +20664,6 @@ const server = http.createServer(async (req, res) => {
             ? 'MP3 ke liye voice/audio track abhi ready nahi hua.'
             : 'Video export ke liye pehle scenes ya images banayein.');
         }
-        const sourceAbs = resolveJobAudioPath(source);
         if (!sourceAbs) throw new Error('Source file allowed folder ke bahar hai.');
         await stat(sourceAbs);
         if (format === 'video' && resolution === '720p' && quality === 'standard' && job.status === 'done' && job.outputUrl) {
@@ -20542,7 +20875,7 @@ const server = http.createServer(async (req, res) => {
           if (Array.isArray(payload[key])) {
             const vals = payload[key].slice(0, 60).map((v) => String(v).slice(0, 60));
             patch[key] = key === 'visualizers'
-              ? normalizeVisualizersForJob(vals, job.type, payload.visualizerConfig || job.visualizerConfig)
+              ? normalizeVisualizersForJob(vals, job.type, payload.visualizerConfig || job.visualizerConfig, true)
               : vals;
           }
         }
