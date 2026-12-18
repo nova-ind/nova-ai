@@ -4588,13 +4588,16 @@ function syncStudioPreviewFrame(currentTime) {
       if (els.studioPreview) {
         els.studioPreview.style.display = 'block';
         els.studioPreview.dataset.mode = 'clip';
+        els.studioPreview.loop = true;
         els.studioPreview.muted = true; // Master audio plays via studioState.audio in draft mode
         if (els.studioPreview.dataset.proxySrc !== mediaUrl) {
           els.studioPreview.dataset.proxySrc = mediaUrl;
           els.studioPreview.src = mediaUrl;
         }
-        const offset = Math.max(0, clampedTime - clipStart);
-        if (Math.abs((els.studioPreview.currentTime || 0) - offset) > 0.25) {
+        const vidDur = Number(els.studioPreview.duration);
+        const rawOffset = Math.max(0, clampedTime - clipStart);
+        const offset = (Number.isFinite(vidDur) && vidDur > 0.2) ? (rawOffset % vidDur) : rawOffset;
+        if (Math.abs((els.studioPreview.currentTime || 0) - offset) > 0.35) {
           try { els.studioPreview.currentTime = offset; } catch {}
         }
         if (studioState.playing && els.studioPreview.paused) {
@@ -4700,7 +4703,7 @@ function resolveActiveStudioScene(job, currentTime) {
 // Real-time Web Audio sub-bass kick onset gate (Vizzy.io strict kick-only bounce OR shake + flicker)
 const studioAudioAnalyserMap = new WeakMap();
 let studioAudioCtx = null;
-const studioBeatEnvelope = { avgBass: 0.16, prevBass: 0, punch: 0, lastKickAt: 0, lastSampleAt: 0, lastBins: null };
+const studioBeatEnvelope = { avgBass: 0.14, prevBass: 0, punch: 0, lastKickAt: 0, lastSampleAt: 0, lastTime: -1, lastBins: null };
 
 function ensureMediaAnalyser(mediaEl) {
   if (!mediaEl) return null;
@@ -4733,11 +4736,17 @@ function ensureMediaAnalyser(mediaEl) {
 function sampleStudioBeatPunch(currentTime, job) {
   const now = performance.now();
   const sensitivity = Math.max(0.15, Math.min(0.9, Number(job?.visualizerConfig?.sensitivity ?? studioState.vizConfig?.sensitivity ?? 0.42)));
+  if (studioBeatEnvelope.lastTime >= 0 && (currentTime < studioBeatEnvelope.lastTime - 0.3 || currentTime - studioBeatEnvelope.lastTime > 1.5)) {
+    studioBeatEnvelope.avgBass = 0.14;
+    studioBeatEnvelope.prevBass = 0;
+    studioBeatEnvelope.lastKickAt = 0;
+  }
+  studioBeatEnvelope.lastTime = currentTime;
 
   // 1. Live Web Audio strict sub-bass kick detector (21-118Hz bins 1..5): fires ONLY on real heavy kicks!
   const activeMedia = (studioState.audio && !studioState.audio.paused)
     ? studioState.audio
-    : (els.studioPreview && !els.studioPreview.paused ? els.studioPreview : null);
+    : (els.studioPreview && !els.studioPreview.paused && !els.studioPreview.muted ? els.studioPreview : null);
   let livePunch = -1;
   if (activeMedia) {
     const node = ensureMediaAnalyser(activeMedia);
@@ -4747,14 +4756,14 @@ function sampleStudioBeatPunch(currentTime, job) {
       let bassSum = 0;
       for (let i = 1; i <= 5; i += 1) bassSum += node.bins[i] || 0;
       const bass = bassSum / (5 * 255);
-      const dtSec = Math.max(0.004, (now - (studioBeatEnvelope.lastSampleAt || now)) / 1000);
+      const dtSec = Math.max(0.004, Math.min(0.2, (now - (studioBeatEnvelope.lastSampleAt || now)) / 1000));
       studioBeatEnvelope.lastSampleAt = now;
       if (bass > 0.01) {
-        studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.94 + bass * 0.06;
-        const gateFloor = 0.24 + sensitivity * 0.40;
+        studioBeatEnvelope.avgBass = studioBeatEnvelope.avgBass * 0.88 + bass * 0.12;
+        const gateFloor = 0.14 + sensitivity * 0.28;
         const transient = bass - studioBeatEnvelope.prevBass;
-        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.32 + sensitivity * 0.35))
-          && transient > 0.032
+        const isKickOnset = bass > Math.max(gateFloor, studioBeatEnvelope.avgBass * (1.22 + sensitivity * 0.25))
+          && transient > 0.022
           && (now - studioBeatEnvelope.lastKickAt) > 220;
         studioBeatEnvelope.prevBass = bass;
         if (isKickOnset) {
@@ -4769,7 +4778,7 @@ function sampleStudioBeatPunch(currentTime, job) {
     }
   }
 
-  // 2. Precomputed kick-only v3 peaks (+16ms display lookahead so flash lands crisp on kick attack, 0 between kicks!)
+  // 2. Precomputed kick-only peaks (+16ms display lookahead so flash lands crisp on kick attack, 0 between kicks!)
   const peaks = Array.isArray(job?.analysis?.peaks) ? job.analysis.peaks : null;
   if (peaks && peaks.length) {
     const syncTime = currentTime + 0.016;
@@ -4788,9 +4797,10 @@ function sampleStudioBeatPunch(currentTime, job) {
     const peakPunch = nearestPast >= 0
       ? ((syncTime - nearestPast) < 0.18 ? Math.exp(-(syncTime - nearestPast) * 11.0) : 0)
       : 0;
-    return Math.max(livePunch > 0 ? livePunch : 0, peakPunch);
+    const nearPeakExists = peaks.some((p) => Math.abs(p - syncTime) <= 5.0);
+    if (nearPeakExists || livePunch > 0) return Math.max(livePunch > 0 ? livePunch : 0, peakPunch);
   }
-  if (livePunch >= 0) return livePunch;
+  if (livePunch > 0) return livePunch;
 
   // 3. BPM kick-gate fallback ONLY if song has not been analyzed yet
   const bpm = Math.max(60, Math.min(200, Number(job?.bpm) || Number(job?.analysis?.bpm) || 120));

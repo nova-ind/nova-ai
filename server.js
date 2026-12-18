@@ -16932,13 +16932,23 @@ async function analyzeSongAudio(inputPath) {
     });
     const maxPrimary = Math.max(...primary, 0.00001);
     const maxFlux = Math.max(...flux, 0.00001);
-    const minBodyAmp = hasSubBassKicks ? Math.max(0.11, maxPrimary * 0.30) : Math.max(0.06, maxPrimary * 0.35);
-    const minFluxAmp = maxFlux * 0.18;
+    const minFluxAmp = maxFlux * 0.14;
+    const hopWin = Math.max(12, Math.round((2.5 * sampleRate) / hop));
+    const localMax = new Float32Array(primary.length);
+    for (let i = 0; i < primary.length; i += 1) {
+      const a0 = Math.max(0, i - hopWin);
+      const a1 = Math.min(primary.length - 1, i + hopWin);
+      let m = 0;
+      for (let k = a0; k <= a1; k += 2) if (primary[k] > m) m = primary[k];
+      localMax[i] = m;
+    }
+    const baseFloor = hasSubBassKicks ? 0.05 : 0.032;
     const peaks = [];
-    for (let i = 3; i < flux.length - 3 && peaks.length < 1500; i += 1) {
+    for (let i = 3; i < flux.length - 3 && peaks.length < 3000; i += 1) {
+      const minBodyAmp = Math.max(baseFloor, Math.min(maxPrimary * 0.28, localMax[i] * 0.34));
       const body = Math.max(primary[i], primary[i + 1]);
       if (body < minBodyAmp) continue;
-      if (flux[i] < minFluxAmp || flux[i] < flux[i - 1] || flux[i] < flux[i + 1]) continue;
+      if (flux[i] < minFluxAmp * Math.max(0.2, localMax[i] / maxPrimary) || flux[i] < flux[i - 1] || flux[i] < flux[i + 1]) continue;
       // Reject sustained bass hum with no fresh kick impact (+-150ms local window)
       const w0 = Math.max(0, i - 14);
       const w1 = Math.min(primary.length - 1, i + 14);
@@ -17006,11 +17016,11 @@ async function analyzeSongAudio(inputPath) {
     const finalDuration = Number(duration.toFixed(2)) || Number(meta?.duration) || 0;
     return {
       available: true,
-      analysisVersion: 3,
+      analysisVersion: 4,
       duration: finalDuration,
       bpm,
       onsetCount: peaks.length,
-      peaks: peaks.slice(0, 1500).map((p) => Number(p.toFixed(3))),
+      peaks: peaks.slice(0, 3000).map((p) => Number(p.toFixed(3))),
       zones,
       suggestedSceneCount: Math.min(60, Math.max(8, Math.round((finalDuration || 60) / 10))),
       title: meta?.title || '',
@@ -18125,7 +18135,7 @@ function studioFxFilters(job, sceneIndex, startLabel, width = 1280, height = 720
   return { filters, current, count: sequence + (extended.seq || 0) };
 }
 
-function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60, windowStart = 0, windowDuration = 0) {
+function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60, windowStart = 0, windowDuration = 0, allowBpmFallback = false) {
   const beat = studioBeatSeconds(bpm);
   const winStart = Math.max(0, Number(windowStart) || 0);
   const winDur = Number(windowDuration) > 0 ? Number(windowDuration) : Math.max(10, Number(duration) || 600);
@@ -18135,20 +18145,49 @@ function buildBeatPeakEnvelopeExpr(peaks = [], bpm = 120, duration = 60, windowS
     .filter((n) => Number.isFinite(n) && n >= winStart - 0.08 && n <= winEnd + 0.08)
     .map((n) => Math.max(0, n - winStart))
     .sort((a, b) => a - b);
-  // Pick well-spaced kick spikes inside THIS scene/window (up to 48 peaks/scene => 100% synced across full 5-15 min songs!)
+  // Keep ALL beat spikes across the entire scene/video (never truncate at 48 peaks!)
   const chosen = [];
   for (const p of raw) {
     if (!chosen.length || p - chosen[chosen.length - 1] >= 0.28) {
       chosen.push(p);
-      if (chosen.length >= 48) break;
     }
   }
   if (chosen.length >= 1) {
-    const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.18).toFixed(2)})*exp(-11*(t-${p.toFixed(2)}))`);
-    return `min(1\\,${terms.join('+')})`;
+    const bucketSec = 12;
+    if (chosen.length <= 42) {
+      const terms = chosen.map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.18).toFixed(2)})*exp(-11*(t-${p.toFixed(2)}))`);
+      return `min(1\\,${terms.join('+')})`;
+    }
+    // Partition long single-clip beat peaks into lazy 12s buckets so bounce/flicker run 0%->100% without stopping mid-video!
+    const bucketMap = new Map();
+    for (const p of chosen) {
+      const idx = Math.floor(p / bucketSec);
+      if (!bucketMap.has(idx)) bucketMap.set(idx, []);
+      bucketMap.get(idx).push(p);
+    }
+    const maxBucket = Math.max(...bucketMap.keys(), Math.floor(winDur / bucketSec));
+    const bucketEntries = [];
+    for (let idx = 0; idx <= maxBucket; idx += 1) {
+      const arr = bucketMap.get(idx) || [];
+      let expr = '0';
+      if (arr.length) {
+        const terms = arr.slice(0, 42).map((p) => `between(t\\,${p.toFixed(2)}\\,${(p + 0.18).toFixed(2)})*exp(-11*(t-${p.toFixed(2)}))`);
+        expr = `min(1\\,${terms.join('+')})`;
+      } else if (allowBpmFallback) {
+        const bStr = beat.toFixed(3);
+        const phase = ((winStart + idx * bucketSec) % beat).toFixed(3);
+        expr = `lt(mod(t+${phase}\\,${bStr})\\,0.17)*exp(-11*mod(t+${phase}\\,${bStr}))`;
+      }
+      bucketEntries.push({ end: (idx + 1) * bucketSec, expr });
+    }
+    let nested = bucketEntries[bucketEntries.length - 1]?.expr || '0';
+    for (let i = bucketEntries.length - 2; i >= 0; i -= 1) {
+      nested = `if(lt(t\\,${bucketEntries[i].end})\\,${bucketEntries[i].expr}\\,${nested})`;
+    }
+    return nested;
   }
-  // If audio analysis ran (peaks array present) and THIS scene has 0 kick hits (e.g. quiet acoustic intro), hold steady (0 flicker/shake)!
-  if (Array.isArray(peaks) && peaks.length > 0) return '0';
+  // If user explicitly enabled beat effects in Studio, never freeze dead on '0' for sparse scenes — use smooth BPM pulse!
+  if (Array.isArray(peaks) && peaks.length > 0 && !allowBpmFallback) return '0';
   const bStr = beat.toFixed(3);
   const phase = (winStart % beat).toFixed(3);
   return `lt(mod(t+${phase}\\,${bStr})\\,0.17)*exp(-11*mod(t+${phase}\\,${bStr}))`;
@@ -18192,7 +18231,7 @@ function studioVisualizerFilters(job, sceneIndex, startLabel, bpm, width = 1280,
 
   let current = startLabel;
   let sequence = 0;
-  const envExpr = buildBeatPeakEnvelopeExpr(job?.analysis?.peaks, bpm, job?.durationSeconds, sceneOffset, sceneDuration);
+  const envExpr = buildBeatPeakEnvelopeExpr(job?.analysis?.peaks, bpm, job?.durationSeconds, sceneOffset, sceneDuration, Boolean(job?.studio && hasExplicitIds));
   const apply = (chain) => {
     const label = `s${sceneIndex}v${sequence += 1}`;
     filters.push(`[${current}]${chain}[${label}]`);
@@ -18277,8 +18316,8 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   const width = portrait ? 720 : 1280;
   const height = portrait ? 1280 : 720;
   const fps = isBeatEligibleMediaJob(job) ? 30 : 24;
-  // Re-analyze stale audio peaks automatically if job was created before kick-only v3 detector
-  if (job?.audioPath && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 3)) {
+  // Re-analyze stale audio peaks automatically if job was created before adaptive v4 kick detector
+  if (job?.audioPath && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 4)) {
     const absAudio = resolveJobAudioPath(job.audioPath);
     if (absAudio) {
       const fresh = await analyzeSongAudio(absAudio).catch(() => null);
@@ -18394,7 +18433,7 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
         sceneVideoAudioStreams.push({ sceneIndex: index, absPath: absolute });
       }
     }
-    if (sceneVideoAudioStreams.length && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 3)) {
+    if (sceneVideoAudioStreams.length && (!job.analysis || Number(job.analysis?.analysisVersion || 0) < 4)) {
       const freshVidAudio = await analyzeSongAudio(sceneVideoAudioStreams[0].absPath).catch(() => null);
       if (freshVidAudio?.available) {
         analyzedAudioCache.set(sceneVideoAudioStreams[0].absPath, freshVidAudio);
@@ -18478,9 +18517,11 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     } catch { /* skip broken visualizer sprite cleanly */ }
   }
 
-  // Particle / Weather PNG sprite overlays: ONLY attach when user explicitly requested sprite overlays (never clutter clean Song/Story frames!)
+  // Particle / Weather PNG sprite overlays: attach when explicitly requested OR user selected sprite FX in Video Studio
   const spriteOverlays = [];
-  const wantsExplicitSprites = Boolean(job.allowSpriteOverlays || /\b(snowfall|monsoon\s+rain|confetti|petals|fireflies|aurora\s+overlay)\b/i.test(job.prompt || ''));
+  const globalFxSetForSprites = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
+  const studioHasExplicitSpriteFx = Boolean(job.studio && STUDIO_FX_CATALOG.some((item) => item.sprite && globalFxSetForSprites.has(item.id)));
+  const wantsExplicitSprites = Boolean(job.allowSpriteOverlays || studioHasExplicitSpriteFx || /\b(snowfall|monsoon\s+rain|confetti|petals|fireflies|aurora\s+overlay)\b/i.test(job.prompt || ''));
   if (!fxTrackInactive && wantsExplicitSprites && !simple && !plain) {
     const globalFxSet = new Set((Array.isArray(job.fx) ? job.fx : []).map((x) => String(x).toLowerCase()));
     const spriteSpecMap = new Map();
@@ -18831,8 +18872,16 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
     filters.push(`${audioLabels[0]}atrim=0:${target.toFixed(3)}[aout]`);
   }
 
+  const filterComplexStr = filters.join(';');
+  let filterScriptPath = null;
+  if (filterComplexStr.length >= 16_000) {
+    filterScriptPath = path.join(directory, `filter-${process.pid}-${Date.now()}.ff`);
+    await writeFile(filterScriptPath, filterComplexStr, 'utf8');
+    args.push('-/filter_complex', filterScriptPath);
+  } else {
+    args.push('-filter_complex', filterComplexStr);
+  }
   args.push(
-    '-filter_complex', filters.join(';'),
     '-map', '[vout]', '-map', '[aout]',
     '-t', target.toFixed(3),
     ...await ffmpegVideoCodecArgs(bin, 23),
@@ -18871,6 +18920,8 @@ async function assembleVideoWithFfmpeg(job, directory, options = {}) {
   } catch (err) {
     await rm(tempOutput, { force: true }).catch(() => {});
     throw err;
+  } finally {
+    if (filterScriptPath) await rm(filterScriptPath, { force: true }).catch(() => {});
   }
   for (const scene of job.scenes || []) scene.status = 'done';
   // Warm lightweight 480p preview proxy in background so player never lags on HD/2K/4K renders
